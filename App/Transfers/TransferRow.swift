@@ -1,0 +1,197 @@
+import HostdeckCore
+import SwiftUI
+
+/// Sizes, speeds and dates as the transfer UI writes them ("12.4 MB", "3.1 MB/s",
+/// "Nov 3, 2026, 10:14 AM").
+@MainActor enum TransferFormat {
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = FileTableView.Style.locale
+        formatter.setLocalizedDateFormatFromTemplate("d MMM y jj:mm")
+        return formatter
+    }()
+
+    static func bytes(_ count: UInt64) -> String {
+        FileTableView.Style.sizeText(Int64(clamping: count))
+    }
+
+    static func speed(_ bytesPerSecond: Double) -> String {
+        String(localized: "\(bytes(UInt64(max(0, bytesPerSecond))))/s")
+    }
+
+    /// "3:42 PM", "Yesterday, 3:42 PM", "Nov 21, 3:42 PM".
+    static func time(_ date: Date) -> String {
+        TransferTimeText.text(for: date, now: Date(), locale: FileTableView.Style.locale)
+    }
+
+    static func date(_ date: Date) -> String {
+        dateFormatter.string(from: date)
+    }
+
+    /// "12.4 MB of 50 MB · 3.1 MB/s · footer.php"
+    static func progress(_ job: TransferJob) -> String {
+        var parts = [String(localized: "\(bytes(job.doneBytes)) of \(bytes(job.totalBytes))")]
+        if job.bytesPerSecond > 0 { parts.append(speed(job.bytesPerSecond)) }
+        if let name = job.currentName { parts.append(FileBrowserController.displayName(name)) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// One job in the transfer list: direction, title, progress with ✕ while it runs; its outcome
+/// ("Done", "Cancelled", the error in red), then what did not go through ("Not transferred", red)
+/// and what was left out by rule ("Skipped", grey: links to folders, special files).
+struct TransferRow: View {
+    let job: TransferJob
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: job.direction == .upload ? "arrow.up.circle" : "arrow.down.circle")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(job.direction == .upload ? String(localized: "Upload transfer") : String(localized: "Download transfer"))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(job.title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(job.title)
+                if job.isActive {
+                    progress
+                } else {
+                    outcome
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if job.isActive {
+                Button { job.cancel() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Stop Transfer")
+                .accessibilityLabel("Stop Transfer")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var progress: some View {
+        if job.state == .preparing {
+            ProgressView()
+                .progressViewStyle(.linear)
+                .controlSize(.small)
+            Text("Preparing… · started at \(TransferFormat.time(job.startedAt))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .controlSize(.small)
+            Text(TransferFormat.progress(job))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text("Started at \(TransferFormat.time(job.startedAt))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private enum Outcome { case cancelled, done, partial, failed }
+
+    /// The outcome line, with " · 15:42" once the job is over. One catalog phrase per case.
+    private func finishedText(_ outcome: Outcome) -> String {
+        guard let finishedAt = job.finishedAt else {
+            switch outcome {
+            case .cancelled: return String(localized: "Cancelled")
+            case .done: return String(localized: "Done")
+            case .partial: return String(localized: "Partly done")
+            case .failed: return String(localized: "Failed")
+            }
+        }
+        let time = TransferFormat.time(finishedAt)
+        switch outcome {
+        case .cancelled: return String(localized: "Cancelled · \(time)")
+        case .done: return String(localized: "Done · \(time)")
+        case .partial: return String(localized: "Partly done · \(time)")
+        case .failed: return String(localized: "Failed · \(time)")
+        }
+    }
+
+    @ViewBuilder
+    private var outcome: some View {
+        switch job.state {
+        case .failed(let message):
+            Text(verbatim: job.finishedAt.map { "\(message) · \(TransferFormat.time($0))" } ?? message)
+                .font(.caption)
+                .foregroundStyle(.red)
+        case .cancelled:
+            Text(finishedText(.cancelled))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        default:
+            switch job.verdict {
+            case .done:
+                Text(finishedText(.done))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .partial:
+                Text(finishedText(.partial))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .failed:
+                Text(finishedText(.failed))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        let errors = job.errors, skipped = job.skipped
+        if !errors.isEmpty {
+            EntryList(title: String(localized: "Not transferred: \(errors.count)"), entries: errors, isError: true)
+        }
+        if !skipped.isEmpty {
+            EntryList(title: String(localized: "Skipped: \(skipped.count)"), entries: skipped, isError: false)
+        }
+    }
+
+    private var fraction: Double {
+        guard job.totalBytes > 0 else { return 0 }
+        return min(1, Double(job.doneBytes) / Double(job.totalBytes))
+    }
+}
+
+/// A collapsed list of job entries ("path — message"), at most `limit` lines, then "and N more".
+private struct EntryList: View {
+    let title: String
+    let entries: [(name: String, message: String)]
+    let isError: Bool
+    @State private var isExpanded = false
+
+    static let limit = 200
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(entries.prefix(Self.limit).enumerated()), id: \.offset) { _, entry in
+                    Text("\(FileBrowserController.displayName(entry.name)) — \(entry.message)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if entries.count > Self.limit {
+                    Text("and \(entries.count - Self.limit) more")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(isError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+        }
+    }
+}

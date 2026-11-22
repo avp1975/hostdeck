@@ -1,0 +1,759 @@
+import CryptoKit
+import Foundation
+import HostdeckCore
+import HostdeckTestSupport
+import Synchronization
+import Testing
+@testable import HostdeckFTP
+
+private func trustStore() -> CertificateTrustStore {
+    CertificateTrustStore(file: FileManager.default.temporaryDirectory
+        .appending(path: "hostdeck-ftp-fs-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        .appending(path: "trusted_certificates.json"))
+}
+
+/// The two stand servers: vsftpd over FTPS (LIST only, TLS session reuse required) and Pure-FTPd over plain FTP
+/// (MLSD/MLST).
+enum StandServer: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case vsftpd, pureFTPd
+
+    var testDescription: String { rawValue }
+
+    func server(_ stand: FTPStand, encoding: NameEncoding? = nil) -> Server {
+        switch self {
+        case .vsftpd: Server(proto: .ftps, host: stand.host, port: stand.vsftpdPort, user: stand.user, nameEncoding: encoding)
+        case .pureFTPd: Server(proto: .ftp, host: stand.host, port: stand.pureFTPdPort, user: stand.user, nameEncoding: encoding)
+        }
+    }
+}
+
+/// A file system over a pool of connections that share one name codec (as an `FTPConnection` does).
+func makeFileSystem(_ server: Server, password: String, maxConnections: Int = 2,
+                    timeout: Duration = .seconds(15)) async throws -> (FTPFileSystem, FTPConnectionPool) {
+    let codec = FTPNameCodec.resolve(setting: server.nameEncoding ?? .auto, sample: [])
+    let certificates = trustStore()
+    let open: @Sendable () async throws(RemoteError) -> any FTPControlling = { () async throws(RemoteError) in
+        try await FTPControl.open(server: server, password: password, certificates: certificates,
+                                  decide: { _, _ in true }, timeout: timeout, codec: codec)
+    }
+    let first = try await open()
+    let pool = FTPConnectionPool(maxConnections: maxConnections, idleTimeout: .seconds(60), initial: first, open: open)
+    return (FTPFileSystem(pool: pool, user: server.user, home: await first.home), pool)
+}
+
+private func readAll(_ fs: FTPFileSystem, _ path: String) async throws -> Data {
+    let reader = try await fs.openRead(path)
+    var all = Data()
+    do {
+        while true {
+            let chunk = try await reader.read(maxLength: 256 * 1024)
+            if chunk.isEmpty { break }
+            all.append(chunk)
+        }
+    } catch {
+        await reader.close()
+        throw error
+    }
+    await reader.close()
+    return all
+}
+
+private func writeAll(_ fs: FTPFileSystem, _ path: String, _ data: Data, mode: WriteMode = .createNew,
+                      permissions: Permissions? = nil) async throws {
+    let writer = try await fs.openWrite(path, mode: mode, permissions: permissions)
+    var offset = 0
+    while offset < data.count {
+        let end = min(offset + 200_000, data.count)
+        try await writer.write(data.subdata(in: offset..<end))
+        offset = end
+    }
+    try await writer.close()
+}
+
+private func randomData(_ count: Int) -> Data {
+    var data = Data(count: count)
+    data.withUnsafeMutableBytes { if let base = $0.baseAddress { arc4random_buf(base, count) } }
+    return data
+}
+
+/// `docker exec hostdeck-it-sshd <arguments>`'s standard output (30 s at most).
+private func sshdExec(_ arguments: String...) throws -> Data {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = ["docker", "exec", "hostdeck-it-sshd"] + arguments
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let deadline = Date().addingTimeInterval(30)
+    while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    guard !process.isRunning else {
+        process.terminate()
+        throw StandError("docker exec \(arguments) did not finish in 30 s")
+    }
+    guard process.terminationStatus == 0 else { throw StandError("docker exec \(arguments) failed") }
+    return output.fileHandleForReading.readDataToEndOfFile()
+}
+
+/// `FTPFileSystem` against both stand servers, each test in its own `/config/ftp/rw/<uuid>`.
+@Suite("FTP file system on stand", .english, .enabled(if: itEnabled), .serialized, .timeLimit(.minutes(3)))
+struct FTPFileSystemTests {
+    let stand = FTPStand()
+
+    /// Runs `body` in a fresh scratch folder, which is deleted afterwards (also after a failure).
+    private func withScratch(_ server: StandServer, encoding: NameEncoding? = nil,
+                             _ body: (FTPFileSystem, String) async throws -> Void) async throws {
+        let (fs, pool) = try await makeFileSystem(server.server(stand, encoding: encoding), password: stand.password)
+        let dir = "/config/ftp/rw/\(UUID().uuidString)"
+        try await fs.mkdir(dir)
+        var failure: Error?
+        do { try await body(fs, dir) } catch { failure = error }
+        try? await fs.delete(RemoteItem(path: dir, name: RemotePath.components(dir).last!.name, kind: .directory))
+        await pool.close()
+        if let failure { throw failure }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func listFixtures(server: StandServer) async throws {
+        let (fs, pool) = try await makeFileSystem(server.server(stand), password: stand.password)
+        let items = try await fs.list("/config/fixtures")
+        let byName = Dictionary(items.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        for name in ["my file.txt", "it's.txt", "\u{41E}\u{442}\u{447}\u{451}\u{442}.txt", "-rf", ".hidden"] {
+            let item = try #require(byName[name], "\(name) missing")
+            #expect(item.kind == .file)
+            #expect(item.size == 2)
+            #expect(item.modified != nil)
+            #expect(item.path == "/config/fixtures/\(name)")
+        }
+        #expect(byName["sub"]?.kind == .directory)
+        #expect(byName["link-dir"]?.kind == .symlink(target: .directory))
+        guard case .symlink = byName["broken"]?.kind else {
+            Issue.record("broken: \(String(describing: byName["broken"]))")
+            await pool.close()
+            return
+        }
+        #expect(!byName.keys.contains(".") && !byName.keys.contains(".."))
+        // There, but not readable: the server's refusal (FTP has no sudo to suggest).
+        let refusal = await #expect(throws: RemoteError.self) { _ = try await fs.list("/config/fixtures/noaccess") }
+        guard case let .serverRefused(.list, "/config/fixtures/noaccess", reply)? = refusal, !reply.isEmpty else {
+            Issue.record("noaccess: \(String(describing: refusal))")
+            await pool.close()
+            return
+        }
+        #expect(try await fs.list("/config/fixtures/link-dir").map(\.name) == ["inner.txt"])
+        await pool.close()
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func roundTripSizes(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            for size in [0, 1, 1_048_577] {
+                let data = randomData(size)
+                let path = "\(dir)/\(size).bin"
+                try await writeAll(fs, path, data)
+                #expect(try await fs.stat(path).size == UInt64(size))
+                #expect(try await readAll(fs, path) == data)
+            }
+            let big = try await readAll(fs, "/config/fixtures/media/random-8m.bin")
+            let line = String(decoding: try await readAll(fs, "/config/fixtures/media/random-8m.sha256"), as: UTF8.self)
+            let expected = String(line.prefix(64))
+            let hex = { (d: Data) in SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
+            #expect(big.count == 8 * 1024 * 1024)
+            #expect(hex(big) == expected)
+            try await writeAll(fs, "\(dir)/8m.bin", big)
+            #expect(hex(try await readAll(fs, "\(dir)/8m.bin")) == expected)
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func roundTripTrickyNames(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let names = ["my file.txt", "it's.txt", "\u{41E}\u{442}\u{447}\u{451}\u{442}.txt", "-rf", " lead space.txt"]
+            for name in names { try await writeAll(fs, "\(dir)/\(name)", Data(name.utf8)) }
+            #expect(Set(try await fs.list(dir).map(\.name)) == Set(names))
+            for name in names {
+                #expect(try await readAll(fs, "\(dir)/\(name)") == Data(name.utf8))
+                #expect(try await fs.stat("\(dir)/\(name)").kind == .file)
+            }
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func createNewOnExistingIsAlreadyExists(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let path = "\(dir)/a.txt"
+            try await writeAll(fs, path, Data("one".utf8))
+            await #expect(throws: RemoteError.alreadyExists(path: path)) {
+                _ = try await fs.openWrite(path, mode: .createNew, permissions: nil)
+            }
+            #expect(try await readAll(fs, path) == Data("one".utf8))
+            // A folder is not overwritten either.
+            try await fs.mkdir("\(dir)/d")
+            await #expect(throws: RemoteError.notRegularFile("\(dir)/d")) {
+                _ = try await fs.openWrite("\(dir)/d", mode: .overwrite, permissions: nil)
+            }
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func overwriteKeepsPermissions(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let path = "\(dir)/kept.txt"
+            try await writeAll(fs, path, Data("first version".utf8))
+            try await fs.chmod(path, Permissions(mode: 0o640))
+            try await writeAll(fs, path, Data("second".utf8), mode: .overwrite)
+            #expect(try await readAll(fs, path) == Data("second".utf8))
+            let item = try #require(try await fs.list(dir).first { $0.name == "kept.txt" })
+            #expect(item.permissions == Permissions(mode: 0o640))
+            #expect(item.size == 6)
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func readMissingIsNotFound(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/missing.txt")) {
+                _ = try await fs.openRead("\(dir)/missing.txt")
+            }
+            for path in ["/config/fixtures/sub", "/config/fixtures/fifo"] {
+                await #expect(throws: RemoteError.notRegularFile(path)) { _ = try await fs.openRead(path) }
+            }
+            // The connection is still fine.
+            #expect(try await fs.list(dir).isEmpty)
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func statMissingIsNotFound(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/missing.txt")) {
+                _ = try await fs.stat("\(dir)/missing.txt")
+            }
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/missing")) {
+                _ = try await fs.list("\(dir)/missing")
+            }
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/missing")) {
+                _ = try await fs.realpath("\(dir)/missing")
+            }
+            #expect(try await fs.stat(dir).kind == .directory)
+            #expect(try await fs.stat("/config/fixtures/my file.txt").size == 2)
+            #expect(try await fs.realpath("/config/fixtures/link-dir") == "/config/fixtures/sub")
+            #expect(try await fs.realpath("/config/fixtures/my file.txt") == "/config/fixtures/my file.txt")
+            #expect(try await fs.stat("/").kind == .directory)
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func deleteTree(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let top = "\(dir)/tree"
+            let folders = [top, "\(top)/a", "\(top)/a/b", "\(top)/c"]
+            for folder in folders { try await fs.mkdir(folder) }
+            for i in 0..<20 {
+                try await writeAll(fs, "\(folders[i % folders.count])/f\(i).txt", Data("\(i)".utf8))
+            }
+            try await fs.delete(RemoteItem(path: top, name: "tree", kind: .directory))
+            await #expect(throws: RemoteError.notFound(path: top)) { _ = try await fs.stat(top) }
+            #expect(try await fs.list(dir).isEmpty)
+        }
+    }
+
+    /// `LIST` takes its argument as a pattern (`[2024]` matches `2`): the folder is entered with `CWD` and listed
+    /// without an argument. Pure-FTPd would list with `MLSD` (no patterns): `LIST -a` is forced here.
+    @Test(arguments: StandServer.allCases)
+    func bracketFolderListsItsOwnContents(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let lease = try await fs.pool.lease()
+            await lease.control.useListCommand(.listAll)
+            await lease.release(broken: false)
+            try await fs.mkdir("\(dir)/photos[2024]")
+            try await fs.mkdir("\(dir)/photos2")
+            try await writeAll(fs, "\(dir)/photos[2024]/a.txt", Data("a".utf8))
+            try await writeAll(fs, "\(dir)/photos2/b.txt", Data("b".utf8))
+            #expect(try await fs.list("\(dir)/photos[2024]").map(\.name) == ["a.txt"])
+            #expect(try await fs.list("\(dir)/photos2").map(\.name) == ["b.txt"])
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/photos[2024]/missing")) {
+                _ = try await fs.stat("\(dir)/photos[2024]/missing")
+            }
+            try await fs.delete(RemoteItem(path: "\(dir)/photos[2024]", name: "photos[2024]", kind: .directory))
+            #expect(try await fs.list(dir).map(\.name) == ["photos2"])
+        }
+    }
+
+    /// A folder that may be entered but not read (`0311`, like `/home/*` at hostings): refused, not shown empty.
+    @Test(arguments: StandServer.allCases)
+    func unreadableFolderIsRefused(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let locked = "\(dir)/locked"
+            try await fs.mkdir(locked)
+            try await writeAll(fs, "\(locked)/f.txt", Data("f".utf8))
+            try await fs.chmod(locked, Permissions(mode: 0o311))
+            let refusal = await #expect(throws: RemoteError.self) { _ = try await fs.list(locked) }
+            if case let .serverRefused(.list, path, reply)? = refusal {
+                #expect(path == locked && !reply.isEmpty)
+            } else {
+                Issue.record("locked: \(String(describing: refusal))")
+            }
+            // The refusal is that folder's: others are still listed with the same command.
+            #expect(try await fs.list(dir).map(\.name) == ["locked"])
+            // Pure-FTPd will not change the mode of a folder it cannot read: back to normal from the SSH side.
+            _ = try sshdExec("chmod", "755", locked)
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func renameAndMkdir(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            try await fs.mkdir("\(dir)/d")
+            await #expect(throws: RemoteError.alreadyExists(path: "\(dir)/d")) { try await fs.mkdir("\(dir)/d") }
+            try await writeAll(fs, "\(dir)/f.txt", Data("f".utf8))
+            try await writeAll(fs, "\(dir)/other.txt", Data("o".utf8))
+            try await fs.rename("\(dir)/f.txt", to: "\(dir)/d/g.txt")
+            #expect(try await fs.stat("\(dir)/d/g.txt").kind == .file)
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/f.txt")) { _ = try await fs.stat("\(dir)/f.txt") }
+            // Never over another file.
+            await #expect(throws: RemoteError.alreadyExists(path: "\(dir)/other.txt")) {
+                try await fs.rename("\(dir)/d/g.txt", to: "\(dir)/other.txt")
+            }
+            #expect(try await readAll(fs, "\(dir)/other.txt") == Data("o".utf8))
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/nothing")) {
+                try await fs.rename("\(dir)/nothing", to: "\(dir)/x")
+            }
+            try await fs.remove("\(dir)/d/g.txt")
+            #expect(try await fs.list("\(dir)/d").isEmpty)
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func chmodWorksOrSaysUnsupported(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let path = "\(dir)/p.txt"
+            try await writeAll(fs, path, Data("p".utf8), permissions: Permissions(mode: 0o600))
+            #expect(try await fs.list(dir).first?.permissions == Permissions(mode: 0o600))
+            try await fs.chmod(path, Permissions(mode: 0o604))
+            #expect(try await fs.list(dir).first?.permissions == Permissions(mode: 0o604))
+        }
+    }
+
+    /// vsftpd serves names as bytes on disk; in «Auto» the cp1251 folder settles new names on Windows-1251.
+    @Test func cp1251RoundTrip() async throws {
+        try await withScratch(.vsftpd, encoding: .auto) { (fs: FTPFileSystem, dir: String) async throws in
+            #expect(try await fs.list("/config/ftp/cp1251").map(\.name) == ["\u{41E}\u{442}\u{447}\u{451}\u{442}.txt"])
+            try await writeAll(fs, "\(dir)/\u{422}\u{435}\u{441}\u{442}.txt", Data("t".utf8))
+            let onDisk = try sshdExec("ls", dir)
+            #expect(onDisk == "\u{422}\u{435}\u{441}\u{442}.txt\n".data(using: .windowsCP1251))
+            #expect(try await fs.list(dir).map(\.name) == ["\u{422}\u{435}\u{441}\u{442}.txt"])
+            #expect(try await readAll(fs, "\(dir)/\u{422}\u{435}\u{441}\u{442}.txt") == Data("t".utf8))
+            #expect(try await readAll(fs, "/config/ftp/cp1251/\u{41E}\u{442}\u{447}\u{451}\u{442}.txt") == Data("x\n".utf8))
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func cancelledUploadLeavesNoNewFile(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let path = "\(dir)/cancelled.bin"
+            let data = randomData(8 * 1024 * 1024)
+            let sent = Mutex(0)
+            let upload = Task {
+                let writer = try await fs.openWrite(path, mode: .createNew, permissions: nil)
+                do {
+                    var offset = 0
+                    while offset < data.count {
+                        let end = min(offset + 65536, data.count)
+                        try await writer.write(data.subdata(in: offset..<end))
+                        sent.withLock { $0 = end }
+                        offset = end
+                    }
+                } catch {
+                    _ = try? await writer.close()
+                    throw error
+                }
+                try await writer.close()
+            }
+            while sent.withLock({ $0 }) < 1024 * 1024 { try await Task.sleep(for: .milliseconds(5)) }
+            let clock = ContinuousClock()
+            let start = clock.now
+            upload.cancel()
+            await #expect(throws: RemoteError.cancelled) { try await upload.value }
+            #expect(clock.now - start < .seconds(3))
+            #expect(sent.withLock { $0 } < data.count)
+            // As TransferManager does: the new file is removed.
+            do { try await fs.remove(path) } catch RemoteError.notFound {}
+            await #expect(throws: RemoteError.notFound(path: path)) { _ = try await fs.stat(path) }
+            #expect(try await fs.list(dir).isEmpty)
+        }
+    }
+}
+
+/// `FTPFileSystem` against scripted servers (no stand).
+@Suite("FTP file system (scripted server)", .english, .timeLimit(.minutes(2)))
+struct FTPFileSystemScriptedTests {
+    /// Login and setup replies; other lines go to `rest`.
+    private static func script(feat: String = "211-Features:\r\n EPSV\r\n SIZE\r\n MDTM\r\n211 End\r\n",
+                               _ rest: @escaping @Sendable (String) -> String?) -> @Sendable (String) -> String? {
+        { line in
+            switch line {
+            case _ where line.hasPrefix("USER "): "331 Password\r\n"
+            case _ where line.hasPrefix("PASS "): "230 Logged in\r\n"
+            case "FEAT": feat
+            case "TYPE I": "200 Binary\r\n"
+            case "PWD": "257 \"/home/u\" is the current directory\r\n"
+            case "QUIT": "221 Bye\r\n"
+            default: rest(line)
+            }
+        }
+    }
+
+    private func fileSystem(_ scripted: ScriptedTCPServer) async throws -> (FTPFileSystem, FTPConnectionPool) {
+        try await makeFileSystem(Server(proto: .ftp, host: "127.0.0.1", port: scripted.port, user: "u"), password: "p")
+    }
+
+    @Test func chmodUnsupportedIsSaid() async throws {
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            line.hasPrefix("SITE") ? "500 Unknown SITE command.\r\n" : "200 OK\r\n"
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.other("The server does not support changing permissions over FTP.")) {
+            try await fs.chmod("/home/u/a.txt", Permissions(mode: 0o644))
+        }
+        #expect(scripted.received.contains("SITE CHMOD 0644 /home/u/a.txt"))
+        await pool.close()
+        await scripted.stop()
+    }
+
+    /// `FEAT` names only `MLST`, the server does not know `MLSD`: `LIST -a`, and `MLSD` is not tried again on that
+    /// connection. A server that does not take `-a` gets a plain `LIST`. Both list the folder entered with `CWD`.
+    @Test func refusedListingCommandsFallBack() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "-rw-r--r-- 1 u u 2 Nov 21 10:00 a.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLST type*;size*;modify*;\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case _ where line.hasPrefix("MLSD"): "500 Unknown command.\r\n"
+                case "LIST -a": "501 Bad option\r\n"
+                case "LIST": "150 Here it comes\r\n226 Done\r\n"
+                case "CWD /x": "250 OK\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        for _ in 0..<2 {
+            let items = try await fs.list("/x")
+            #expect(items.map(\.path) == ["/x/a.txt"])
+        }
+        #expect(scripted.received.filter { $0.hasPrefix("MLSD") }.count == 1)
+        #expect(scripted.received.filter { $0 == "LIST -a" }.count == 1)
+        #expect(scripted.received.filter { $0 == "LIST" }.count == 2)
+        #expect(!scripted.received.contains { $0.hasPrefix("LIST /") || $0.hasPrefix("LIST -a /") })
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `550` for one folder (read permission missing) is that folder's refusal, not a reason to stop using `MLSD`.
+    @Test func mlsdRefusalForOneFolderKeepsMLSD() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "type=file;size=1;modify=20261121100000; b.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLSD\r\n MLST type*;size*;\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case "MLSD /a": "550 Can't check for file existence\r\n"
+                case "MLSD /b": "150 Here it comes\r\n226 Done\r\n"
+                case "MLST /a": "250-Begin\r\n type=dir;modify=20261121100000; /a\r\n250 End.\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.serverRefused(action: .list, path: "/a", reply: "Can't check for file existence")) {
+            _ = try await fs.list("/a")
+        }
+        #expect(try await fs.list("/b").map(\.path) == ["/b/b.txt"])
+        #expect(!scripted.received.contains { $0.hasPrefix("LIST") })
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `MLSD` unknown (`500`) → `LIST -a`; then a folder `CWD` refuses is that folder's refusal: the `500` left from
+    /// `MLSD` is not taken as a refusal of `LIST -a`, which stays in use (hidden files are still listed).
+    @Test func refusedFolderKeepsListAll() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "-rw-r--r-- 1 u u 2 Nov 21 10:00 a.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLSD\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case _ where line.hasPrefix("MLSD"): "500 Unknown command.\r\n"
+                case "CWD /locked": "550 Permission denied.\r\n"
+                case "CWD /", "CWD /x": "250 OK\r\n"
+                case "LIST -a", "LIST": "150 Here it comes\r\n226 Done\r\n"
+                case _ where line.hasPrefix("SIZE"): "550 No such file\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.self) { _ = try await fs.list("/locked") }
+        #expect(try await fs.list("/x").map(\.path) == ["/x/a.txt"])
+        #expect(scripted.received.contains("LIST -a"))
+        #expect(!scripted.received.contains("LIST"))
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `501` to `MLSD` of a file («not a directory») is that path's refusal: a server that has `MLSD` keeps it.
+    @Test func mlsdSyntaxRefusalOfAFileKeepsMLSD() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "type=file;size=1;modify=20261121100000; b.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLSD\r\n MLST type*;size*;\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case "MLSD /f.txt": "501 '/f.txt' is not a directory\r\n"
+                case "CWD /f.txt": "550 Not a directory\r\n"
+                case "MLST /f.txt": "250-Begin\r\n type=file;size=3; /f.txt\r\n250 End.\r\n"
+                case "MLSD /b": "150 Here it comes\r\n226 Done\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.serverRefused(action: .list, path: "/f.txt", reply: "'/f.txt' is not a directory")) {
+            _ = try await fs.list("/f.txt")
+        }
+        #expect(try await fs.list("/b").map(\.path) == ["/b/b.txt"])
+        #expect(!scripted.received.contains { $0.hasPrefix("LIST") })
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `501` to `MLSD` of a folder `CWD` enters: the server does not really have `MLSD`; `LIST -a` from then on.
+    @Test func mlsdSyntaxRefusalOfAFolderFallsBack() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "-rw-r--r-- 1 u u 2 Nov 21 10:00 a.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLSD\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case _ where line.hasPrefix("MLSD"): "501 Syntax error\r\n"
+                case "CWD /x": "250 OK\r\n"
+                case "LIST -a": "150 Here it comes\r\n226 Done\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        for _ in 0..<2 {
+            #expect(try await fs.list("/x").map(\.path) == ["/x/a.txt"])
+        }
+        #expect(scripted.received.filter { $0.hasPrefix("MLSD") }.count == 1)
+        #expect(scripted.received.filter { $0 == "LIST -a" }.count == 2)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `LIST -a` refused with `550` in a folder `CWD` entered (a server that takes `-a` for a file name): that folder
+    /// is listed with a bare `LIST`, and `LIST -a` stays in use for the next one.
+    @Test func listAllRefusalRetriesBareListOnce() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "-rw-r--r-- 1 u u 2 Nov 21 10:00 a.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case "CWD /x": "250 OK\r\n"
+                case "LIST -a": "550 -a: No such file or directory\r\n"
+                case "LIST": "150 Here it comes\r\n226 Done\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        for _ in 0..<2 {
+            #expect(try await fs.list("/x").map(\.path) == ["/x/a.txt"])
+        }
+        #expect(scripted.received.filter { $0 == "LIST -a" }.count == 2)
+        #expect(scripted.received.filter { $0 == "LIST" }.count == 2)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// Lines that are no entries at all (`total N`, `.`, `..`) make an empty folder; anything else that yields no
+    /// entry is a listing Hostdeck cannot read, said as such instead of showing an empty folder.
+    @Test(arguments: [
+        ("total 0\r\ndrwxr-xr-x 2 u u 4096 Nov 21 10:00 .\r\ndrwxr-xr-x 3 u u 4096 Nov 21 10:00 ..\r\n", true),
+        ("total 2\r\n+i8388621.29609,m824255902,/,\tdev\r\n+i8388621.44468,m839956783,r,s10376,\tRFC\r\n", false),
+    ])
+    func listingWithoutEntries(listing: String, readable: Bool) async throws {
+        let data = try await ScriptedTCPServer.start(reply: listing)
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case "CWD /x": "250 OK\r\n"
+            case "LIST -a": "150 Here it comes\r\n226 Done\r\n"
+            default: "500 ?\r\n"
+            }
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        if readable {
+            #expect(try await fs.list("/x").isEmpty)
+        } else {
+            await #expect(throws: RemoteError.other("Could not parse the server's file listing.")) {
+                _ = try await fs.list("/x")
+            }
+        }
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `LIST -a` is sent in the folder `CWD` entered: a refusal after `150` names that folder, not `-a`.
+    @Test func lateListingRefusalNamesTheFolder() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "-rw-r--r-- 1 u u 2 Nov 21 10:00 a.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case "CWD /x": "250 OK\r\n"
+            case "LIST -a": "150 Here it comes\r\n451 Transfer aborted: local error\r\n"
+            default: "500 ?\r\n"
+            }
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.serverRefused(action: .list, path: "/x", reply: "Transfer aborted: local error")) {
+            _ = try await fs.list("/x")
+        }
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// A cancelled transfer is not resynchronised with `ABOR` (the connection is not lent again anyway): its control
+    /// connection is closed at once.
+    @Test func cancelledDownloadClosesTheConnection() async throws {
+        let data = try await ScriptedTCPServer.start(greeting: "", respond: { _ in "" })
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case _ where line.hasPrefix("SIZE"): "213 100\r\n"
+            case _ where line.hasPrefix("MDTM"): "213 20261121100000\r\n"
+            case _ where line.hasPrefix("RETR"): "150 Here it comes\r\n"
+            case "ABOR": "226 Aborted\r\n"
+            default: "200 OK\r\n"
+            }
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        let reader = try await fs.openRead("/home/u/big.bin")
+        let reading = Task { try await reader.read(maxLength: 65536) }
+        try await Task.sleep(for: .milliseconds(100))
+        reading.cancel()
+        await #expect(throws: RemoteError.cancelled) { _ = try await reading.value }
+        try await waitUntil { await pool.leasedCount == 0 }
+        #expect(!scripted.received.contains("ABOR"))
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// An upload whose `226` does not come: a cancel while `close()` waits for it ends the wait at once.
+    @Test func cancelWhileWaitingForUploadConfirmation() async throws {
+        let data = try await ScriptedTCPServer.start(greeting: "", respond: { _ in "" })
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case _ where line.hasPrefix("SIZE"): "213 100\r\n"
+            case _ where line.hasPrefix("MDTM"): "213 20261121100000\r\n"
+            case _ where line.hasPrefix("STOR"): "150 Go ahead\r\n"
+            case "ABOR": "226 Aborted\r\n"
+            default: "200 OK\r\n"
+            }
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        let writer = try await fs.openWrite("/home/u/w.bin", mode: .overwrite, permissions: nil)
+        try await writer.write(Data(count: 1000))
+        let closing = Task { try await writer.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        let clock = ContinuousClock()
+        let start = clock.now
+        closing.cancel()
+        await #expect(throws: RemoteError.cancelled) { try await closing.value }
+        #expect(clock.now - start < .seconds(3))
+        try await waitUntil { await pool.leasedCount == 0 }
+        #expect(!scripted.received.contains("ABOR"))
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// A reader and a writer dropped without `close()` still give their connections back.
+    @Test func droppedStreamsReturnTheirLeases() async throws {
+        let data = try await ScriptedTCPServer.start(greeting: "", respond: { _ in "" })
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case _ where line.hasPrefix("SIZE /home/u/r.bin"): "213 100\r\n"
+            case _ where line.hasPrefix("SIZE"): "550 No such file\r\n"
+            case _ where line.hasPrefix("MDTM"): "213 20261121100000\r\n"
+            case _ where line.hasPrefix("CWD"): "550 No such folder\r\n"
+            case "LIST", "LIST -a": "150 Here it comes\r\n226 Done\r\n"
+            case _ where line.hasPrefix("RETR"), _ where line.hasPrefix("STOR"): "150 Go ahead\r\n"
+            case "ABOR": "226 Aborted\r\n"
+            default: "200 OK\r\n"
+            }
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        do {
+            let reader = try await fs.openRead("/home/u/r.bin")
+            #expect(await pool.leasedCount == 1)
+            _ = reader
+        }
+        try await waitUntil { await pool.leasedCount == 0 }
+        do {
+            let writer = try await fs.openWrite("/home/u/w.bin", mode: .createNew, permissions: nil)
+            #expect(await pool.leasedCount == 1)
+            _ = writer
+        }
+        try await waitUntil { await pool.leasedCount == 0 }
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    private func waitUntil(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("condition not met in 5 s")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// `150`, then a data connection that never sends anything.
+    @Test func dataConnectionStallTimesOut() async throws {
+        let data = try await ScriptedTCPServer.start(greeting: "", respond: { _ in "" })
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case _ where line.hasPrefix("SIZE"): "213 100\r\n"
+            case _ where line.hasPrefix("MDTM"): "213 20261121100000\r\n"
+            case _ where line.hasPrefix("RETR"): "150 Here it comes\r\n"
+            case "ABOR": "226 Aborted\r\n"
+            default: "200 OK\r\n"
+            }
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        let reader = try await fs.openRead("/home/u/stalled.bin")
+        #expect(reader.size == 100)
+        let clock = ContinuousClock()
+        let start = clock.now
+        await #expect(throws: RemoteError.timeout) { _ = try await reader.read(maxLength: 65536) }
+        #expect(clock.now - start <= .seconds(31))
+        await reader.close()
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+}

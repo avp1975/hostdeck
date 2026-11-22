@@ -1,0 +1,71 @@
+name: hostdeck-it
+services:
+  sshd:
+    image: lscr.io/linuxserver/openssh-server:version-10.0_p1-r10
+    container_name: hostdeck-it-sshd
+    ports:
+      - "127.0.0.1:2222:2222"
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - USER_NAME=tester
+      - USER_PASSWORD=secret
+      - PASSWORD_ACCESS=true
+      - PUBLIC_KEY_FILE=/keys/authorized_keys.pub
+      - LOG_STDOUT=true
+    volumes:
+      - ./keys:/keys:ro
+      - ./custom-cont-init.d:/custom-cont-init.d:ro
+      - config:/config
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "id tester && id sftponly && nc -z 127.0.0.1 2222"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  ftpd:
+    build: ../ftpd
+    image: hostdeck-it-ftpd:local
+    container_name: hostdeck-it-ftpd
+    # vsftpd as PID 1 segfaults reaping healthcheck processes it did not fork (max_per_ip
+    # bookkeeping); a real init in front keeps the daemons away from foreign children.
+    init: true
+    ports:
+      - "127.0.0.1:2121:21"
+      - "127.0.0.1:21100-21109:21100-21109"
+    volumes:
+      - ../ftpd/certs:/certs:ro
+      - config:/config
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 21"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+
+  pureftpd:
+    build: ../pureftpd
+    image: hostdeck-it-pureftpd:local
+    container_name: hostdeck-it-pureftpd
+    init: true
+    # Debian's pure-ftpd drops to these capabilities at start (libcap) and exits (252) without them.
+    cap_add: [SYS_NICE, DAC_READ_SEARCH]
+    ports:
+      - "127.0.0.1:2122:21"
+      - "127.0.0.1:21110-21119:21110-21119"
+    volumes:
+      - ../ftpd/certs:/certs:ro
+      - config:/config
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 21"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+
+volumes:
+  config:

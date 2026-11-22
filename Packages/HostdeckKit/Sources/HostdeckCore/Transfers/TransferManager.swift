@@ -1,0 +1,1113 @@
+import Foundation
+import Observation
+import Synchronization
+
+/// Uploads and downloads of one connection (a tab): a list of jobs, at most `maxParallelFiles`
+/// files at a time over all of them.
+///
+/// Rules: folders are expanded recursively (symlinks to folders are never followed: «Skipped:
+/// link to a folder»; FIFOs, sockets, devices and broken links: «Skipped: not a regular file»).
+/// A file whose name is taken at the destination is a conflict (`askConflict`, one question at
+/// a time per job, before the destination is opened); a folder whose name is taken is merged.
+/// Uploads write new files with `.createNew` under their own name (a partial new file is removed
+/// on error or cancel) and replace with `.overwrite` (never delete + create; an interrupted
+/// replacement is reported as «The file on the server was written partially: <path>»). Downloads write
+/// `<name>.hostdeck-download` next to the destination and rename it when complete (the temporary
+/// file is removed on error or cancel). An error in one file does not stop the others;
+/// `.connectionLost` stops the job (`.failed("Connection lost")`).
+@MainActor @Observable
+public final class TransferManager {
+    /// Active and finished jobs of this session, oldest first.
+    public private(set) var jobs: [TransferJob] = []
+    /// Asked for every file conflict (one at a time per job). nil cancels the whole job. If the
+    /// job is cancelled while a question is open, its task is cancelled and the answer ignored.
+    @ObservationIgnored
+    public var askConflict: @MainActor (ConflictQuestion) async -> ConflictAnswer? = { _ in (.skip, true) }
+
+    public let maxParallelFiles: Int
+    @ObservationIgnored private let fileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
+    @ObservationIgnored private let local: LocalFileSystem
+    @ObservationIgnored private let slots: TransferSlots
+    @ObservationIgnored private let localPaths: LocalPathRegistry
+
+    static var connectionLostMessage: String { loc("Connection lost") }
+
+    /// `fileSystem` is asked once per job (it must give the current connection's transfer
+    /// file system, `.connectionLost` while there is none).
+    public convenience init(fileSystem: @escaping @MainActor () async throws(RemoteError) -> RemoteFileSystem,
+                            local: LocalFileSystem, maxParallelFiles: Int = 3) {
+        self.init(fileSystem: fileSystem, local: local, maxParallelFiles: maxParallelFiles, localPaths: .shared)
+    }
+
+    /// `localPaths`: the local files being written; shared by every manager of the app (tests
+    /// with an in-memory disk use their own).
+    init(fileSystem: @escaping @MainActor () async throws(RemoteError) -> RemoteFileSystem,
+         local: LocalFileSystem, maxParallelFiles: Int, localPaths: LocalPathRegistry) {
+        self.fileSystem = fileSystem
+        self.local = local
+        self.maxParallelFiles = max(1, maxParallelFiles)
+        self.slots = TransferSlots(max(1, maxParallelFiles))
+        self.localPaths = localPaths
+    }
+
+    /// Jobs still preparing or running.
+    public var activeCount: Int { jobs.count { $0.isActive } }
+
+    /// Bytes done over bytes planned for the active jobs; nil when none is active.
+    public var overallProgress: Double? {
+        let active = jobs.filter(\.isActive)
+        guard !active.isEmpty else { return nil }
+        let total = active.reduce(UInt64(0)) { $0 + $1.totalBytes }
+        let done = active.reduce(UInt64(0)) { $0 + $1.doneBytes }
+        guard total > 0 else { return 0 }
+        return min(1, Double(done) / Double(total))
+    }
+
+    /// «Clear Completed».
+    public func clearFinished() {
+        jobs.removeAll { !$0.isActive }
+    }
+
+    public func cancelAll() {
+        for job in jobs { job.cancel() }
+    }
+
+    /// Cancels every job and waits (at most `limit`) until they have stopped and cleaned up
+    /// their partial files, e.g. before the tab closes its connection or the app quits.
+    public func cancelAll(waitingAtMost limit: Duration) async {
+        let tasks = jobs.compactMap(\.task)
+        cancelAll()
+        guard !tasks.isEmpty else { return }
+        let done = ResumeOnce()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            done.install(continuation)
+            Task {
+                for task in tasks { await task.value }
+                done.fire()
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                done.fire()
+            }
+        }
+    }
+
+    /// The session lost its connection: every active job stops as `.failed("Connection lost")`.
+    func connectionLost() {
+        for job in jobs { job.stop(.connectionLost) }
+    }
+
+    // MARK: Starting jobs
+
+    /// Uploads files and folders into `remoteFolder` (absolute).
+    @discardableResult
+    public func upload(_ urls: [URL], to remoteFolder: String) -> TransferJob {
+        let title = urls.count == 1
+            ? loc("Uploading “\(urls[0].lastPathComponent)”")
+            : loc("Uploading \(urls.count) objects to \(remoteFolder)")
+        let job = TransferJob(direction: .upload, title: title)
+        start(job, TransferEngine.Work(source: .upload(urls), remoteFolder: remoteFolder,
+                                       localFolder: nil, exactName: nil))
+        return job
+    }
+
+    /// Downloads remote files and folders into `localFolder`.
+    @discardableResult
+    public func download(_ items: [RemoteItem], to localFolder: URL) -> TransferJob {
+        let title = items.count == 1
+            ? loc("Downloading “\(items[0].name)”")
+            : loc("Downloading \(items.count) objects to \(localFolder.lastPathComponent)")
+        let job = TransferJob(direction: .download, title: title)
+        start(job, TransferEngine.Work(source: .download(items), remoteFolder: nil,
+                                       localFolder: localFolder, exactName: nil))
+        return job
+    }
+
+    /// Downloads one file or folder tree to `url` (a file promise: Finder chose the path).
+    /// Nothing is asked. With `.keepBoth` (the default) an existing item there is never touched:
+    /// the download takes the next free name in that folder («name 2.ext», «name 2»), and nothing
+    /// inside it is replaced or merged either. With `.replace` an existing file is replaced and a
+    /// folder merged. Progress is shown as an ordinary job. Throws `.connectionLost`,
+    /// `.cancelled` (also when the calling task is cancelled: the job is cancelled) or
+    /// `.other(<first failure>)`; items left out by rule (symlinks to folders, special files)
+    /// are not failures here.
+    public func download(_ item: RemoteItem, toExactURL url: URL,
+                         ifExists policy: ExistingItemPolicy = .keepBoth) async throws(RemoteError) {
+        let job = TransferJob(direction: .download, title: loc("Downloading “\(item.name)”"))
+        let folder = url.deletingLastPathComponent()
+        var name = url.lastPathComponent
+        if policy == .keepBoth {
+            let local = local, localPaths = localPaths
+            name = UniqueName.next(for: name) { candidate in
+                let target = folder.appending(component: candidate, directoryHint: .notDirectory)
+                return local.exists(target) || localPaths.isHeld(target)
+            }
+        }
+        start(job, TransferEngine.Work(source: .download([item]), remoteFolder: nil,
+                                       localFolder: folder, exactName: name, exactPolicy: policy))
+        if let task = job.task {
+            await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                Task { @MainActor in job.cancel() }
+            }
+        }
+        switch job.state {
+        case .finished:
+            if let failure = job.errors.first {
+                throw .other(failure.message)
+            }
+        case .failed(let message):
+            throw message == Self.connectionLostMessage ? .connectionLost : .other(message)
+        case .cancelled, .preparing, .running:
+            throw .cancelled
+        }
+    }
+
+    private func start(_ job: TransferJob, _ work: TransferEngine.Work) {
+        jobs.append(job)
+        job.startTicker()
+        let engine = TransferEngine(
+            work: work, job: job, local: local, localPaths: localPaths, slots: slots, maxParallel: maxParallelFiles,
+            ask: { [weak self] question in await self?.ask(question) ?? nil })
+        let provider = fileSystem
+        job.task = Task { @MainActor in
+            let outcome: TransferEngine.Outcome
+            do throws(RemoteError) {
+                let fs = try await provider()
+                outcome = await engine.run(fs: fs)
+            } catch .connectionLost {
+                outcome = .connectionLost
+            } catch {
+                outcome = Task.isCancelled ? .cancelled : .failed(error.userMessage)
+            }
+            switch job.progress.stop ?? (Task.isCancelled ? .cancelled : nil) {
+            case .connectionLost?: job.finish(.failed(Self.connectionLostMessage))
+            case .cancelled?: job.finish(outcome == .connectionLost ? .failed(Self.connectionLostMessage) : .cancelled)
+            case nil:
+                switch outcome {
+                case .finished: job.finish(.finished)
+                case .cancelled: job.finish(.cancelled)
+                case .connectionLost: job.finish(.failed(Self.connectionLostMessage))
+                case .failed(let message): job.finish(.failed(message))
+                }
+            }
+        }
+    }
+
+    private func ask(_ question: ConflictQuestion) async -> ConflictAnswer? {
+        await askConflict(question)
+    }
+}
+
+// MARK: - Engine
+
+/// Runs one job off the main actor: plans it, creates folders, settles conflicts and hands the
+/// files to at most `maxParallel` child tasks (each also waits for one of the connection's slots).
+struct TransferEngine: Sendable {
+    enum Source: Sendable {
+        case upload([URL])
+        case download([RemoteItem])
+    }
+
+    struct Work: Sendable {
+        var source: Source
+        var remoteFolder: String?
+        var localFolder: URL?
+        /// `download(_:toExactURL:)`: the selected item's name at the destination; no questions.
+        var exactName: String?
+        /// `download(_:toExactURL:)`: what an existing item at the destination gets.
+        var exactPolicy: ExistingItemPolicy = .replace
+    }
+
+    enum Outcome: Sendable, Equatable {
+        case finished, cancelled, connectionLost
+        case failed(String)
+    }
+
+    static let blockSize = 256 * 1024
+
+    let work: Work
+    let job: TransferJob
+    let local: LocalFileSystem
+    let localPaths: LocalPathRegistry
+    let slots: TransferSlots
+    let maxParallel: Int
+    let ask: @Sendable (ConflictQuestion) async -> ConflictAnswer?
+
+    var progress: TransferProgress { job.progress }
+
+    @concurrent
+    func run(fs: RemoteFileSystem) async -> Outcome {
+        let plan: TransferPlan
+        switch work.source {
+        case .upload(let urls):
+            plan = TransferPlanner.planUpload(urls, local: local)
+        case .download(let items):
+            do throws(RemoteError) {
+                plan = try await TransferPlanner.planDownload(items, fs: fs)
+            } catch .connectionLost {
+                return .connectionLost
+            } catch {
+                return .cancelled
+            }
+        }
+        if Task.isCancelled { return .cancelled }
+        progress.setPlan(totalBytes: plan.totalBytes, fileCount: plan.fileCount, skipped: plan.skipped)
+        await job.markRunning()
+
+        let destination: TransferDestination
+        let direction: TransferDirection
+        switch work.source {
+        case .upload:
+            direction = .upload
+            destination = RemoteDestination(fs: fs, base: work.remoteFolder ?? "/", topName: work.exactName)
+        case .download:
+            direction = .download
+            destination = LocalDestination(local: local, base: work.localFolder ?? URL(filePath: "/"),
+                                           topName: work.exactName, paths: localPaths,
+                                           exclusiveTop: work.exactName != nil && work.exactPolicy == .keepBoth)
+        }
+        return await execute(plan, destination: destination, direction: direction, fs: fs)
+    }
+
+    private static func key(_ relative: some Collection<String>) -> String { relative.joined(separator: "/") }
+
+    private func execute(_ plan: TransferPlan, destination: TransferDestination, direction: TransferDirection,
+                         fs: RemoteFileSystem) async -> Outcome {
+        var lost = false
+        var cancelled = false
+        var failedFolders: Set<String> = []
+        var decisionForAll: ConflictDecision?
+        var filesSeen = 0
+        let exact = work.exactName != nil
+        // Every path of the plan, folded: a download's temporary name never takes the name of
+        // another file of the same job (`x` and `x.hostdeck-download`).
+        let planPaths = Set(plan.entries.map { LocalPathRegistry.fold(Self.key($0.relative)) })
+
+        await withTaskGroup(of: FileTransfer.Result.self) { group in
+            var running = 0
+            entries: for entry in plan.entries {
+                if Task.isCancelled || progress.stop != nil {
+                    cancelled = true
+                    break
+                }
+                let relative = entry.relative
+                let display = Self.key(relative)
+                let planned = Int64(clamping: entry.size)
+                if !entry.isFolder { filesSeen += 1 }
+
+                // Inside a folder that could not be created: left out (the folder is reported).
+                if (1..<relative.count).contains(where: { failedFolders.contains(Self.key(relative.prefix($0))) }) {
+                    if entry.isFolder { failedFolders.insert(display) } else { progress.skipFile(planned: planned) }
+                    continue
+                }
+
+                if entry.isFolder {
+                    do throws(RemoteError) {
+                        try await destination.makeFolder(relative)
+                    } catch .connectionLost {
+                        lost = true
+                        break entries
+                    } catch .cancelled {
+                        cancelled = true
+                        break entries
+                    } catch {
+                        progress.fail(display, error.userMessage)
+                        failedFolders.insert(display)
+                    }
+                    continue
+                }
+
+                // Room first: the name is reserved right before the file starts.
+                if running >= maxParallel, let result = await group.next() {
+                    running -= 1
+                    if result == .connectionLost {
+                        lost = true
+                        break entries
+                    }
+                }
+
+                // Conflicts: settled before the destination is opened.
+                let folder = Array(relative.dropLast())
+                let original = destination.name(of: relative)
+                var name = original
+                var replace = false
+                var decision: ConflictDecision? = exact ? (work.exactPolicy == .replace ? .replace : .keepBoth) : nil
+                do throws(RemoteError) {
+                    // Another transfer may take the name between the check and the reservation:
+                    // then it is checked again (with the decision already made, if any).
+                    while true {
+                        name = original
+                        replace = false
+                        if let existing = try await destination.existing(in: folder, name) {
+                            if existing.isFolder {
+                                progress.fail(display, RemoteError.alreadyExists(path: destination.display(folder, name)).userMessage)
+                                progress.skipFile(planned: planned)
+                                continue entries
+                            }
+                            if decision == nil { decision = decisionForAll }
+                            if decision == nil {
+                                let question = ConflictQuestion(
+                                    jobID: job.id, jobTitle: job.title, direction: direction, name: name,
+                                    existingSize: existing.size, existingModified: existing.modified,
+                                    incomingSize: entry.size, incomingModified: entry.modified,
+                                    remaining: plan.fileCount - filesSeen)
+                                guard let answer = await askCancellable(question), !Task.isCancelled else {
+                                    cancelled = true
+                                    break entries
+                                }
+                                decision = answer.decision
+                                if answer.applyToAll { decisionForAll = answer.decision }
+                            }
+                            switch decision ?? .skip {
+                            case .skip:
+                                progress.skipFile(planned: planned)
+                                continue entries
+                            case .replace where destination.isTemporary(in: folder, name):
+                                // Another download's temporary file: never replaced; kept apart.
+                                name = try await destination.freeName(in: folder, for: name)
+                            case .replace:
+                                replace = true
+                            case .keepBoth:
+                                name = try await destination.freeName(in: folder, for: name)
+                            }
+                        }
+                        if destination.reserve(in: folder, name, replace: replace) { break }
+                    }
+                } catch .connectionLost {
+                    lost = true
+                    break entries
+                } catch {
+                    cancelled = true
+                    break entries
+                }
+
+                let temporaryClash = planPaths.contains(
+                    LocalPathRegistry.fold(Self.key(folder + [name + FileTransfer.temporarySuffix])))
+                let transfer = FileTransfer(
+                    display: display, name: name, source: entry.source,
+                    target: destination.target(in: folder, name), replace: replace, plannedSize: entry.size,
+                    modified: entry.modified, permissions: entry.permissions,
+                    fs: fs, local: local, progress: progress, slots: slots,
+                    localPaths: localPaths, avoidPlainTemporary: temporaryClash)
+                group.addTask { await transfer.run() }
+                running += 1
+            }
+            if lost || cancelled { group.cancelAll() }
+            for await result in group where result == .connectionLost {
+                lost = true
+                group.cancelAll()
+            }
+        }
+        if lost || progress.stop == .connectionLost { return .connectionLost }
+        if cancelled || Task.isCancelled || progress.stop != nil { return .cancelled }
+        return .finished
+    }
+
+    /// Asks on the main actor; a cancelled job stops waiting at once (nil).
+    private func askCancellable(_ question: ConflictQuestion) async -> ConflictAnswer? {
+        let box = AnswerBox()
+        let ask = self.ask
+        let asking = Task { box.resolve(await ask(question)) }
+        return await withTaskCancellationHandler {
+            await box.value()
+        } onCancel: {
+            box.resolve(nil)
+            asking.cancel()
+        }
+    }
+}
+
+/// One answer, delivered once (by the question or by a cancel, whichever comes first).
+private final class AnswerBox: Sendable {
+    private struct State {
+        var answer: ConflictAnswer??
+        var waiter: CheckedContinuation<ConflictAnswer?, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    func resolve(_ answer: ConflictAnswer?) {
+        let waiter = state.withLock { s -> CheckedContinuation<ConflictAnswer?, Never>? in
+            guard s.answer == nil else { return nil }
+            s.answer = .some(answer)
+            defer { s.waiter = nil }
+            return s.waiter
+        }
+        waiter?.resume(returning: answer)
+    }
+
+    func value() async -> ConflictAnswer? {
+        await withCheckedContinuation { continuation in
+            let ready = state.withLock { s -> ConflictAnswer?? in
+                if let answer = s.answer { return .some(answer) }
+                s.waiter = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+}
+
+/// At most `count` files open at once over all jobs of a connection.
+final class TransferSlots: Sendable {
+    private struct State {
+        var free: Int
+        var nextID = 0
+        var waiters: [(id: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+        var cancelledIDs: Set<Int> = []
+    }
+
+    private let state: Mutex<State>
+
+    init(_ count: Int) {
+        state = Mutex(State(free: count))
+    }
+
+    /// true once a slot is held (give it back with `release`); false if the task was cancelled.
+    func acquire() async -> Bool {
+        let id = state.withLock { s in
+            s.nextID += 1
+            return s.nextID
+        }
+        let acquired = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let immediate = state.withLock { s -> Bool? in
+                    if s.cancelledIDs.remove(id) != nil { return false }
+                    if s.free > 0 {
+                        s.free -= 1
+                        return true
+                    }
+                    s.waiters.append((id, continuation))
+                    return nil
+                }
+                if let immediate { continuation.resume(returning: immediate) }
+            }
+        } onCancel: {
+            let waiter = state.withLock { s -> CheckedContinuation<Bool, Never>? in
+                if let index = s.waiters.firstIndex(where: { $0.id == id }) {
+                    return s.waiters.remove(at: index).continuation
+                }
+                s.cancelledIDs.insert(id)  // not waiting yet: refused when it gets there
+                return nil
+            }
+            waiter?.resume(returning: false)
+        }
+        state.withLock { _ = $0.cancelledIDs.remove(id) }
+        if acquired, Task.isCancelled {
+            release()
+            return false
+        }
+        return acquired
+    }
+
+    func release() {
+        let next = state.withLock { s -> CheckedContinuation<Bool, Never>? in
+            if s.waiters.isEmpty {
+                s.free += 1
+                return nil
+            }
+            return s.waiters.removeFirst().continuation
+        }
+        next?.resume(returning: true)
+    }
+}
+
+// MARK: - Destinations
+
+/// What is already at a destination name.
+struct ExistingItem: Sendable {
+    var isFolder: Bool
+    var size: UInt64?
+    var modified: Date?
+}
+
+/// Where a file goes.
+enum TransferTarget: Sendable {
+    case remote(String)
+    case local(URL)
+}
+
+/// The destination side of a job: folders, conflict checks and free names. Used by the job's
+/// coordinating task only.
+protocol TransferDestination: AnyObject {
+    /// The name at the destination of the item at `relative` (the selected item may be renamed).
+    func name(of relative: [String]) -> String
+    /// Creates the folder at `relative`, or merges into an existing one; an existing file with
+    /// that name is `.alreadyExists`.
+    func makeFolder(_ relative: [String]) async throws(RemoteError)
+    /// What is at `name` inside `folder` (nil = free; a name given to another file being
+    /// transferred counts as taken).
+    func existing(in folder: [String], _ name: String) async throws(RemoteError) -> ExistingItem?
+    func freeName(in folder: [String], for name: String) async throws(RemoteError) -> String
+    /// `name` is a temporary file of a download in progress (it must not be replaced).
+    func isTemporary(in folder: [String], _ name: String) -> Bool
+    /// Gives `name` to a file of this job. A new name (`replace == false`) is taken only if no
+    /// other transfer holds it (false: check again); a replacement may share it.
+    func reserve(in folder: [String], _ name: String, replace: Bool) -> Bool
+    func target(in folder: [String], _ name: String) -> TransferTarget
+    /// The destination path, for messages.
+    func display(_ folder: [String], _ name: String) -> String
+}
+
+extension TransferDestination {
+    /// `relative` with the selected item's name mapped to its destination name.
+    func mapped(_ relative: [String]) -> [String] {
+        guard let first = relative.first else { return relative }
+        return [name(of: [first])] + relative.dropFirst()
+    }
+}
+
+final class RemoteDestination: TransferDestination {
+    private let fs: RemoteFileSystem
+    private let base: String
+    private let topName: String?
+    /// Known contents of destination folders (by path), filled by one listing per folder.
+    private var listings: [String: [String: RemoteItem]] = [:]
+    private var reserved: [String: Set<String>] = [:]
+
+    init(fs: RemoteFileSystem, base: String, topName: String?) {
+        self.fs = fs
+        self.base = base
+        self.topName = topName
+    }
+
+    func name(of relative: [String]) -> String {
+        relative.count == 1 ? (topName ?? relative[0]) : relative[relative.count - 1]
+    }
+
+    private func path(_ folder: [String]) -> String {
+        mapped(folder).reduce(base) { RemotePath.join($0, $1) }
+    }
+
+    func display(_ folder: [String], _ name: String) -> String { RemotePath.join(path(folder), name) }
+
+    func target(in folder: [String], _ name: String) -> TransferTarget { .remote(display(folder, name)) }
+
+    /// A folder that cannot be listed counts as empty: a clash then shows up when writing.
+    private func listing(_ path: String) async throws(RemoteError) -> [String: RemoteItem] {
+        if let known = listings[path] { return known }
+        var byName: [String: RemoteItem] = [:]
+        do {
+            for item in try await fs.list(path) { byName[item.name] = item }
+        } catch .connectionLost {
+            throw .connectionLost
+        } catch .cancelled {
+            throw .cancelled
+        } catch {}
+        listings[path] = byName
+        return byName
+    }
+
+    func makeFolder(_ relative: [String]) async throws(RemoteError) {
+        let parent = path(Array(relative.dropLast()))
+        let name = name(of: relative)
+        let target = RemotePath.join(parent, name)
+        if let existing = try await listing(parent)[name] {
+            guard existing.opensAsFolder else { throw .alreadyExists(path: target) }
+            return  // merged; its listing is read when a file goes there
+        }
+        do throws(RemoteError) {
+            try await fs.mkdir(target)
+        } catch .alreadyExists {
+            // The parent could not be listed, but the item is there: a folder is merged.
+            do throws(RemoteError) {
+                guard try await fs.stat(target).opensAsFolder else { throw RemoteError.alreadyExists(path: target) }
+            } catch .connectionLost {
+                throw .connectionLost
+            } catch .cancelled {
+                throw .cancelled
+            } catch .alreadyExists {
+                throw .alreadyExists(path: target)
+            } catch {
+                // Not even STAT works there: try the files (they report their own errors).
+            }
+            return
+        }
+        listings[parent]?[name] = RemoteItem(path: target, name: name, kind: .directory)
+        listings[target] = [:]
+    }
+
+    func existing(in folder: [String], _ name: String) async throws(RemoteError) -> ExistingItem? {
+        let path = path(folder)
+        if reserved[path]?.contains(name) == true { return ExistingItem(isFolder: false) }
+        guard let item = try await listing(path)[name] else { return nil }
+        return ExistingItem(isFolder: item.opensAsFolder, size: item.size, modified: item.modified)
+    }
+
+    func freeName(in folder: [String], for name: String) async throws(RemoteError) -> String {
+        let path = path(folder)
+        let known = try await listing(path)
+        let taken = reserved[path] ?? []
+        return UniqueName.next(for: name) { known[$0] != nil || taken.contains($0) }
+    }
+
+    func isTemporary(in folder: [String], _ name: String) -> Bool { false }
+
+    func reserve(in folder: [String], _ name: String, replace: Bool) -> Bool {
+        reserved[path(folder), default: []].insert(name)
+        return true
+    }
+}
+
+final class LocalDestination: TransferDestination {
+    private let local: LocalFileSystem
+    private let base: URL
+    /// May change once, when `exclusiveTop` finds the chosen folder name taken.
+    private var topName: String?
+    private let paths: LocalPathRegistry
+    /// The selected folder is always created new, never merged into an existing one (it takes
+    /// the next free name instead).
+    private let exclusiveTop: Bool
+
+    init(local: LocalFileSystem, base: URL, topName: String?, paths: LocalPathRegistry, exclusiveTop: Bool = false) {
+        self.local = local
+        self.base = base
+        self.topName = topName
+        self.paths = paths
+        self.exclusiveTop = exclusiveTop
+    }
+
+    func name(of relative: [String]) -> String {
+        relative.count == 1 ? (topName ?? relative[0]) : relative[relative.count - 1]
+    }
+
+    private func url(_ folder: [String]) -> URL {
+        mapped(folder).reduce(base) { $0.appending(component: $1, directoryHint: .notDirectory) }
+    }
+
+    private func url(_ folder: [String], _ name: String) -> URL {
+        url(folder).appending(component: name, directoryHint: .notDirectory)
+    }
+
+    func display(_ folder: [String], _ name: String) -> String { url(folder, name).path(percentEncoded: false) }
+
+    func target(in folder: [String], _ name: String) -> TransferTarget { .local(url(folder, name)) }
+
+    func makeFolder(_ relative: [String]) async throws(RemoteError) {
+        if exclusiveTop, relative.count == 1 {
+            try makeTopFolderExclusively(relative[0])
+            return
+        }
+        let target = url(Array(relative.dropLast()), name(of: relative))
+        do throws(LocalFileError) {
+            if local.exists(target) {
+                switch try local.attributes(target).kind {
+                case .directory, .symlink(target: .directory?): return  // merged
+                default: throw LocalFileError(RemoteError.alreadyExists(path: target.path(percentEncoded: false)).userMessage)
+                }
+            }
+            try local.createDirectory(target)
+        } catch {
+            throw .other(error.message)
+        }
+    }
+
+    /// Creates the selected folder under a name nothing has (on disk or reserved); a name
+    /// taken in the meantime moves on to the next one.
+    private func makeTopFolderExclusively(_ original: String) throws(RemoteError) {
+        var name = topName ?? original
+        for _ in 0..<100 {
+            let target = url([], name)
+            if !paths.isHeld(target), !local.exists(target) {
+                do throws(LocalFileError) {
+                    try local.createDirectory(target)
+                    topName = name
+                    return
+                } catch {
+                    guard local.exists(target) else { throw .other(error.message) }
+                }
+            }
+            name = UniqueName.next(for: name) { candidate in
+                let target = url([], candidate)
+                return paths.isHeld(target) || local.exists(target)
+            }
+        }
+        throw .alreadyExists(path: url([], name).path(percentEncoded: false))
+    }
+
+    func existing(in folder: [String], _ name: String) async throws(RemoteError) -> ExistingItem? {
+        let target = url(folder, name)
+        let held = paths.isHeld(target)
+        guard local.exists(target) else { return held ? ExistingItem(isFolder: false) : nil }
+        guard let attributes = try? local.attributes(target) else { return ExistingItem(isFolder: false) }
+        switch attributes.kind {
+        case .directory, .symlink(target: .directory?):
+            return ExistingItem(isFolder: true)
+        default:
+            return ExistingItem(isFolder: false, size: attributes.size, modified: attributes.modified)
+        }
+    }
+
+    func freeName(in folder: [String], for name: String) async throws(RemoteError) -> String {
+        UniqueName.next(for: name) { candidate in
+            let target = url(folder, candidate)
+            return paths.isHeld(target) || local.exists(target)
+        }
+    }
+
+    func isTemporary(in folder: [String], _ name: String) -> Bool {
+        paths.isTemporary(url(folder, name))
+    }
+
+    func reserve(in folder: [String], _ name: String, replace: Bool) -> Bool {
+        paths.reserveFinal(url(folder, name), sharing: replace)
+    }
+}
+
+/// Local files that downloads are writing, over all transfer managers of the app (two tabs
+/// may download into the same folder). Paths are folded like the Mac's disk compares them
+/// (case and Unicode normalization insensitive).
+final class LocalPathRegistry: Sendable {
+    static let shared = LocalPathRegistry()
+
+    private struct Entry {
+        /// Downloads that will move a finished file to this path.
+        var finals = 0
+        /// A temporary file is being written at this path.
+        var temporary = false
+    }
+
+    private let entries = Mutex<[String: Entry]>([:])
+
+    static func fold(_ text: String) -> String {
+        text.precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    static func key(_ url: URL) -> String { fold(url.path(percentEncoded: false)) }
+
+    func isHeld(_ url: URL) -> Bool {
+        entries.withLock { $0[Self.key(url)] != nil }
+    }
+
+    func isTemporary(_ url: URL) -> Bool {
+        entries.withLock { $0[Self.key(url)]?.temporary == true }
+    }
+
+    /// `sharing` (a replacement): allowed unless a temporary file is there; otherwise only
+    /// when nothing holds the path.
+    func reserveFinal(_ url: URL, sharing: Bool) -> Bool {
+        let key = Self.key(url)
+        return entries.withLock { e in
+            if let entry = e[key], !sharing || entry.temporary { return false }
+            e[key, default: Entry()].finals += 1
+            return true
+        }
+    }
+
+    /// Only when nothing holds the path.
+    func reserveTemporary(_ url: URL) -> Bool {
+        let key = Self.key(url)
+        return entries.withLock { e in
+            guard e[key] == nil else { return false }
+            e[key] = Entry(temporary: true)
+            return true
+        }
+    }
+
+    func releaseFinal(_ url: URL) {
+        let key = Self.key(url)
+        entries.withLock { e in
+            e[key]?.finals -= 1
+            if let entry = e[key], entry.finals <= 0, !entry.temporary { e[key] = nil }
+        }
+    }
+
+    func releaseTemporary(_ url: URL) {
+        let key = Self.key(url)
+        entries.withLock { e in
+            e[key]?.temporary = false
+            if let entry = e[key], entry.finals <= 0, !entry.temporary { e[key] = nil }
+        }
+    }
+}
+
+/// Resumes a continuation once, whoever calls `fire` first.
+private final class ResumeOnce: Sendable {
+    private struct State {
+        var fired = false
+        var continuation: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    func install(_ continuation: CheckedContinuation<Void, Never>) {
+        let fireNow = state.withLock { s in
+            if s.fired { return true }
+            s.continuation = continuation
+            return false
+        }
+        if fireNow { continuation.resume() }
+    }
+
+    func fire() {
+        let continuation = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            guard !s.fired else { return nil }
+            s.fired = true
+            defer { s.continuation = nil }
+            return s.continuation
+        }
+        continuation?.resume()
+    }
+}
+
+// MARK: - One file
+
+/// Transfers one file; failures are recorded in `progress`.
+struct FileTransfer: Sendable {
+    enum Result: Sendable, Equatable {
+        case done, failed, cancelled, connectionLost
+    }
+
+    static let temporarySuffix = ".hostdeck-download"
+
+    static func partialMessage(_ path: String) -> String { loc("The file on the server was written partially: \(path)") }
+
+    let display: String
+    let name: String
+    let source: String
+    let target: TransferTarget
+    let replace: Bool
+    let plannedSize: UInt64
+    let modified: Date?
+    let permissions: UInt16?
+    let fs: RemoteFileSystem
+    let local: LocalFileSystem
+    let progress: TransferProgress
+    let slots: TransferSlots
+    /// Holds the download's destination (reserved by the coordinator) and its temporary file.
+    let localPaths: LocalPathRegistry
+    /// `<name>.hostdeck-download` is the name of another file of the job: use a unique variant.
+    let avoidPlainTemporary: Bool
+
+    @concurrent
+    func run() async -> Result {
+        // The destination was reserved for this file; free once it is moved there (or not).
+        defer { if case .local(let url) = target { localPaths.releaseFinal(url) } }
+        guard await slots.acquire() else { return .cancelled }
+        defer { slots.release() }
+        let id = progress.fileStarted(name)
+        var planned = Int64(clamping: plannedSize)
+        var transferred: Int64 = 0
+        defer { progress.fileEnded(id, planned: planned, transferred: transferred) }
+        let result: Result
+        switch target {
+        case .remote(let path):
+            result = await upload(to: path, transferred: &transferred)
+        case .local(let url):
+            result = await download(to: url, planned: &planned, transferred: &transferred)
+        }
+        if result == .done { progress.fileTransferred() }
+        return result
+    }
+
+    /// What stopped a file.
+    private enum Failure {
+        case remote(RemoteError)
+        case local(LocalFileError)
+
+        var result: Result {
+            switch self {
+            case .remote(.cancelled): .cancelled
+            case .remote(.connectionLost): .connectionLost
+            default: .failed
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .remote(let error): error.userMessage
+            case .local(let error): error.message
+            }
+        }
+    }
+
+    // MARK: Upload
+
+    private func upload(to path: String, transferred: inout Int64) async -> Result {
+        let reader: LocalFileReader
+        do {
+            reader = try local.openRead(URL(filePath: source, directoryHint: .notDirectory))
+        } catch {
+            progress.fail(display, error.message)
+            return .failed
+        }
+        defer { reader.close() }
+
+        let writer: RemoteFileWriter
+        do {
+            writer = try await fs.openWrite(
+                path, mode: replace ? .overwrite : .createNew,
+                permissions: replace ? nil : permissions.map { Permissions(mode: $0 & 0o777) })
+        } catch {
+            // Nothing was written: `.cancelled` means the file was not opened (see
+            // `RemoteFileSystem.openWrite`); after `.connectionLost` nothing can be cleaned up.
+            let failure = Failure.remote(error)
+            if failure.result == .failed { progress.fail(display, failure.message) }
+            return failure.result
+        }
+
+        var failure: Failure?
+        while failure == nil {
+            if Task.isCancelled {
+                failure = .remote(.cancelled)
+                break
+            }
+            let chunk: Data
+            do {
+                chunk = try reader.read(upTo: TransferEngine.blockSize)
+            } catch {
+                failure = .local(error)
+                break
+            }
+            if chunk.isEmpty { break }
+            do {
+                try await writer.write(chunk)
+            } catch {
+                failure = .remote(error)
+                break
+            }
+            transferred += Int64(chunk.count)
+            progress.add(chunk.count)
+        }
+        do {
+            // Also after a failure: waits for what was sent and closes the handle.
+            try await writer.close()
+        } catch {
+            if failure == nil { failure = .remote(error) }
+        }
+        guard let failure else {
+            // The server's umask may have stripped bits of the requested permissions.
+            if !replace, let permissions {
+                try? await fs.chmod(path, Permissions(mode: permissions & 0o777))
+            }
+            return .done
+        }
+        return await interruptedUpload(path, failure)
+    }
+
+    /// The upload did not complete (a `.cancelled` from `close()` may still have written it all:
+    /// unknown). A new file is removed; a replaced one cannot be restored and is reported.
+    private func interruptedUpload(_ path: String, _ failure: Failure) async -> Result {
+        if replace {
+            progress.fail(display, Self.partialMessage(path))
+            return failure.result
+        }
+        let fs = self.fs
+        // A task of its own: the cleanup must run even though this task is cancelled.
+        let removal = await Task { () -> RemoteError? in
+            do throws(RemoteError) {
+                try await fs.remove(path)
+                return nil
+            } catch {
+                return error
+            }
+        }.value
+        switch removal {
+        case nil, .notFound?:
+            if failure.result == .failed { progress.fail(display, failure.message) }
+        default:
+            progress.fail(display, Self.partialMessage(path))
+        }
+        return failure.result
+    }
+
+    // MARK: Download
+
+    /// A new temporary file next to `url`, created exclusively (never over an existing item, never
+    /// through a symlink): `<name>.hostdeck-download`, or `<name>.<random>.hostdeck-download` when
+    /// that is taken (another download, a leftover, a file of the same job with that name).
+    private func createTemporary(for url: URL) throws(LocalFileError) -> (URL, LocalFileWriter) {
+        let folder = url.deletingLastPathComponent()
+        var names = avoidPlainTemporary ? [] : [url.lastPathComponent + Self.temporarySuffix]
+        for _ in 0..<8 {
+            let random = String(format: "%06x", Int.random(in: 0..<0x100_0000))
+            names.append("\(url.lastPathComponent).\(random)\(Self.temporarySuffix)")
+        }
+        for name in names {
+            let candidate = folder.appending(component: name, directoryHint: .notDirectory)
+            guard localPaths.reserveTemporary(candidate) else { continue }
+            do {
+                return (candidate, try local.createFile(candidate))
+            } catch where error.reason == .alreadyExists {
+                localPaths.releaseTemporary(candidate)
+            } catch {
+                localPaths.releaseTemporary(candidate)
+                throw error
+            }
+        }
+        throw LocalFileError(loc("Could not create a temporary file in \(folder.path(percentEncoded: false))."))
+    }
+
+    private func download(to url: URL, planned: inout Int64, transferred: inout Int64) async -> Result {
+        let reader: RemoteFileReader
+        do {
+            reader = try await fs.openRead(source)
+        } catch {
+            let failure = Failure.remote(error)
+            if failure.result == .failed { progress.fail(display, failure.message) }
+            return failure.result
+        }
+        if let size = reader.size {
+            progress.adjustTotal(Int64(clamping: size) - planned)
+            planned = Int64(clamping: size)
+        }
+
+        let temporary: URL
+        let writer: LocalFileWriter
+        do {
+            (temporary, writer) = try createTemporary(for: url)
+        } catch {
+            await reader.close()
+            progress.fail(display, error.message)
+            return .failed
+        }
+        defer { localPaths.releaseTemporary(temporary) }
+
+        var failure: Failure?
+        while failure == nil {
+            if Task.isCancelled {
+                failure = .remote(.cancelled)
+                break
+            }
+            let chunk: Data
+            do {
+                chunk = try await reader.read(maxLength: TransferEngine.blockSize)
+            } catch {
+                failure = .remote(error)
+                break
+            }
+            if chunk.isEmpty { break }
+            do {
+                try writer.write(chunk)
+            } catch {
+                failure = .local(error)
+                break
+            }
+            transferred += Int64(chunk.count)
+            progress.add(chunk.count)
+        }
+        await reader.close()
+        do {
+            try writer.close()
+        } catch {
+            if failure == nil { failure = .local(error) }
+        }
+        if failure == nil, Task.isCancelled { failure = .remote(.cancelled) }
+        if failure == nil {
+            do {
+                try local.moveItem(temporary, to: url, replacing: replace)
+            } catch {
+                failure = .local(error)
+            }
+        }
+        guard let failure else {
+            if let modified { try? local.setModificationDate(modified, for: url) }
+            return .done
+        }
+        try? local.removeItem(temporary)
+        if failure.result == .failed { progress.fail(display, failure.message) }
+        return failure.result
+    }
+}

@@ -1,0 +1,167 @@
+import AppKit
+import HostdeckCore
+import HostdeckTerminal
+import SwiftUI
+
+/// One tab's files with the terminal panel under them, in a split the user can
+/// drag. The panel's height is remembered (`terminalHeight`, 220 pt by default) and kept when
+/// the window is resized; ⇧⌘↩ gives the terminal the whole tab.
+///
+/// The files stay in the view tree in every state (hidden panel, maximized terminal), so the
+/// table, its toolbar and its delete dialog are never rebuilt by a terminal command. A hidden
+/// panel is a collapsed pane holding nothing; the terminal view itself lives in its
+/// `TerminalController` and survives hiding and tab switches.
+struct TerminalSplitView: View {
+    let session: Session
+    @Environment(AppModel.self) private var model
+    @AppStorage("terminalHeight") private var terminalHeight = 220.0
+
+    static let minFilesHeight: CGFloat = 120
+    static let minTerminalHeight: CGFloat = 80
+
+    var body: some View {
+        // An FTP tab never shows the panel (`ServerProtocol.supportsTerminal`).
+        let visible = session.terminalVisible && session.server.proto.supportsTerminal
+        let maximized = visible && session.terminalMaximized
+        VSplitView {
+            FileBrowserView(session: session)
+                .frame(
+                    minHeight: maximized ? 0 : Self.minFilesHeight,
+                    maxHeight: maximized ? 0 : .infinity)
+                .accessibilityHidden(maximized)
+                .background(SplitDividerControl(visible: visible, maximized: maximized, height: $terminalHeight))
+            Group {
+                if visible {
+                    TerminalPanel(session: session, controller: model.terminal(for: session))
+                        .frame(minHeight: Self.minTerminalHeight, maxHeight: .infinity)
+                } else {
+                    Color.clear.frame(height: 0)
+                }
+            }
+        }
+    }
+}
+
+/// Drives the `NSSplitView` behind the enclosing `VSplitView`, which SwiftUI gives no API for:
+/// it collapses the empty pane while the panel is hidden, puts the divider at the remembered
+/// height, records the height when the user drags the divider, and restores it after a
+/// window resize (SwiftUI's split would otherwise share the change between both panes).
+private struct SplitDividerControl: NSViewRepresentable {
+    let visible: Bool
+    let maximized: Bool
+    @Binding var height: Double
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        let coordinator = context.coordinator
+        view.onWindowChange = { [weak coordinator, weak view] in coordinator?.attach(near: view) }
+        return view
+    }
+
+    func updateNSView(_ view: ProbeView, context: Context) {
+        let coordinator = context.coordinator
+        let binding = $height
+        coordinator.storeHeight = { binding.wrappedValue = $0 }
+        coordinator.storedHeight = max(height, TerminalSplitView.minTerminalHeight)
+        coordinator.update(visible: visible, maximized: maximized)
+        if coordinator.split == nil, view.window != nil {
+            DispatchQueue.main.async { [weak coordinator, weak view] in coordinator?.attach(near: view) }
+        }
+    }
+
+    static func dismantleNSView(_ view: ProbeView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class ProbeView: NSView {
+        var onWindowChange: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            // The pane may still be on its way into the split view.
+            DispatchQueue.main.async { [weak self] in self?.onWindowChange?() }
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        private(set) weak var split: NSSplitView?
+        var storedHeight = 220.0
+        var storeHeight: ((Double) -> Void)?
+        private var visible = false
+        private var maximized = false
+        private var applying = false
+        private var lastSplitHeight: CGFloat = 0
+        private var observer: NSObjectProtocol?
+
+        /// The nearest horizontal-divider split view above `view` (the sidebar's split is vertical).
+        func attach(near view: NSView?) {
+            var current = view?.superview
+            while let candidate = current, (candidate as? NSSplitView)?.isVertical != false {
+                current = candidate.superview
+            }
+            guard let found = current as? NSSplitView, found !== split else { return }
+            detach()
+            split = found
+            observer = NotificationCenter.default.addObserver(
+                forName: NSSplitView.didResizeSubviewsNotification, object: found, queue: .main
+            ) { [weak self] note in
+                // Present only when the user dragged the divider.
+                let byUser = note.userInfo?["NSSplitViewDividerIndex"] != nil
+                MainActor.assumeIsolated { self?.subviewsResized(byUser: byUser) }
+            }
+            apply()
+        }
+
+        func detach() {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            split = nil
+        }
+
+        func update(visible: Bool, maximized: Bool) {
+            guard visible != self.visible || maximized != self.maximized else { return }
+            self.visible = visible
+            self.maximized = maximized
+            // After SwiftUI has put the new pane contents and sizes in place.
+            DispatchQueue.main.async { [weak self] in self?.apply() }
+        }
+
+        private var terminalPane: NSView? {
+            guard let panes = split?.arrangedSubviews, panes.count == 2 else { return nil }
+            return panes[1]
+        }
+
+        private func apply() {
+            guard let split, split.arrangedSubviews.count == 2 else { return }
+            applying = true
+            defer { applying = false }
+            if let item = (split.delegate as? NSSplitViewController)?.splitViewItems.last,
+               item.isCollapsed == visible {
+                item.isCollapsed = !visible
+            }
+            // Maximized: SwiftUI sizes the files pane to zero by itself.
+            guard visible, !maximized else { return }
+            split.layoutSubtreeIfNeeded()
+            let position = split.bounds.height - split.dividerThickness - CGFloat(storedHeight)
+            split.setPosition(max(position, 0), ofDividerAt: 0)
+            lastSplitHeight = split.bounds.height
+        }
+
+        private func subviewsResized(byUser: Bool) {
+            guard !applying, visible, !maximized, let split, let pane = terminalPane else { return }
+            if byUser {
+                let height = Double(pane.frame.height.rounded())
+                guard height >= TerminalSplitView.minTerminalHeight else { return }
+                storedHeight = height
+                storeHeight?(height)
+            } else if split.bounds.height != lastSplitHeight, abs(Double(pane.frame.height) - storedHeight) > 1 {
+                // The window was resized: the files take the change, the terminal keeps its height.
+                lastSplitHeight = split.bounds.height
+                DispatchQueue.main.async { [weak self] in self?.apply() }
+            }
+        }
+    }
+}

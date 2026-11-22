@@ -1,0 +1,48 @@
+import Foundation
+
+public struct Credentials: Sendable {
+    public var password: String?
+    public var passphrase: String?
+
+    public init(password: String? = nil, passphrase: String? = nil) {
+        self.password = password
+        self.passphrase = passphrase
+    }
+}
+
+/// Called only for `.unknown` and `.mismatch`.
+public typealias HostKeyDecision = @Sendable (HostKeyCheck, HostKey) async -> Bool
+
+public protocol RemoteConnection: AnyObject, Sendable {
+    /// The file system for browsing; opened lazily, shared.
+    func fileSystem() async throws(RemoteError) -> RemoteFileSystem
+    /// A separate file system for file transfers (its own SFTP channels on the same connection),
+    /// so long transfers do not hold up browsing; opened lazily, shared.
+    func transferFileSystem() async throws(RemoteError) -> RemoteFileSystem
+    /// The file system for the editors and Quick Look: the transfers' one, but where the connection
+    /// limits how many transfers run at once (FTP), served ahead of the transfers waiting for their
+    /// turn. Defaults to `transferFileSystem()`.
+    func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem
+    func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell
+    /// One light request that the server must answer (keeps an idle connection alive and tells
+    /// a dead one apart). Throws `.timeout` when the server does not answer in time.
+    func keepAlive() async throws(RemoteError)
+    /// When the server last sent anything on this connection (any channel); nil = nothing yet.
+    /// A keepalive that timed out while the server was still sending is not a sign of death:
+    /// the link is busy (e.g. an upload fills the SSH window ahead of the keepalive's answer).
+    var lastActivity: ContinuousClock.Instant? { get }
+    func setOnDisconnect(_ handler: @escaping @Sendable () -> Void)
+    func close() async
+}
+
+extension RemoteConnection {
+    /// SFTP opens a channel per file: nothing to queue behind.
+    public func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem {
+        try await transferFileSystem()
+    }
+}
+
+public protocol ConnectionFactory: Sendable {
+    func connect(_ server: Server, credentials: Credentials, knownHosts: KnownHostsStore,
+                 decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection
+}

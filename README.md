@@ -1,0 +1,98 @@
+# Hostdeck
+
+Hostdeck is a native macOS client for SFTP, FTP and FTPS with an integrated SSH terminal. It is built for developers and site owners who move files to and from servers every day and want a fast, Mac-like file browser next to a shell on the same host.
+
+Requires macOS 15 or later. Universal binary (Apple silicon and Intel).
+
+![Hostdeck main window](assets/screenshots/main.png)
+
+## Features
+
+- SFTP, FTP and FTPS (explicit TLS) in one app.
+- SSH terminal in the same window as the file browser.
+- File browser with a transfers queue.
+- Built-in text editor and Quick Look preview.
+- "Open With" to edit a remote file in an external app; changes are uploaded when you save.
+- FTPS certificate trust: you decide whether to trust a self-signed or mismatched certificate.
+- Known-hosts verification for SSH servers.
+- Passwords are stored in the macOS Keychain.
+- Windows-1251 file name encoding for old hosting servers.
+- Address recognition: paste `user@host:port` or `sftp://…` and the connection form fills itself in.
+- English and Ukrainian interface.
+
+## Screenshots
+
+![File editor](assets/screenshots/editor.png)
+
+![Connect window](assets/screenshots/connect.png)
+
+## Install
+
+1. Download the latest `Hostdeck-<version>.dmg` from the [Releases](https://github.com/avp1975/hostdeck/releases) page.
+2. Open the disk image and drag Hostdeck to Applications.
+3. The app is ad-hoc signed and not notarized, so macOS blocks the first launch. Try to open Hostdeck once, then open System Settings, go to Privacy & Security, scroll down and click "Open Anyway" next to the Hostdeck message.
+
+After each update macOS asks once for each saved password to let Hostdeck read it. This is expected, because the ad-hoc signature changes with every build. Choose "Always Allow".
+
+## Build from source
+
+You need Xcode 26.3 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+```sh
+brew install xcodegen
+cp Config/Local.xcconfig.example Config/Local.xcconfig
+```
+
+Then build one of two ways.
+
+With your Apple Developer Team ID: put it in `Config/Local.xcconfig` (`DEVELOPMENT_TEAM = ...`), then run
+
+```sh
+xcodegen
+xcodebuild -project Hostdeck.xcodeproj -scheme Hostdeck -configuration Debug \
+  -derivedDataPath DerivedData build -skipPackagePluginValidation
+```
+
+Without an Apple account: leave `Config/Local.xcconfig` as it is and build with ad-hoc signing.
+
+```sh
+xcodegen
+xcodebuild -project Hostdeck.xcodeproj -scheme Hostdeck -configuration Debug \
+  -derivedDataPath DerivedData CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+  build -skipPackagePluginValidation
+```
+
+`Config/Local.xcconfig` is git-ignored.
+
+To make an ad-hoc signed `.dmg` in `dist/`, run `scripts/release.sh <version>`.
+
+## Tests
+
+Package tests need no setup:
+
+```sh
+cd Packages/HostdeckKit
+swift test
+```
+
+Integration tests run against a Docker test stand: an OpenSSH server, vsftpd and Pure-FTPd.
+
+```sh
+scripts/it-up.sh        # starts hostdeck-it-sshd (2222), hostdeck-it-ftpd (2121), hostdeck-it-pureftpd (2122)
+cd Packages/HostdeckKit
+HOSTDECK_IT=1 swift test --no-parallel
+```
+
+The stand defaults (host `127.0.0.1`, user `tester`, keys in `docker/sshd/keys`, certificate in `docker/ftpd/certs`) can be overridden with `HOSTDECK_IT_HOST`, `HOSTDECK_IT_PORT`, `HOSTDECK_IT_USER`, `HOSTDECK_IT_PASSWORD`, `HOSTDECK_IT_KEY`, `HOSTDECK_IT_RSA_KEY`, `HOSTDECK_IT_ENC_KEY`, `HOSTDECK_IT_FTP_PORT`, `HOSTDECK_IT_PUREFTP_PORT`, `HOSTDECK_IT_FTP_CERT` and `HOSTDECK_IT_SFTPONLY_USER`. Two tests that pause the server also need `HOSTDECK_IT_PAUSE=1`.
+
+`scripts/check-localization.sh` checks the Ukrainian translation.
+
+## Privacy
+
+Hostdeck talks only to the servers you connect to, plus one more request: once a day it asks `api.github.com` whether a newer release exists. The request is a plain `GET` of the latest-release endpoint of this repository and sends nothing about you or your Mac, only the app name and version in the `User-Agent` header. To turn it off, clear Hostdeck menu > Check for Updates Automatically.
+
+There is no analytics and no telemetry.
+
+## License
+
+[MIT](LICENSE). Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and in the app under Hostdeck > Acknowledgements.

@@ -1,0 +1,572 @@
+import AppKit
+import HostdeckCore
+import HostdeckSSH
+import HostdeckTerminal
+import Observation
+import SwiftUI
+
+/// The app's single model: saved servers, open sessions, prompts and what the window shows.
+@MainActor @Observable
+final class AppModel {
+    enum SidebarItem: Hashable {
+        case connect
+        case session(UUID)
+    }
+
+    /// How an open tab's server compares with the catalog.
+    enum ServerFreshness {
+        case current
+        /// The saved server was edited; the tab still has the old copy.
+        case edited(Server)
+        /// The saved server was deleted.
+        case deleted
+    }
+
+    enum SaveOutcome {
+        case saved
+        /// The server was saved; only writing the password to Keychain failed.
+        case savedWithoutPassword(String)
+        case failed(String)
+    }
+
+    let manager: SessionManager
+    let prompts: PromptCenter
+    /// FTPS certificates the user chose to trust ("Trust"), per `host:port`.
+    let certificates: CertificateTrustStore
+    /// Quick-look and editor windows of remote files (Space, ↩), one per file.
+    let quickLooks = QuickLookWindows()
+    /// nil when `servers.json` could not be read. Then nothing may change the catalog, so the
+    /// file is never overwritten; quick connect (`user@host`) still works.
+    let catalog: ServerCatalog?
+    @ObservationIgnored private let credentials: any CredentialStore
+    /// Quick-connect servers: never in the catalog, so never stale.
+    @ObservationIgnored private var transientIDs: Set<UUID> = []
+    /// Created on first use; a closed tab's entry is dropped when the next one is created.
+    @ObservationIgnored private var browsers: [UUID: FileBrowserController] = [:]
+    /// Each tab's terminal (its view and scrollback), kept while the tab is open, released on
+    /// close (see `AppModel+Terminal`).
+    @ObservationIgnored var terminalControllers: [UUID: TerminalController] = [:]
+    /// Tabs being closed (see `shutdown`), until their cleanup has finished.
+    @ObservationIgnored private var closingTabs: [UUID: Task<Void, Never>] = [:]
+    /// Open server-change questions of files edited in other apps, by `EditSession.id`, with
+    /// their tab (see `AppModel+ExternalEditing`).
+    @ObservationIgnored var editorQuestions: [UUID: (session: UUID, task: Task<Void, Never>)] = [:]
+    /// Un-uploaded edits of files open in other apps are being asked about (one review at a time).
+    @ObservationIgnored var isReviewingExternalEdits = false
+    /// Uploads paused by a quit review that said to go on, until quitting ends or is called off.
+    @ObservationIgnored var quitUploadHold: [EditSession] = []
+    /// A short non-modal message shown at the bottom of the tab; it hides itself.
+    var hint: String?
+    var hintSystemImage = "doc.on.clipboard"
+    @ObservationIgnored var hintGeneration = 0
+
+    /// The "Connect" row is selected (sessions may still be open).
+    var showingConnect = false
+    var connectQuery = ""
+    /// Bumped by ⌘T so the connect screen focuses its search field again.
+    var connectFocusRequest = 0
+    var sheet: LocalSheet?
+    var alert: AppAlert?
+    var columnVisibility: NavigationSplitViewVisibility = .all
+
+    init() {
+        let credentials = KeychainCredentialStore(service: StorageNames.keychainService)
+        LegacyHarborMigration.run(
+            oldDirectory: URL.applicationSupportDirectory.appending(path: StorageNames.legacyFolderName),
+            newDirectory: URL.applicationSupportDirectory.appending(path: StorageNames.folderName),
+            oldSecrets: KeychainCredentialStore(service: StorageNames.legacyKeychainService),
+            newSecrets: credentials, defaults: .standard)
+        let knownHosts = KnownHostsStore(
+            appFile: KnownHostsStore.defaultAppFile, userFile: KnownHostsStore.defaultUserFile)
+        let prompts = PromptCenter()
+        let certificates = CertificateTrustStore(file: CertificateTrustStore.defaultFile)
+
+        let catalog: ServerCatalog?
+        var alert: AppAlert?
+        do {
+            catalog = try ServerCatalog(
+                store: ServerStore(fileURL: ServerStore.defaultFileURL), credentials: credentials)
+        } catch {
+            catalog = nil
+            alert = AppAlert(
+                title: String(localized: "Could not read the server list"),
+                message: String(localized: "The file \(ServerStore.defaultFileURL.path) is damaged or unavailable: \(error.localizedDescription)")
+                    + "\n\n"
+                    + String(localized: "The file was not changed. Fix or delete it and restart Hostdeck. Until then the server list cannot be edited; quick connect with user@host still works."))
+        }
+
+        let factory = ServerAwareConnectionFactory(
+            ssh: SSHConnectionFactory(), certificates: certificates,
+            decideHostKey: { server, check, key in
+                await prompts.decideHostKey(for: server, check: check, key: key)
+            },
+            decideCertificate: { server, check, certificate in
+                await prompts.decideCertificate(for: server, check: check, certificate: certificate)
+            })
+        let manager = SessionManager(factory: factory, credentials: credentials, knownHosts: knownHosts)
+        manager.askSecret = { request in
+            // A server that is not in the catalog (quick connect) gets a new id every time, so a
+            // secret saved for it could never be found or cleaned up: no "Save" for it.
+            let saved = catalog?.tree.server(request.server.id) != nil
+            guard let answer = await prompts.askSecret(request, canRemember: saved) else { return nil }
+            return (answer.value, saved && answer.remember)
+        }
+
+        self.credentials = credentials
+        self.prompts = prompts
+        self.certificates = certificates
+        self.catalog = catalog
+        self.manager = manager
+        self.alert = alert
+        setUpExternalEditing()
+    }
+
+    // MARK: What the window shows
+
+    var tree: ServerTree { catalog?.tree ?? ServerTree() }
+    var canEditCatalog: Bool { catalog != nil }
+    var isPresentingSheet: Bool { sheet != nil || prompts.current != nil || isConfirmingDelete }
+    /// The shown tab's "Delete N items?" dialog is up.
+    var isConfirmingDelete: Bool { shownBrowser?.pendingDelete != nil }
+
+    /// The session in the content area; nil = the connect screen.
+    var shownSession: Session? { showingConnect ? nil : manager.selectedSession }
+
+    /// The file panel of the shown tab (menu commands act on it).
+    var shownBrowser: FileBrowserController? { shownSession.map(browser(for:)) }
+
+    /// Each tab's file panel state, kept while the tab is open so its selection and sort
+    /// survive switching tabs.
+    func browser(for session: Session) -> FileBrowserController {
+        if let browser = browsers[session.id] { return browser }
+        browsers = browsers.filter { id, _ in manager.session(id) != nil }
+        let browser = FileBrowserController(session: session, model: self)
+        browsers[session.id] = browser
+        // Every transfer starts from this tab's panel, so its conflicts are asked from here on.
+        // The server is captured by value: the session owns `transfers`, which owns this closure.
+        let prompts = prompts, server = session.server
+        session.transfers.askConflict = { question in
+            await prompts.askConflict(question, server: server)
+        }
+        return browser
+    }
+
+    var sidebarSelection: SidebarItem? {
+        get { shownSession.map { .session($0.id) } ?? .connect }
+        set {
+            switch newValue {
+            case .connect: showConnect()
+            case .session(let id): select(id)
+            case nil: break
+            }
+        }
+    }
+
+    func showConnect() {
+        showingConnect = true
+        connectQuery = ""
+        connectFocusRequest += 1
+    }
+
+    func select(_ id: UUID) {
+        guard manager.session(id) != nil else { return }
+        showingConnect = false
+        manager.selectedID = id
+    }
+
+    func select(index: Int) {
+        guard manager.sessions.indices.contains(index) else { return }
+        showingConnect = false
+        manager.select(index: index)
+    }
+
+    func selectNext() {
+        guard !manager.sessions.isEmpty else { return }
+        if showingConnect, manager.selectedSession != nil { showingConnect = false; return }
+        showingConnect = false
+        manager.selectNext()
+    }
+
+    func selectPrevious() {
+        guard !manager.sessions.isEmpty else { return }
+        if showingConnect, manager.selectedSession != nil { showingConnect = false; return }
+        showingConnect = false
+        manager.selectPrevious()
+    }
+
+    func toggleSidebar() {
+        columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+    }
+
+    func showSwitcher() {
+        guard !isPresentingSheet else { return }
+        sheet = .switcher(id: UUID())
+    }
+
+    // MARK: Sessions
+
+    /// Without `forceNew`, an open tab is reused only if it has exactly this server's data;
+    /// a tab opened before the server was edited is left alone and a new one is opened.
+    /// A cancelled prompt or a rejected host key or certificate removes the new tab; then a user
+    /// who started on the connect screen goes back there instead of landing on some other tab.
+    /// `initialPassword`: quick connect's password from the address, for this tab only.
+    func connect(_ server: Server, forceNew: Bool, initialPassword: String? = nil) {
+        let fromConnectScreen = shownSession == nil
+        showingConnect = false
+        Task {
+            let opened = await open(server, forceNew: forceNew, initialPassword: initialPassword)
+            if fromConnectScreen, !opened { showingConnect = true }
+        }
+    }
+
+    /// One server after another, so prompts never overlap.
+    func connectAll(_ servers: [Server]) {
+        guard !servers.isEmpty else { return }
+        let fromConnectScreen = shownSession == nil
+        showingConnect = false
+        Task {
+            var opened = false
+            for server in servers {
+                if await open(server, forceNew: false) { opened = true }
+            }
+            if fromConnectScreen, !opened { showingConnect = true }
+        }
+    }
+
+    /// Selects a tab with exactly `server` (unless `forceNew`) or opens a new one.
+    /// Returns whether a tab for it is open afterwards.
+    private func open(_ server: Server, forceNew: Bool, initialPassword: String? = nil) async -> Bool {
+        if !forceNew, let same = manager.sessions.first(where: { $0.server == server }) {
+            manager.selectedID = same.id
+            return true
+        }
+        let before = Set(manager.sessions.map(\.id))
+        await manager.connect(server, forceNew: true, initialPassword: initialPassword)
+        return manager.sessions.contains { !before.contains($0.id) }
+    }
+
+    /// Quick connect from the search field: a server that is not saved anywhere, SFTP unless the
+    /// address has a scheme. Its tab is named `user@host`; the address's password is used for
+    /// this tab only (never saved, never shown).
+    func connectQuick(_ address: ServerAddress) {
+        guard let user = address.user else { return }
+        let proto = address.proto ?? .sftp
+        let server = Server(
+            name: "\(user)@\(address.host)", proto: proto, host: address.host,
+            port: address.port ?? proto.defaultPort, user: user, auth: .password, initialPath: address.path)
+        transientIDs.insert(server.id)
+        connect(server, forceNew: false, initialPassword: address.password)
+    }
+
+    func freshness(of session: Session) -> ServerFreshness {
+        guard let catalog, !transientIDs.contains(session.server.id) else { return .current }
+        guard let saved = catalog.tree.server(session.server.id) else { return .deleted }
+        return saved == session.server ? .current : .edited(saved)
+    }
+
+    /// A tab whose server was edited or deleted must not reconnect on its own with the old
+    /// host/user (and its in-memory secret); called after every catalog change. An edit that is
+    /// undone makes the tab current again.
+    private func syncAutoReconnect() {
+        for session in manager.sessions {
+            if case .current = freshness(of: session) {
+                session.allowsAutoReconnect = true
+            } else {
+                session.allowsAutoReconnect = false
+            }
+        }
+    }
+
+    /// Swaps a tab for a new one with `server`, at the same place in the sidebar. With
+    /// transfers running in the old tab, "Transfers in progress (N). Abort and close the tab?" comes
+    /// first; "Cancel" keeps it.
+    func replace(_ old: Session, with server: Server) {
+        guard confirmAbortingTransfers(in: old) else { return }
+        showingConnect = false
+        Task {
+            // The old tab's windows go with it; unsaved edits are asked about first, then files
+            // open in other apps whose saves are not uploaded yet.
+            guard await quickLooks.closeAll(in: old.id), await confirmCloseExternalEdits(in: old.id) else { return }
+            let index = manager.sessions.firstIndex { $0.id == old.id }
+            await shutdown(old.id).value
+            let before = Set(manager.sessions.map(\.id))
+            let connecting = Task { await manager.connect(server, forceNew: true) }
+            // `connect` appends the tab before its first suspension, and both tasks run on the
+            // main actor in order, so after one yield the new tab is there (if not, it simply
+            // stays last).
+            await Task.yield()
+            if let index, let added = manager.sessions.firstIndex(where: { !before.contains($0.id) }), added != index {
+                manager.move(from: IndexSet(integer: added), to: index)
+            }
+            await connecting.value
+        }
+    }
+
+    /// Closes a tab and its quick-look windows. With transfers running, "Transfers in
+    /// progress (N). Abort and close the tab?" comes first (as quitting asks; it changes nothing when
+    /// answered "Cancel", so it is asked before the questions that save or close things).
+    /// Then a window with unsaved edits asks "Save changes to “name”?", then a file open
+    /// in another app whose saves are not uploaded yet asks "Changes to “name” have not been
+    /// uploaded yet"; "Cancel" in any of them keeps the tab open.
+    func close(_ id: UUID) {
+        if let session = manager.session(id), !confirmAbortingTransfers(in: session) { return }
+        guard quickLooks.hasUnsavedChanges(in: id) || hasExternalEditors(in: id) else {
+            quickLooks.closeWithoutAsking(in: id)
+            shutdown(id)
+            return
+        }
+        Task {
+            guard await quickLooks.closeAll(in: id), await confirmCloseExternalEdits(in: id),
+                  manager.session(id) != nil else { return }
+            shutdown(id)
+        }
+    }
+
+    /// No transfers running in the tab, or the user chose "Abort and Close".
+    private func confirmAbortingTransfers(in session: Session) -> Bool {
+        let count = session.transfers.activeCount
+        return count == 0 || TransferAbortConfirmation.closeTab(activeTransfers: count, server: session.server.displayName)
+    }
+
+    /// Closes a tab (its transfers clean up first, then the shell and connection close). The
+    /// task is kept until it ends, so quitting can wait for it: the tab has already left
+    /// `manager.sessions` while its cleanup is still running.
+    @discardableResult
+    private func shutdown(_ id: UUID) -> Task<Void, Never> {
+        let token = UUID()
+        withdrawEditorQuestions(in: id)
+        let task = Task {
+            await manager.close(id) // closes the shell and the files open in other apps too
+            releaseTerminal(id)
+            closingTabs[token] = nil
+        }
+        closingTabs[token] = task
+        return task
+    }
+
+    /// ⌘W is off while a sheet the user opened (editor, folder name, go to folder, permissions,
+    /// switcher) or the delete confirmation is up. A host-key/password prompt does not block
+    /// it: closing the tab is how such a prompt is withdrawn.
+    var canCloseShown: Bool { sheet == nil && !isConfirmingDelete }
+
+    /// ⌘W: closes the shown session; on the connect screen it closes the window as usual.
+    func closeShownSessionOrWindow() {
+        guard canCloseShown else { return }
+        if let session = shownSession {
+            close(session.id)
+        } else {
+            NSApp.keyWindow?.performClose(nil)
+        }
+    }
+
+    /// "Reconnect" / "Retry". A tab whose server was edited is replaced by one with
+    /// the current data; a deleted server's tab is never reconnected with its old data.
+    func reconnect(_ session: Session) {
+        switch freshness(of: session) {
+        case .current:
+            Task { await session.reconnect() }
+        case .edited(let server):
+            replace(session, with: server)
+        case .deleted:
+            alert = AppAlert(
+                title: String(localized: "The server was removed from the list"),
+                message: String(localized: "This tab does not reconnect with the old data. Open the connection again via Connect (⌘T) or close the tab."))
+        }
+    }
+
+    // MARK: Transfers
+
+    /// Jobs still running in any tab (asked about on quit).
+    var activeTransferCount: Int {
+        manager.sessions.reduce(0) { $0 + $1.transfers.activeCount }
+    }
+
+    /// A closed tab is still cleaning up (its transfers removing partial files).
+    var hasClosingTabs: Bool { !closingTabs.isEmpty }
+
+    /// Before quitting: files open in other apps are closed (a running upload ends first, not
+    /// bounded: it is never cut off) and their copies removed. Then every open tab cancels its
+    /// jobs and waits (3 s at most, all tabs at once) until their partial files are cleaned up;
+    /// tabs already closing finish their cleanup. That wait is bounded by `limit`, in case a
+    /// connection never closes.
+    func prepareToQuit(limit: Duration = .seconds(5)) async {
+        await closeAllExternalEditors()
+        let waits = manager.sessions.map { session in
+            let transfers = session.transfers
+            return Task { await transfers.cancelAll(waitingAtMost: .seconds(3)) }
+        } + closingTabs.values
+        let all = Task { for wait in waits { await wait.value } }
+        let first = FirstOf()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            first.continuation = continuation
+            Task { await all.value; first.fire() }
+            Task { try? await Task.sleep(for: limit); first.fire() }
+        }
+    }
+
+    func isSaved(_ server: Server) -> Bool {
+        catalog?.tree.server(server.id) != nil
+    }
+
+    // MARK: Catalog
+
+    private static let catalogLocked =
+        String(localized: "The server list was not loaded because servers.json could not be read, so changes are not saved.")
+
+    /// Applies a change; returns an error text on failure (nil on success).
+    func tryMutateCatalog(_ body: (inout ServerTree) throws -> Void) -> String? {
+        guard let catalog else { return Self.catalogLocked }
+        do {
+            try catalog.mutate(body)
+            syncAutoReconnect()
+            return nil
+        } catch {
+            return UserFacing.message(error)
+        }
+    }
+
+    /// Applies a change; a failure is shown as an alert titled `failureTitle`.
+    func mutateCatalog(_ failureTitle: String, _ body: (inout ServerTree) throws -> Void) {
+        if let message = tryMutateCatalog(body) {
+            alert = AppAlert(title: failureTitle, message: message)
+        }
+    }
+
+    func setExpanded(_ id: UUID, _ expanded: Bool) {
+        mutateCatalog(String(localized: "Could not save the folder state")) { $0.setExpanded(id, expanded) }
+    }
+
+    func newServer(parent: UUID?) {
+        guard canEditCatalog, !isPresentingSheet else { return }
+        sheet = .editor(EditorRequest(server: Server(host: "", user: ""), parent: parent, isNew: true))
+    }
+
+    func editServer(_ server: Server) {
+        guard canEditCatalog, !isPresentingSheet, let saved = tree.server(server.id) else { return }
+        sheet = .editor(EditorRequest(server: saved, parent: tree.parentID(of: saved.id), isNew: false))
+    }
+
+    /// "Edit Server…" on a session's error screen. A quick-connect server is offered
+    /// for saving as a new one.
+    func editServer(from session: Session) {
+        guard canEditCatalog, !isPresentingSheet else { return }
+        if let saved = tree.server(session.server.id) {
+            sheet = .editor(EditorRequest(
+                server: saved, parent: tree.parentID(of: saved.id), isNew: false, replacingSession: session.id))
+        } else {
+            sheet = .editor(EditorRequest(
+                server: session.server, parent: nil, isNew: true, replacingSession: session.id))
+        }
+    }
+
+    /// Saves the server first (which drops old secrets if the identity or auth changed), then
+    /// writes the typed password, so the new secret is never wiped by the save.
+    /// An empty `password` keeps whatever Keychain has.
+    func saveServer(_ server: Server, parent: UUID?, password: String, request: EditorRequest) -> SaveOutcome {
+        if let message = tryMutateCatalog({ tree in
+            if let parent, tree.folder(parent) == nil { throw ServerTreeError.notFound }
+            if request.isNew {
+                tree.addServer(server, parent: parent)
+            } else {
+                guard tree.server(server.id) != nil else { throw ServerTreeError.notFound }
+                tree.update(server)
+                if tree.parentID(of: server.id) != parent {
+                    try tree.move(server.id, toParent: parent, index: .max)
+                }
+            }
+        }) {
+            return .failed(message)
+        }
+
+        var outcome = SaveOutcome.saved
+        if case .password = server.auth, !password.isEmpty {
+            do {
+                try credentials.setSecret(
+                    password, for: CredentialKey(serverID: server.id, kind: .password, identity: server.identity))
+            } catch {
+                outcome = .savedWithoutPassword(
+                    String(localized: "The server was saved, but the password could not be written to Keychain: \(UserFacing.message(error)) It will be requested when connecting."))
+            }
+        }
+
+        if request.isNew { transientIDs.remove(server.id) }
+        if let sessionID = request.replacingSession, let old = manager.session(sessionID) {
+            replace(old, with: server)
+        }
+        return outcome
+    }
+
+    func duplicate(_ server: Server) {
+        var copy = server
+        copy.id = UUID()
+        copy.name = String(localized: "\(server.displayName) copy")
+        mutateCatalog(String(localized: "Could not duplicate the server")) { tree in
+            let parent = tree.parentID(of: server.id)
+            tree.addServer(copy, parent: parent)
+            let siblings = tree.children(of: parent).map(\.id).filter { $0 != copy.id }
+            let index = siblings.firstIndex(of: server.id).map { $0 + 1 } ?? siblings.count
+            try tree.move(copy.id, toParent: parent, index: index)
+        }
+    }
+
+    /// Also removes the server's secrets from Keychain (`ServerCatalog` does it).
+    func deleteServer(_ id: UUID) {
+        guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the server"), message: Self.catalogLocked); return }
+        do {
+            try catalog.deleteServer(id)
+            syncAutoReconnect()
+        } catch {
+            alert = AppAlert(title: String(localized: "Could not delete the server"), message: UserFacing.message(error))
+        }
+    }
+
+    /// The folder's contents move one level up.
+    func deleteFolder(_ id: UUID) {
+        guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the folder"), message: Self.catalogLocked); return }
+        do {
+            try catalog.deleteFolder(id)
+        } catch {
+            alert = AppAlert(title: String(localized: "Could not delete the folder"), message: UserFacing.message(error))
+        }
+    }
+
+    func newFolder(parent: UUID?) {
+        guard canEditCatalog, !isPresentingSheet else { return }
+        sheet = .folderName(FolderNameRequest(mode: .create(parent: parent)))
+    }
+
+    func renameFolder(_ folder: Folder) {
+        guard canEditCatalog, !isPresentingSheet else { return }
+        sheet = .folderName(FolderNameRequest(mode: .rename(folderID: folder.id, currentName: folder.name)))
+    }
+
+    /// Drag & drop: onto a folder → into it (last); onto a server → just before it.
+    func move(_ id: UUID, onto target: ServerNode) {
+        guard id != target.id, tree.node(id) != nil else { return }
+        mutateCatalog(String(localized: "Could not move")) { tree in
+            switch target {
+            case .folder(let folder, _):
+                try tree.move(id, toParent: folder.id, index: .max)
+            case .server(let server):
+                let parent = tree.parentID(of: server.id)
+                let siblings = tree.children(of: parent).map(\.id).filter { $0 != id }
+                try tree.move(id, toParent: parent, index: siblings.firstIndex(of: server.id) ?? siblings.count)
+            }
+        }
+    }
+
+    func moveToRoot(_ id: UUID) {
+        guard tree.node(id) != nil else { return }
+        mutateCatalog(String(localized: "Could not move")) { try $0.move(id, toParent: nil, index: .max) }
+    }
+}
+
+/// Resumes a continuation once: whichever of several waits ends first.
+@MainActor private final class FirstOf {
+    var continuation: CheckedContinuation<Void, Never>?
+
+    func fire() {
+        continuation?.resume()
+        continuation = nil
+    }
+}

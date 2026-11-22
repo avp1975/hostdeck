@@ -1,0 +1,189 @@
+import Foundation
+
+public enum RemoteAction: Sendable {
+    case list, read, write, delete, rename, chmod, mkdir
+}
+
+/// How the client tried to log in (for `RemoteError.authMethodNotOffered`).
+public enum LoginMethod: Sendable, Equatable {
+    case password, publicKey
+}
+
+public indirect enum RemoteError: Error, Equatable, Sendable {
+    case permissionDenied(action: RemoteAction, path: String, user: String)
+    case notFound(path: String)
+    case alreadyExists(path: String)
+    case connectionLost
+    /// The server closed or reset the connection (FIN, ECONNRESET, EPIPE) while connecting,
+    /// before login succeeded. (`connectionLost` is a drop of an established connection.)
+    case connectionReset
+    /// The server answered with something other than an SSH greeting (e.g. an HTTP port).
+    case notSSH
+    /// The server answered with something other than an FTP greeting.
+    case notFTP
+    /// The server refused `AUTH TLS` (there is no fallback to plain FTP).
+    case ftpsNotSupported
+    /// A plain FTP login refused because the server takes logins only over TLS.
+    case tlsRequired
+    case certificateRejected
+    case tooManyConnections
+    /// A negative FTP reply to a file operation; `reply` is the server's text.
+    case serverRefused(action: RemoteAction, path: String, reply: String)
+    case authFailed
+    /// The server does not (or no longer) offer our login method. `offered`: the methods it
+    /// lists that the SSH library knows (`publickey`, `password`, `hostbased`; empty when it
+    /// offers only others, such as keyboard-interactive).
+    case authMethodNotOffered(method: LoginMethod, offered: [String])
+    /// The server offers publickey but did not accept this key for this user.
+    case keyRejected(path: String, user: String)
+    case passphraseRequired
+    case wrongPassphrase
+    case unsupportedKeyType(String)
+    case keyFileNotReadable(String)
+    case hostUnreachable(String)
+    case timeout
+    case hostKeyRejected
+    case hostKeyRevoked(fingerprint: String)
+    case shellUnavailable(reason: String)
+    case stoppedAt(path: String, reason: RemoteError)
+    case cancelled
+    case other(String)
+
+    public var userMessage: String {
+        switch self {
+        case let .permissionDenied(action, path, user): Self.permissionDeniedMessage(action, path, user)
+        case let .notFound(path): loc("\(path) not found.")
+        case let .alreadyExists(path): loc("\(path) already exists.")
+        case .connectionLost: loc("Connection to the server lost.")
+        case .connectionReset: loc("The server closed the connection.")
+        case .notSSH: loc("The server did not answer with SSH — check the port.")
+        case .notFTP: loc("The server did not answer with FTP — check the port.")
+        case .ftpsNotSupported: loc("The server does not support FTPS. If your host offers no encryption, choose FTP.")
+        case .tlsRequired: loc("The server requires encryption — choose FTPS.")
+        case .certificateRejected: loc("Connection cancelled: the server certificate was not trusted.")
+        case .tooManyConnections:
+            loc("Too many connections from your address. Close other connections and try again.")
+        case let .serverRefused(action, path, reply): Self.serverRefusedMessage(action, path, reply)
+        case .authFailed: loc("Incorrect user name or password.")
+        case let .authMethodNotOffered(method, offered):
+            Self.authMethodMessage(method, offered: offered)
+        case let .keyRejected(path, user): loc("The server did not accept the key \(path) for user \(user).")
+        case .passphraseRequired: loc("The key is encrypted — a passphrase is required.")
+        case .wrongPassphrase: loc("Incorrect key passphrase.")
+        case let .unsupportedKeyType(name): loc("\(name) keys are not supported yet. Use ed25519 or RSA.")
+        case let .keyFileNotReadable(path): loc("Could not read the key file \(path).")
+        case let .hostUnreachable(host): loc("Could not connect to \(host): the server is unreachable.")
+        case .timeout: loc("The server did not respond in time.")
+        case .hostKeyRejected: loc("Connection cancelled: the server key was not trusted.")
+        case let .hostKeyRevoked(fp): loc("The server key was revoked (\(fp)). Connection blocked.")
+        case let .shellUnavailable(reason): loc("The server did not allow opening a terminal: \(reason). Files remain available.")
+        case let .stoppedAt(path, reason): loc("Deletion stopped at \(path).") + " " + reason.userMessage
+        case .cancelled: loc("Cancelled.")
+        case let .other(text): text
+        }
+    }
+
+    private static func permissionDeniedMessage(_ action: RemoteAction, _ path: String, _ user: String) -> String {
+        switch action {
+        case .list: loc("No permission to view \(path) as \(user). Sign in as another user or do it in the terminal with sudo.")
+        case .read: loc("No permission to read \(path) as \(user). Sign in as another user or do it in the terminal with sudo.")
+        case .write: loc("No permission to write to \(path) as \(user). Sign in as another user or do it in the terminal with sudo.")
+        case .delete: loc("No permission to delete \(path) as \(user). Sign in as another user or do it in the terminal with sudo.")
+        case .rename: loc("No permission to rename \(path) as \(user). Sign in as another user or do it in the terminal with sudo.")
+        case .chmod: loc("No permission to change permissions of \(path) as \(user). Sign in as another user or do it in the terminal with sudo.")
+        case .mkdir: loc("No permission to create a folder in \(path) as \(user). Sign in as another user or do it in the terminal with sudo.")
+        }
+    }
+
+    private static func serverRefusedMessage(_ action: RemoteAction, _ path: String, _ reply: String) -> String {
+        switch action {
+        case .list: loc("The server refused to view \(path): \(reply)")
+        case .read: loc("The server refused to read \(path): \(reply)")
+        case .write: loc("The server refused to write to \(path): \(reply)")
+        case .delete: loc("The server refused to delete \(path): \(reply)")
+        case .rename: loc("The server refused to rename \(path): \(reply)")
+        case .chmod: loc("The server refused to change permissions of \(path): \(reply)")
+        case .mkdir: loc("The server refused to create a folder in \(path): \(reply)")
+        }
+    }
+
+    private static func authMethodMessage(_ method: LoginMethod, offered: [String]) -> String {
+        let list = offered.isEmpty ? loc("only methods Hostdeck does not support yet, such as keyboard-interactive")
+            : offered.joined(separator: ", ")
+        switch method {
+        case .password: return loc("The server does not accept password login (it offers: \(list)).")
+        case .publicKey: return loc("The server does not accept key login (it offers: \(list)).")
+        }
+    }
+}
+
+extension RemoteError {
+    /// `openRead`/`openWrite` refused a directory, FIFO, device or socket.
+    public static func notRegularFile(_ path: String) -> RemoteError {
+        .other(loc("\(path) is not a regular file: Hostdeck opens regular files only."))
+    }
+}
+
+/// How `RemoteFileSystem.openWrite` treats an existing file.
+public enum WriteMode: Sendable {
+    /// Create the file; `.alreadyExists` if there already is one.
+    case createNew
+    /// Create the file, or open an existing one truncated to zero length: its permissions and
+    /// owner are kept (never delete + create).
+    case overwrite
+}
+
+/// A remote file open for reading. Reads come in file order.
+///
+/// Close it when done (also after an error). One that is dropped without `close()` still closes
+/// its server handle in the background, but later than an explicit `close()`.
+public protocol RemoteFileReader: AnyObject, Sendable {
+    /// The file size when it was opened (nil if the server did not say).
+    var size: UInt64? { get }
+    /// Up to `maxLength` bytes (more than 0) that follow the previous read; empty at the end of
+    /// the file. Cancelling the calling task closes the reader and throws `.cancelled`. After an
+    /// error every further read throws the same error.
+    func read(maxLength: Int) async throws(RemoteError) -> Data
+    func close() async
+}
+
+/// A remote file open for writing; `write` appends.
+///
+/// `write` may return before the server has confirmed the data: an error from the server is
+/// thrown by a later `write` or by `close()`, and from then on every call throws that same
+/// error. Cancelling the calling task stops the writer, closes the file and throws `.cancelled`.
+/// Always call `close()`: only its success means every byte was written.
+public protocol RemoteFileWriter: AnyObject, Sendable {
+    func write(_ data: Data) async throws(RemoteError)
+    /// Waits for every outstanding write to be confirmed, then closes the file.
+    func close() async throws(RemoteError)
+}
+
+/// Every path argument is absolute; an implementation refuses other paths (it never resolves
+/// them against its own working directory).
+public protocol RemoteFileSystem: AnyObject, Sendable {
+    var user: String { get }
+    func home() async throws(RemoteError) -> String
+    func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
+    func stat(_ path: String) async throws(RemoteError) -> RemoteItem
+    /// The canonical form of an absolute path (symlinks resolved); `.notFound` if it is missing.
+    func realpath(_ path: String) async throws(RemoteError) -> String
+    func mkdir(_ path: String) async throws(RemoteError)
+    func rename(_ from: String, to: String) async throws(RemoteError)
+    /// Directories are removed recursively; a symlink is removed as a link.
+    func delete(_ item: RemoteItem) async throws(RemoteError)
+    func chmod(_ path: String, _ p: Permissions) async throws(RemoteError)
+    /// Opens a regular file (or a symlink to one) for reading; anything else is refused.
+    func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader
+    /// Opens `path` for writing from its start. `permissions` apply only when the file is
+    /// created (the server's umask still applies). Over an existing file `.overwrite` truncates
+    /// it in place (see `WriteMode`).
+    ///
+    /// `.cancelled` is thrown only before the server was asked to open the file: nothing was
+    /// created or truncated. A cancel that arrives once the open is under way is not reported
+    /// here; the returned writer throws `.cancelled` on its first `write`/`close`. Other errors
+    /// (`.connectionLost` included) leave it unknown whether the server opened the file.
+    func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter
+    /// Removes one file or symlink (not a directory), e.g. a partial upload.
+    func remove(_ path: String) async throws(RemoteError)
+}

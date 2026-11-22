@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Uploading %lld objects to %@</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@objects@</string>
+		<key>objects</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Вивантажується %lld об’єкт до %@</string>
+			<key>few</key>
+			<string>Вивантажуються %lld об’єкти до %@</string>
+			<key>many</key>
+			<string>Вивантажуються %lld об’єктів до %@</string>
+			<key>other</key>
+			<string>Вивантажуються %lld об’єкта до %@</string>
+		</dict>
+	</dict>
+	<key>Downloading %lld objects to %@</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@objects@</string>
+		<key>objects</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Завантажується %lld об’єкт до %@</string>
+			<key>few</key>
+			<string>Завантажуються %lld об’єкти до %@</string>
+			<key>many</key>
+			<string>Завантажуються %lld об’єктів до %@</string>
+			<key>other</key>
+			<string>Завантажуються %lld об’єкта до %@</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

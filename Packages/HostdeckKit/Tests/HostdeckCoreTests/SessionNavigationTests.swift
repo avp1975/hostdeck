@@ -1,0 +1,390 @@
+import Foundation
+import Testing
+@testable import HostdeckCore
+
+@MainActor @Suite(.english) struct SessionNavigationTests {
+    /// A connected session showing `/a` (contents: `x`, `y/`).
+    private func connected(_ factory: FakeConnectionFactory = FakeConnectionFactory()) async throws -> Session {
+        factory.fileSystem.setListing("/a", names: ["x", "y/"])
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "/a"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        try #require(session.state == .connected)
+        try #require(session.path == "/a")
+        return session
+    }
+
+    @Test func initialPathIsOpened() async throws {
+        let session = try await connected()
+        #expect(session.items.map(\.name) == ["x", "y"])
+        #expect(session.history.current == "/a")
+        #expect(!session.history.canGoBack)
+        #expect(session.loadingPath == nil)
+    }
+
+    @Test func initialPathFailureFallsBackToHome() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/home/tester", names: ["h"])
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "/gone"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.state == .connected)
+        #expect(session.path == "/home/tester")
+        #expect(session.items.map(\.name) == ["h"])
+        #expect(session.startFolderNotice == "The start folder /gone is not available — showing the home folder.")
+    }
+
+    @Test func relativeInitialPathIsResolvedAgainstHome() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/home/tester/public_html", names: ["index.html", "css/"])
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "public_html"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.state == .connected)
+        #expect(session.path == "/home/tester/public_html")
+        #expect(session.items.map(\.path).sorted() == ["/home/tester/public_html/css", "/home/tester/public_html/index.html"])
+        #expect(factory.fileSystem.calls(.list) == ["list /home/tester/public_html"])
+    }
+
+    @Test func tildeInitialPathIsHome() async throws {
+        let factory = FakeConnectionFactory()
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "~"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.path == "/home/tester")
+        #expect(factory.fileSystem.calls(.list) == ["list /home/tester"])
+    }
+
+    @Test func tildeSlashInitialPathIsUnderHome() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/home/tester/www", names: ["a"])
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "~/www"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.path == "/home/tester/www")
+        #expect(session.items.map(\.path) == ["/home/tester/www/a"])
+    }
+
+    @Test func absoluteInitialPathIsOpenedAsIs() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/abs", names: ["f"])
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "/abs"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.path == "/abs")
+        #expect(session.startFolderNotice == nil)
+        #expect(session.homePath == "/home/tester")
+    }
+
+    @Test func initialPathIsCanonicalised() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setRealpath("/home/tester/site", "/srv/site")
+        factory.fileSystem.setListing("/srv/site", names: ["index.html"])
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "site/"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.path == "/srv/site")
+        #expect(session.items.map(\.path) == ["/srv/site/index.html"])
+        #expect(RemotePath.components(session.path).map(\.name) == ["/", "srv", "site"])
+    }
+
+    @Test(arguments: ["/gone", "gone", "~/gone"])
+    func missingInitialPathFallsBackToHomeWithNotice(_ initial: String) async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/home/tester", names: ["h"])
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: initial), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.state == .connected)
+        #expect(session.path == "/home/tester")
+        #expect(session.startFolderNotice == "The start folder \(initial) is not available — showing the home folder.")
+        session.dismissStartFolderNotice()
+        #expect(session.startFolderNotice == nil)
+    }
+
+    @Test func listedInitialFolderThatFailsFallsBackWithNotice() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/home/tester/www", names: ["a"])
+        factory.fileSystem.setError(.list, "/home/tester/www",
+                                    .permissionDenied(action: .list, path: "/home/tester/www", user: "tester"))
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "~/www"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.path == "/home/tester")
+        #expect(session.startFolderNotice == "The start folder ~/www is not available — showing the home folder.")
+    }
+
+    @Test func noInitialPathOpensHome() async throws {
+        let factory = FakeConnectionFactory()
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.state == .connected)
+        #expect(session.path == "/home/tester")
+    }
+
+    @Test func staleListingIgnored() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/slow", names: ["s1", "s2"])
+        fs.setListing("/fast", names: ["f1"])
+        fs.setDelay(.list, "/slow", .milliseconds(300))
+        let session = try await connected(factory)
+
+        let slow = spawn { try await session.open("/slow") }
+        #expect(await waitUntil { session.loadingPath == "/slow" })
+        // While loading, the shown folder is unchanged.
+        #expect(session.path == "/a")
+        #expect(session.items.map(\.name) == ["x", "y"])
+
+        try await session.open("/fast")
+        #expect(session.path == "/fast")
+        #expect(session.items.map(\.name) == ["f1"])
+
+        #expect(await slow.value == .cancelled)
+        try await Task.sleep(for: .milliseconds(400)) // past the slow listing's delay
+        #expect(session.path == "/fast")
+        #expect(session.items.map(\.name) == ["f1"])
+        #expect(session.history.current == "/fast")
+        #expect(session.loadingPath == nil)
+    }
+
+    @Test func staleListingIgnoredWhenListCannotBeCancelled() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.ignoresCancellation = true
+        fs.setListing("/slow", names: ["s1"])
+        fs.setListing("/fast", names: ["f1"])
+        fs.setDelay(.list, "/slow", .milliseconds(300))
+        let session = try await connected(factory)
+
+        let slow = spawn { try await session.open("/slow") }
+        #expect(await waitUntil { session.loadingPath == "/slow" })
+        try await session.open("/fast")
+        #expect(session.path == "/fast")
+
+        // The slow listing completes after the fast one and is discarded.
+        #expect(await slow.value == .cancelled)
+        #expect(session.path == "/fast")
+        #expect(session.items.map(\.name) == ["f1"])
+        #expect(session.history.current == "/fast")
+        #expect(session.loadingPath == nil)
+    }
+
+    @Test func loadingPathTracksNewestLoad() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/one", names: [])
+        fs.setListing("/two", names: [])
+        fs.setDelay(.list, "/one", .seconds(5))
+        fs.setDelay(.list, "/two", .milliseconds(200))
+        let session = try await connected(factory)
+
+        let one = spawn { try await session.open("/one") }
+        #expect(await waitUntil { session.loadingPath == "/one" })
+        let two = spawn { try await session.open("/two") }
+        #expect(await waitUntil { session.loadingPath == "/two" })
+        #expect(await one.value == .cancelled)
+        #expect(session.loadingPath == "/two") // the older load ending does not clear it
+        #expect(await two.value == nil)
+        #expect(session.loadingPath == nil)
+        #expect(session.path == "/two")
+    }
+
+    @Test func failedOpenKeepsPathAndItems() async throws {
+        let factory = FakeConnectionFactory()
+        let denied = RemoteError.permissionDenied(action: .list, path: "/noaccess", user: "tester")
+        factory.fileSystem.setError(.list, "/noaccess", denied)
+        let session = try await connected(factory)
+        let before = session.items
+
+        await #expect(throws: denied) { try await session.open("/noaccess") }
+        #expect(session.path == "/a")
+        #expect(session.items == before)
+        #expect(session.history.current == "/a")
+        #expect(!session.history.canGoBack)
+        #expect(session.loadingPath == nil)
+    }
+
+    @Test func visibleItemsHidesDotfilesAndSortsFoldersFirst() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/v", [
+            FakeFileSystem.file("/v/b.txt"),
+            FakeFileSystem.dir("/v/Zeta"),
+            FakeFileSystem.file("/v/.hidden"),
+            FakeFileSystem.dir("/v/.git"),
+            FakeFileSystem.file("/v/a10.txt"),
+            RemoteItem(path: "/v/link", name: "link", kind: .symlink(target: .directory)),
+            FakeFileSystem.file("/v/a2.txt"),
+            FakeFileSystem.dir("/v/alpha"),
+            RemoteItem(path: "/v/broken", name: "broken", kind: .symlink(target: nil)),
+        ])
+        let session = try await connected(factory)
+        try await session.open("/v")
+
+        #expect(session.visibleItems.map(\.name) == ["alpha", "link", "Zeta", "a2.txt", "a10.txt", "b.txt", "broken"])
+        session.showHidden = true
+        #expect(session.visibleItems.map(\.name)
+            == [".git", "alpha", "link", "Zeta", ".hidden", "a2.txt", "a10.txt", "b.txt", "broken"])
+        #expect(session.items.count == 9)
+    }
+
+    @Test func partialDeleteRefreshesAndReportsItem() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/d", names: ["x", "y", "z"])
+        let failure = RemoteError.permissionDenied(action: .delete, path: "/d/y", user: "tester")
+        fs.setError(.delete, "/d/y", failure)
+        let session = try await connected(factory)
+        try await session.open("/d")
+        let items = session.items
+        fs.clearCalls()
+
+        await #expect(throws: RemoteError.stoppedAt(path: "/d/y", reason: failure)) {
+            try await session.delete(items)
+        }
+        #expect(fs.calls == ["delete /d/x", "delete /d/y", "list /d"])
+        #expect(session.items.map(\.name) == ["y", "z"])
+        #expect(session.path == "/d")
+    }
+
+    @Test func deleteStoppedAtFirstItem() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/d", names: ["x", "y"])
+        fs.setError(.delete, "/d/x", .notFound(path: "/d/x"))
+        let session = try await connected(factory)
+        try await session.open("/d")
+        let items = session.items
+        fs.clearCalls()
+
+        await #expect(throws: RemoteError.stoppedAt(path: "/d/x", reason: .notFound(path: "/d/x"))) {
+            try await session.delete(items)
+        }
+        #expect(fs.calls == ["delete /d/x", "list /d"])
+    }
+
+    @Test func deleteAllRefreshes() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/d", names: ["x", "y"])
+        let session = try await connected(factory)
+        try await session.open("/d")
+        let items = session.items
+        fs.clearCalls()
+
+        try await session.delete(items)
+        #expect(fs.calls == ["delete /d/x", "delete /d/y", "list /d"])
+        #expect(session.items.isEmpty)
+    }
+
+    @Test func operationsUseShownFolderAndRefresh() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/d", names: ["x"])
+        let session = try await connected(factory)
+        try await session.open("/d")
+        fs.clearCalls()
+
+        try await session.mkdir("it's new")
+        #expect(fs.calls == ["mkdir /d/it's new", "list /d"])
+        #expect(session.items.map(\.name).contains("it's new"))
+
+        fs.clearCalls()
+        let x = try #require(session.items.first { $0.name == "x" })
+        try await session.rename(x, to: "x2")
+        #expect(fs.calls == ["rename /d/x -> /d/x2", "list /d"])
+        #expect(session.items.map(\.name).sorted() == ["it's new", "x2"])
+
+        fs.clearCalls()
+        let x2 = try #require(session.items.first { $0.name == "x2" })
+        try await session.chmod(x2, Permissions(mode: 0o700))
+        #expect(fs.calls == ["chmod /d/x2", "list /d"])
+        #expect(session.items.first { $0.name == "x2" }?.permissions == Permissions(mode: 0o700))
+    }
+
+    @Test func failedOperationStillRefreshes() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/d", names: ["x"])
+        let denied = RemoteError.permissionDenied(action: .mkdir, path: "/d", user: "tester")
+        fs.setError(.mkdir, "/d/n", denied)
+        let session = try await connected(factory)
+        try await session.open("/d")
+        fs.clearCalls()
+
+        await #expect(throws: denied) { try await session.mkdir("n") }
+        #expect(fs.calls == ["mkdir /d/n", "list /d"])
+    }
+
+    @Test func operationDuringPendingLoadTargetsShownFolder() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/slow", names: [])
+        fs.setDelay(.list, "/slow", .seconds(5))
+        let session = try await connected(factory)
+        let pending = spawn { try await session.open("/slow") }
+        #expect(await waitUntil { session.loadingPath == "/slow" })
+
+        try await session.mkdir("n")
+        #expect(fs.calls(.mkdir) == ["mkdir /a/n"])
+        #expect(session.path == "/a")
+        _ = await pending.value
+    }
+
+    @Test func backForwardUpMoveHistoryOnlyAfterSuccess() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/a/y", names: ["deep"])
+        fs.setListing("/", names: ["a/"])
+        let session = try await connected(factory)
+
+        try await session.open("/a/y")
+        try await session.up()
+        #expect(session.path == "/a")
+        #expect(session.history.current == "/a")
+
+        // back() to /a/y fails: nothing moves.
+        fs.setError(.list, "/a/y", .connectionLost)
+        await #expect(throws: RemoteError.connectionLost) { try await session.back() }
+        #expect(session.path == "/a")
+        #expect(session.history.current == "/a")
+        #expect(session.history.canGoBack)
+        #expect(!session.history.canGoForward)
+
+        fs.setError(.list, "/a/y", nil)
+        try await session.back()
+        #expect(session.path == "/a/y")
+        #expect(session.history.canGoForward)
+        try await session.back()
+        #expect(session.path == "/a")
+        #expect(!session.history.canGoBack)
+
+        try await session.forward()
+        #expect(session.path == "/a/y")
+        #expect(session.items.map(\.name) == ["deep"])
+
+        try await session.refresh()
+        #expect(session.path == "/a/y")
+        #expect(session.history.canGoForward) // refresh does not touch history
+
+        try await session.open("/")
+        #expect(!session.history.canGoForward)
+        try await session.up() // root stays root
+        #expect(session.path == "/")
+    }
+
+    @Test func listingGenerationChangesOnlyWithNewListing() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setError(.list, "/noaccess", .permissionDenied(action: .list, path: "/noaccess", user: "tester"))
+        let session = try await connected(factory)
+        let first = session.listingGeneration
+
+        try await session.refresh()   // same folder, same names: still a new listing
+        #expect(session.listingGeneration == first + 1)
+
+        await #expect(throws: RemoteError.self) { try await session.open("/noaccess") }
+        #expect(session.listingGeneration == first + 1)
+    }
+}

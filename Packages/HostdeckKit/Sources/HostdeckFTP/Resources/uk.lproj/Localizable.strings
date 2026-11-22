@@ -1,0 +1,15 @@
+"%@ is already being read." = "%@ уже читається.";
+"%@ is already being written." = "%@ уже записується.";
+"Could not connect to the server." = "Не вдалося під’єднатися до сервера.";
+"Could not establish a secure connection to the server." = "Не вдалося встановити захищене з’єднання із сервером.";
+"Could not parse the server's file listing." = "Не вдалося розібрати список файлів сервера.";
+"Internal FTP error: two pending replies." = "Внутрішня помилка FTP: дві відповіді в очікуванні.";
+"Invalid port %@." = "Неправильний порт %@.";
+"The file %@ is already closed." = "Файл %@ уже закрито.";
+"The name “%@” cannot be sent over FTP: it contains a line break." = "Назву «%@» не можна передати через FTP: вона містить розрив рядка.";
+"The name “%@” cannot be written in this server's encoding, %@." = "Назву «%@» не можна записати в кодуванні цього сервера (%@).";
+"The path “%@” is not absolute — the operation was not performed." = "Шлях «%@» не абсолютний — операцію не виконано.";
+"The server does not support changing permissions over FTP." = "Сервер не підтримує зміну прав доступу через FTP.";
+"The server refused: %@" = "Сервер відмовив: %@";
+"The transfer has already finished." = "Передавання вже завершено.";
+"no permission to view" = "немає дозволу на перегляд";

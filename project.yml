@@ -1,0 +1,55 @@
+name: Hostdeck
+options:
+  bundleIdPrefix: io.github.avp1975
+  developmentLanguage: en
+  knownRegions: [en, uk]
+  deploymentTarget:
+    macOS: "15.0"
+configFiles:
+  Debug: Config/Local.xcconfig
+  Release: Config/Local.xcconfig
+packages:
+  HostdeckKit:
+    path: Packages/HostdeckKit
+targets:
+  Hostdeck:
+    type: application
+    platform: macOS
+    sources:
+      - App
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+    dependencies:
+      - package: HostdeckKit
+        product: HostdeckCore
+      - package: HostdeckKit
+        product: HostdeckSSH
+      - package: HostdeckKit
+        product: HostdeckFTP
+      - package: HostdeckKit
+        product: HostdeckTerminal
+      - package: HostdeckKit
+        product: HostdeckEditor
+    configFiles:
+      Debug: Config/Local.xcconfig
+      Release: Config/Local.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.avp1975.hostdeck
+        PRODUCT_NAME: Hostdeck
+        MARKETING_VERSION: 0.3.0
+        CURRENT_PROJECT_VERSION: 1
+        MACOSX_DEPLOYMENT_TARGET: "15.0"
+        SWIFT_VERSION: "6.0"
+        SWIFT_EMIT_LOC_STRINGS: YES
+        ARCHS: $(ARCHS_STANDARD)
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Hostdeck
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Release:
+          ONLY_ACTIVE_ARCH: NO

@@ -1,0 +1,339 @@
+import Citadel
+import Foundation
+import HostdeckCore
+import NIOCore
+
+/// `RemoteFileSystem` over the connection's Citadel `SFTPClient` (SFTP v3).
+///
+/// Every request leases the current client from `SFTPClientPool`, which retires it after a
+/// bounded number of listings (Citadel leaks one server handle per `listDirectory`) or when its
+/// channel dies, and opens a new one for the next request.
+///
+/// Citadel's client has no `lstat`/`readlink`, so:
+/// - `list` takes the `lstat` attributes that READDIR returns and stats symlinks for their target;
+/// - `stat` detects a symlink by comparing `realpath(path)` with `realpath(parent)/name`.
+public final class SFTPFileSystem: RemoteFileSystem {
+    public static let defaultRecycleAfter = 256
+
+    public let user: String
+    let pool: SFTPClientPool<SFTPClient>
+
+    init(user: String, recycleAfter: Int = SFTPFileSystem.defaultRecycleAfter,
+         open: @escaping @Sendable () async throws -> SFTPClient) {
+        self.user = user
+        self.pool = SFTPClientPool(recycleAfter: recycleAfter, open: open)
+    }
+
+    /// Runs `body` with a leased client; errors are mapped for `action` on `path`.
+    func withClient<T: Sendable>(
+        listing: Bool = false, action: RemoteAction, path: String,
+        _ body: @Sendable (SFTPClient) async throws -> T
+    ) async throws(RemoteError) -> T {
+        do { return try await pool.withClient(listing: listing, body) } catch {
+            throw Self.map(error, action: action, path: path, user: user)
+        }
+    }
+
+    /// Opens the first client now, so that a refused SFTP subsystem surfaces at `fileSystem()`.
+    func warmUp() async throws(RemoteError) {
+        try await withClient(action: .list, path: ".") { _ in }
+    }
+
+    /// One cheap request on the current client (`realpath /`), for keepalive. It is not a
+    /// listing, so it does not count towards the recycling budget; a dead client is replaced
+    /// by the pool first, so it fails only when the server does not answer.
+    func keepAlive() async throws(RemoteError) {
+        _ = try await withClient(action: .list, path: "/") { try await $0.getRealPath(atPath: "/") }
+    }
+
+    public func home() async throws(RemoteError) -> String {
+        try await withClient(action: .list, path: ".") { try await $0.getRealPath(atPath: ".") }
+    }
+
+    public func list(_ path: String) async throws(RemoteError) -> [RemoteItem] {
+        try Self.requireAbsolute(path)
+        let entries = try await listing(path, action: .list)
+        var items: [RemoteItem] = []
+        items.reserveCapacity(entries.count)
+        var links: [Int] = []
+        for entry in entries {
+            let item = Self.item(entry, in: path)
+            if case .symlink = item.kind { links.append(items.count) }
+            items.append(item)
+        }
+        if !links.isEmpty {
+            for (index, target) in try await targetKinds(of: links.map { items[$0].path }) {
+                items[links[index]].kind = .symlink(target: target)
+            }
+        }
+        return items
+    }
+
+    public func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
+        try Self.requireAbsolute(path)
+        var attributes: SFTPFileAttributes?
+        do {
+            attributes = try await withClient(action: .list, path: path) { try await $0.getAttributes(at: path) }
+        } catch {
+            guard case .notFound = error else { throw error }
+            attributes = nil  // may still be a broken symlink
+        }
+        let name = Self.lastComponent(path)
+        let isLink: Bool
+        do { isLink = try await isSymlink(path, action: .list) } catch {
+            // realpath also fails for a path that does not exist at all.
+            if attributes == nil, case .notFound = error { throw .notFound(path: path) }
+            throw error
+        }
+        if isLink {
+            return RemoteItem(path: path, name: name, kind: .symlink(target: attributes.map { Self.kind(mode: $0.permissions) }))
+        }
+        guard let attributes else { throw .notFound(path: path) }
+        return RemoteItem(
+            path: path, name: name, kind: Self.kind(mode: attributes.permissions),
+            size: attributes.size, modified: attributes.accessModificationTime?.modificationTime,
+            permissions: attributes.permissions.map(Self.permissions))
+    }
+
+    public func realpath(_ path: String) async throws(RemoteError) -> String {
+        try Self.requireAbsolute(path)
+        return try await withClient(action: .list, path: path) { try await $0.getRealPath(atPath: path) }
+    }
+
+    public func mkdir(_ path: String) async throws(RemoteError) {
+        try Self.requireAbsolute(path)
+        do {
+            try await withClient(action: .mkdir, path: RemotePath.parent(path)) { try await $0.createDirectory(atPath: path) }
+        } catch {
+            if case .other = error, await exists(path) { throw .alreadyExists(path: path) }
+            throw error
+        }
+    }
+
+    public func rename(_ from: String, to: String) async throws(RemoteError) {
+        try Self.requireAbsolute(from)
+        try Self.requireAbsolute(to)
+        do {
+            try await withClient(action: .rename, path: from) { try await $0.rename(at: from, to: to) }
+        } catch {
+            if case .other = error, await exists(to) { throw .alreadyExists(path: to) }
+            throw error
+        }
+    }
+
+    public func delete(_ item: RemoteItem) async throws(RemoteError) {
+        try Self.requireAbsolute(item.path)  // fail closed: never resolved against the SFTP cwd
+        if item.kind == .directory {
+            // Guard against a stale item: a path that is now a symlink is removed as a link.
+            // Fails closed: if the check itself fails, nothing is deleted.
+            if try await isSymlink(item.path, action: .delete) {
+                try await remove(item.path)
+            } else {
+                try await deleteTree(item.path)
+            }
+        } else {
+            try await remove(item.path)
+        }
+    }
+
+    public func chmod(_ path: String, _ p: Permissions) async throws(RemoteError) {
+        try Self.requireAbsolute(path)
+        var attributes = SFTPFileAttributes()
+        attributes.permissions = UInt32(p.mode)
+        try await withClient(action: .chmod, path: path) { [attributes] in
+            try await $0.setAttributes(at: path, to: attributes)
+        }
+    }
+
+    // MARK: Helpers
+
+    /// Every path must be absolute: a relative one would be resolved against the SFTP session's
+    /// working directory, which is not the folder the user sees.
+    static func requireAbsolute(_ path: String) throws(RemoteError) {
+        guard path.hasPrefix("/") else {
+            throw .other(loc("The path “\(path)” is not absolute — the operation was not performed."))
+        }
+    }
+
+    /// Directory entries without `.`/`..`. Counts towards the pool's recycling budget.
+    private func listing(_ path: String, action: RemoteAction) async throws(RemoteError) -> [SFTPPathComponent] {
+        try await withClient(listing: true, action: action, path: path) { client in
+            try await client.listDirectory(atPath: path)
+                .flatMap(\.components)
+                .filter { $0.filename != "." && $0.filename != ".." }
+        }
+    }
+
+    /// Depth-first; entries come with `lstat` attributes, so symlinks (also to directories) are
+    /// removed as links and never entered. The first error stops the walk and is thrown as is.
+    /// Every listing goes through the pool, so the client can be recycled between directories.
+    private func deleteTree(_ path: String) async throws(RemoteError) {
+        for entry in try await listing(path, action: .delete) {
+            let child = RemotePath.join(path, entry.filename)
+            if Self.kind(entry) == .directory {
+                try await deleteTree(child)
+            } else {
+                try await remove(child)
+            }
+        }
+        try await withClient(action: .delete, path: path) { try await $0.rmdir(at: path) }
+    }
+
+    /// One file or symlink; a directory fails (SFTP REMOVE does not remove directories).
+    public func remove(_ path: String) async throws(RemoteError) {
+        try Self.requireAbsolute(path)
+        try await withClient(action: .delete, path: path) { try await $0.remove(at: path) }
+    }
+
+    func exists(_ path: String) async -> Bool {
+        (try? await withClient(action: .list, path: path) { try await $0.getAttributes(at: path) }) != nil
+    }
+
+    /// Whether the last component of an absolute path is a symlink: `realpath` resolves it, so the
+    /// result differs from the resolved parent joined with the name. Any failure is thrown (mapped
+    /// for `action`), never read as "not a link"; so is a relative path.
+    private func isSymlink(_ path: String, action: RemoteAction) async throws(RemoteError) -> Bool {
+        try Self.requireAbsolute(path)
+        let name = Self.lastComponent(path)
+        guard name != "/", name != ".", name != ".." else { return false }
+        let parentPath = RemotePath.parent(path)
+        async let resolved = withClient(action: action, path: path) { try await $0.getRealPath(atPath: path) }
+        async let resolvedParent = withClient(action: action, path: parentPath) { try await $0.getRealPath(atPath: parentPath) }
+        do {
+            let (real, parent) = try await (resolved, resolvedParent)
+            return real != RemotePath.join(parent, name)
+        } catch let error as RemoteError {
+            throw error
+        } catch {
+            throw Self.map(error, action: action, path: path, user: user)
+        }
+    }
+
+    /// Stat (following links) each path, a few requests in flight at a time; failure → nil target.
+    private func targetKinds(of paths: [String]) async throws(RemoteError) -> [(Int, RemoteItemKind?)] {
+        let pool = self.pool
+        let results = await withTaskGroup(of: (Int, Result<RemoteItemKind, Error>).self) { group in
+            var next = 0
+            func enqueue() {
+                let index = next, path = paths[index]
+                next += 1
+                group.addTask {
+                    do {
+                        let attributes = try await pool.withClient { try await $0.getAttributes(at: path) }
+                        return (index, .success(Self.kind(mode: attributes.permissions)))
+                    } catch {
+                        return (index, .failure(error))
+                    }
+                }
+            }
+            while next < min(paths.count, 16) { enqueue() }
+            var results: [(Int, Result<RemoteItemKind, Error>)] = []
+            for await result in group {
+                results.append(result)
+                if next < paths.count { enqueue() }
+            }
+            return results
+        }
+        var kinds: [(Int, RemoteItemKind?)] = []
+        for (index, result) in results {
+            switch result {
+            case .success(let kind): kinds.append((index, kind))
+            case .failure(let error):
+                let mapped = Self.map(error, action: .list, path: paths[index], user: user)
+                if mapped == .connectionLost { throw mapped }
+                kinds.append((index, nil))
+            }
+        }
+        return kinds
+    }
+
+    private static func lastComponent(_ path: String) -> String {
+        RemotePath.components(path).last?.name ?? path
+    }
+
+    static func item(_ entry: SFTPPathComponent, in directory: String) -> RemoteItem {
+        let attributes = entry.attributes
+        let (owner, group) = ownerAndGroup(entry.longname)
+        return RemoteItem(
+            path: RemotePath.join(directory, entry.filename), name: entry.filename, kind: kind(entry),
+            size: attributes.size, modified: attributes.accessModificationTime?.modificationTime,
+            permissions: attributes.permissions.map(permissions), owner: owner, group: group)
+    }
+
+    static func kind(_ entry: SFTPPathComponent) -> RemoteItemKind {
+        entryKind(mode: entry.attributes.permissions, longname: entry.longname)
+    }
+
+    /// Kind of a READDIR entry. A link if either the mode or an `ls -l` style `longname` says so:
+    /// a server that puts `stat` (not `lstat`) attributes into READDIR still must not make the
+    /// delete walk enter a linked directory. Without a mode, the `longname` type letter decides.
+    static func entryKind(mode: UInt32?, longname: String) -> RemoteItemKind {
+        let typeLetter = lsTypeLetter(longname)
+        if typeLetter == "l" { return .symlink(target: nil) }
+        if mode != nil { return kind(mode: mode) }
+        switch typeLetter {
+        case "d": return .directory
+        case "-": return .file
+        default: return .other
+        }
+    }
+
+    /// The type letter of an `ls -l` mode field (`drwxr-xr-x` → `d`), nil if `longname` is not one.
+    private static func lsTypeLetter(_ longname: String) -> Character? {
+        guard let field = longname.split(separator: " ", maxSplits: 1).first, field.count >= 10,
+              let type = field.first, "-dlcbps".contains(type),
+              field.dropFirst().prefix(9).allSatisfy({ "rwxsStT-".contains($0) }) else { return nil }
+        return type
+    }
+
+    static func kind(mode: UInt32?) -> RemoteItemKind {
+        guard let mode else { return .other }
+        switch mode & 0o170000 {
+        case 0o040000: return .directory
+        case 0o100000: return .file
+        case 0o120000: return .symlink(target: nil)
+        default: return .other
+        }
+    }
+
+    static func permissions(_ mode: UInt32) -> Permissions {
+        Permissions(mode: UInt16(truncatingIfNeeded: mode & 0o7777))
+    }
+
+    /// Fields 3 and 4 of an `ls -l` style line: `drwxr-xr-x  2 owner group  4096 Nov 19 17:05 name`.
+    static func ownerAndGroup(_ longname: String) -> (String?, String?) {
+        let fields = longname.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
+        guard fields.count == 5, lsTypeLetter(longname) != nil,
+              fields[1].allSatisfy(\.isNumber) else { return (nil, nil) }
+        return (String(fields[2]), String(fields[3]))
+    }
+
+    static func map(_ error: Error, action: RemoteAction, path: String, user: String) -> RemoteError {
+        switch error {
+        case let error as RemoteError:
+            return error
+        case let error as SFTPOpenFailed:
+            if case .connectionLost = map(error.underlying, action: action, path: path, user: user) {
+                return .connectionLost
+            }
+            return .other(loc("The server did not open an SFTP session."))
+        case let status as SFTPMessage.Status:
+            switch status.errorCode {
+            case .noSuchFile: return .notFound(path: path)
+            case .permissionDenied: return .permissionDenied(action: action, path: path, user: user)
+            case .noConnection, .connectionLost: return .connectionLost
+            default:
+                let detail = status.message.isEmpty ? status.errorCode.debugDescription : status.message
+                return .other(loc("SFTP error (\(path)): \(detail)."))
+            }
+        case SFTPError.connectionClosed:
+            return .connectionLost
+        case ChannelError.ioOnClosedChannel, ChannelError.alreadyClosed, ChannelError.eof, ChannelError.outputClosed:
+            return .connectionLost
+        case let error as IOError where [ECONNRESET, EPIPE].contains(error.errnoCode):
+            return .connectionLost
+        default:
+            return .other(loc("SFTP error (\(path))."))
+        }
+    }
+}

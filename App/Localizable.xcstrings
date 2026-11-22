@@ -1,0 +1,3210 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ (default)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (стандартна)"
+          }
+        }
+      }
+    },
+    "%@ copy" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ копія"
+          }
+        }
+      }
+    },
+    "%@ of %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ з %@"
+          }
+        }
+      }
+    },
+    "%@ with BOM" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ з BOM"
+          }
+        }
+      }
+    },
+    "%@ · %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
+          }
+        }
+      }
+    },
+    "%@ — %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ — %@"
+          }
+        }
+      }
+    },
+    "%@/s" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@/с"
+          }
+        }
+      }
+    },
+    "%@:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@:"
+          }
+        }
+      }
+    },
+    "%@: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: %@"
+          }
+        }
+      }
+    },
+    "%lld %%" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld %%"
+          }
+        }
+      }
+    },
+    "%lld × %lld px · %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld × %lld пікс. · %@"
+          }
+        }
+      }
+    },
+    "/var/www" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/var/www"
+          }
+        }
+      }
+    },
+    "0755" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "0755"
+          }
+        }
+      }
+    },
+    "A file named “%@” already exists in the folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл «%@» уже є в папці"
+          }
+        }
+      }
+    },
+    "A file named “%@” already exists on the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл «%@» уже є на сервері"
+          }
+        }
+      }
+    },
+    "A folder cannot be moved into itself or into one of its subfolders." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папку не можна перемістити в неї саму або в одну з її підпапок."
+          }
+        }
+      }
+    },
+    "A full path, ~/…, or a path relative to the current folder." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повний шлях, ~/… або шлях відносно поточної папки."
+          }
+        }
+      }
+    },
+    "A name cannot contain /" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Назва не може містити /"
+          }
+        }
+      }
+    },
+    "Abort and Close" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перервати й закрити"
+          }
+        }
+      }
+    },
+    "Abort and Quit" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перервати й вийти"
+          }
+        }
+      }
+    },
+    "Application" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програма"
+          }
+        }
+      }
+    },
+    "Apply" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Застосувати"
+          }
+        }
+      }
+    },
+    "Apply to all (%lld more)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Застосувати до всіх (ще %lld)"
+          }
+        }
+      }
+    },
+    "Back" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Назад"
+          }
+        }
+      }
+    },
+    "Back (⌘[)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Назад (⌘[)"
+          }
+        }
+      }
+    },
+    "Broken Link" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зламане посилання"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скасувати"
+          }
+        }
+      }
+    },
+    "Cancel Transfer" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скасувати передавання"
+          }
+        }
+      }
+    },
+    "Cancelled" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скасовано"
+          }
+        }
+      }
+    },
+    "Cancelled · %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скасовано · %@"
+          }
+        }
+      }
+    },
+    "Changes to “%@” have not been uploaded yet" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зміни у «%@» ще не вивантажено"
+          }
+        }
+      }
+    },
+    "Choose" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрати"
+          }
+        }
+      }
+    },
+    "Choose a folder for %lld items" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Choose a folder for %lld item"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Choose a folder for %lld items"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Виберіть папку для %lld об’єкта"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Виберіть папку для %lld об’єктів"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Виберіть папку для %lld об’єктів"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Виберіть папку для %lld об’єкта"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Choose a folder for “%@”" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виберіть папку для «%@»"
+          }
+        }
+      }
+    },
+    "Choose an SSH private key" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виберіть приватний ключ SSH"
+          }
+        }
+      }
+    },
+    "Choose an application" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виберіть програму"
+          }
+        }
+      }
+    },
+    "Choose files and folders to upload to %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виберіть файли й папки для вивантаження в %@"
+          }
+        }
+      }
+    },
+    "Choose…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрати…"
+          }
+        }
+      }
+    },
+    "Clear Finished" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очистити завершені"
+          }
+        }
+      }
+    },
+    "Click New Server or enter user@host for a quick connection." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Натисніть «Новий сервер» або введіть user@host для швидкого під’єднання."
+          }
+        }
+      }
+    },
+    "Close" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрити"
+          }
+        }
+      }
+    },
+    "Close Connection" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрити з’єднання"
+          }
+        }
+      }
+    },
+    "Close Without Uploading" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрити без вивантаження"
+          }
+        }
+      }
+    },
+    "Connect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднатися"
+          }
+        }
+      }
+    },
+    "Connect in New Tab" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднатися в новій вкладці"
+          }
+        }
+      }
+    },
+    "Connect to %@@%@:%@ (%@)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднатися до %@@%@:%@ (%@)"
+          }
+        }
+      }
+    },
+    "Connect to All" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднатися до всіх"
+          }
+        }
+      }
+    },
+    "Connected" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднано"
+          }
+        }
+      }
+    },
+    "Connecting" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднання"
+          }
+        }
+      }
+    },
+    "Connecting to %@…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднання до %@…"
+          }
+        }
+      }
+    },
+    "Connection %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "З’єднання %lld"
+          }
+        }
+      }
+    },
+    "Connection failed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося під’єднатися"
+          }
+        }
+      }
+    },
+    "Connection lost" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "З’єднання втрачено"
+          }
+        }
+      }
+    },
+    "Connection restored" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "З’єднання відновлено"
+          }
+        }
+      }
+    },
+    "Connections" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "З’єднання"
+          }
+        }
+      }
+    },
+    "Connect…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднатися…"
+          }
+        }
+      }
+    },
+    "Copy Path" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скопіювати шлях"
+          }
+        }
+      }
+    },
+    "Could not connect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося під’єднатися"
+          }
+        }
+      }
+    },
+    "Could not create the folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося створити папку"
+          }
+        }
+      }
+    },
+    "Could not delete" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося видалити"
+          }
+        }
+      }
+    },
+    "Could not delete the folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося видалити папку"
+          }
+        }
+      }
+    },
+    "Could not delete the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося видалити сервер"
+          }
+        }
+      }
+    },
+    "Could not duplicate the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося дублювати сервер"
+          }
+        }
+      }
+    },
+    "Could not move" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося перемістити"
+          }
+        }
+      }
+    },
+    "Could not open" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося відкрити"
+          }
+        }
+      }
+    },
+    "Could not open the file" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося відкрити файл"
+          }
+        }
+      }
+    },
+    "Could not open the folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося відкрити папку"
+          }
+        }
+      }
+    },
+    "Could not open “%@”" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося відкрити «%@»"
+          }
+        }
+      }
+    },
+    "Could not read the server list" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося прочитати список серверів"
+          }
+        }
+      }
+    },
+    "Could not rename" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося перейменувати"
+          }
+        }
+      }
+    },
+    "Could not save the folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося зберегти папку"
+          }
+        }
+      }
+    },
+    "Could not save the folder state" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося зберегти стан папки"
+          }
+        }
+      }
+    },
+    "Could not save the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося зберегти сервер"
+          }
+        }
+      }
+    },
+    "Could not save “%@”" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося зберегти «%@»"
+          }
+        }
+      }
+    },
+    "Could not upload “%@”" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося вивантажити «%@»"
+          }
+        }
+      }
+    },
+    "Could not upload “%@” to the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося вивантажити «%@» на сервер"
+          }
+        }
+      }
+    },
+    "Create" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Створити"
+          }
+        }
+      }
+    },
+    "Default Application" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Стандартна програма"
+          }
+        }
+      }
+    },
+    "Delete" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видалити"
+          }
+        }
+      }
+    },
+    "Delete %lld items?" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Delete %lld item?"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Delete %lld items?"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Видалити %lld об’єкт?"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Видалити %lld об’єкти?"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Видалити %lld об’єктів?"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Видалити %lld об’єкта?"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Delete the folder “%@”?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видалити папку «%@»?"
+          }
+        }
+      }
+    },
+    "Delete the server “%@”?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видалити сервер «%@»?"
+          }
+        }
+      }
+    },
+    "Delete “%@”?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видалити «%@»?"
+          }
+        }
+      }
+    },
+    "Deletion cancelled" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видалення скасовано"
+          }
+        }
+      }
+    },
+    "Dismiss" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрити"
+          }
+        }
+      }
+    },
+    "Dismiss message" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрити повідомлення"
+          }
+        }
+      }
+    },
+    "Document" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Документ"
+          }
+        }
+      }
+    },
+    "Done" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Готово"
+          }
+        }
+      }
+    },
+    "Done · %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Готово · %@"
+          }
+        }
+      }
+    },
+    "Don’t Save" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не зберігати"
+          }
+        }
+      }
+    },
+    "Download" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завантажити"
+          }
+        }
+      }
+    },
+    "Download To…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завантажити в…"
+          }
+        }
+      }
+    },
+    "Download the selection to a folder on this Mac (⇧⌘D)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завантажити вибране в папку на цьому Mac (⇧⌘D)"
+          }
+        }
+      }
+    },
+    "Download transfer" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завантаження"
+          }
+        }
+      }
+    },
+    "Downloading “%@”…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завантаження «%@»…"
+          }
+        }
+      }
+    },
+    "Duplicate" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дублювати"
+          }
+        }
+      }
+    },
+    "Edit Server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Редагувати сервер"
+          }
+        }
+      }
+    },
+    "Edit Server…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Редагувати сервер…"
+          }
+        }
+      }
+    },
+    "Edit…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Редагувати…"
+          }
+        }
+      }
+    },
+    "Enclosing Folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Батьківська папка"
+          }
+        }
+      }
+    },
+    "Enter 3 or 4 octal digits (0–7)." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введіть 3 або 4 вісімкові цифри (0–7)."
+          }
+        }
+      }
+    },
+    "Enter only a host name or an IP address." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введіть лише ім’я хоста або IP-адресу."
+          }
+        }
+      }
+    },
+    "Execute" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виконання"
+          }
+        }
+      }
+    },
+    "Existing: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Наявний: %@"
+          }
+        }
+      }
+    },
+    "Expected:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очікуваний:"
+          }
+        }
+      }
+    },
+    "Failed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Помилка"
+          }
+        }
+      }
+    },
+    "Failed · %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Помилка · %@"
+          }
+        }
+      }
+    },
+    "Find" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Знайти"
+          }
+        }
+      }
+    },
+    "Find Next" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Знайти наступне"
+          }
+        }
+      }
+    },
+    "Find Previous" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Знайти попереднє"
+          }
+        }
+      }
+    },
+    "Find and Replace…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Знайти й замінити…"
+          }
+        }
+      }
+    },
+    "Find…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Знайти…"
+          }
+        }
+      }
+    },
+    "First connection to %@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перше під’єднання до %@."
+          }
+        }
+      }
+    },
+    "Folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папка"
+          }
+        }
+      }
+    },
+    "Folder is empty" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папка порожня"
+          }
+        }
+      }
+    },
+    "For a quick connection enter user@host or user@host:port." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для швидкого під’єднання введіть user@host або user@host:port."
+          }
+        }
+      }
+    },
+    "For example, prod-web" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Наприклад, prod-web"
+          }
+        }
+      }
+    },
+    "Forward" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Уперед"
+          }
+        }
+      }
+    },
+    "Forward (⌘])" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Уперед (⌘])"
+          }
+        }
+      }
+    },
+    "Go" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перейти"
+          }
+        }
+      }
+    },
+    "Go to Connection" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перейти до з’єднання"
+          }
+        }
+      }
+    },
+    "Go to Connection…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перейти до з’єднання…"
+          }
+        }
+      }
+    },
+    "Go to Folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перейти до папки"
+          }
+        }
+      }
+    },
+    "Go to Folder…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перейти до папки…"
+          }
+        }
+      }
+    },
+    "Group" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Група"
+          }
+        }
+      }
+    },
+    "Hide Sidebar" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сховати бічну панель"
+          }
+        }
+      }
+    },
+    "Hide Terminal" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сховати термінал"
+          }
+        }
+      }
+    },
+    "Home folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Домашня папка"
+          }
+        }
+      }
+    },
+    "Host" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Хост"
+          }
+        }
+      }
+    },
+    "Hostdeck" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hostdeck"
+          }
+        }
+      }
+    },
+    "If the key is encrypted, its passphrase will be requested when connecting." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Якщо ключ зашифровано, його парольну фразу буде запитано під час під’єднання."
+          }
+        }
+      }
+    },
+    "If you don’t save, your changes will be lost." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Якщо не зберегти, зміни буде втрачено."
+          }
+        }
+      }
+    },
+    "If you overwrite it, the changes on the server will be lost." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Якщо перезаписати файл, зміни на сервері буде втрачено."
+          }
+        }
+      }
+    },
+    "Invalid name" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Неправильна назва"
+          }
+        }
+      }
+    },
+    "Keep Both" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Залишити обидва"
+          }
+        }
+      }
+    },
+    "Key" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ключ"
+          }
+        }
+      }
+    },
+    "Key file" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл ключа"
+          }
+        }
+      }
+    },
+    "Key fingerprint:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відбиток ключа:"
+          }
+        }
+      }
+    },
+    "Keychain error (code %d)." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Помилка Зв’язки ключів (код %d)."
+          }
+        }
+      }
+    },
+    "Leave empty to keep the saved password." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Залиште поле порожнім, щоб не змінювати збережений пароль."
+          }
+        }
+      }
+    },
+    "Link" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Посилання"
+          }
+        }
+      }
+    },
+    "Loading %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завантаження %@"
+          }
+        }
+      }
+    },
+    "Loading…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завантаження…"
+          }
+        }
+      }
+    },
+    "Maximize Terminal" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Розгорнути термінал"
+          }
+        }
+      }
+    },
+    "Mixed line endings" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Змішані закінчення рядків"
+          }
+        }
+      }
+    },
+    "Modified" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Змінено"
+          }
+        }
+      }
+    },
+    "More requests in the queue: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ще запитів у черзі: %lld"
+          }
+        }
+      }
+    },
+    "Name" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Назва"
+          }
+        }
+      }
+    },
+    "Name encoding" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кодування назв"
+          }
+        }
+      }
+    },
+    "New Folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нова папка"
+          }
+        }
+      }
+    },
+    "New Folder (⇧⌘N)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нова папка (⇧⌘N)"
+          }
+        }
+      }
+    },
+    "New Server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новий сервер"
+          }
+        }
+      }
+    },
+    "New Server…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новий сервер…"
+          }
+        }
+      }
+    },
+    "New Terminal" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новий термінал"
+          }
+        }
+      }
+    },
+    "New: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новий: %@"
+          }
+        }
+      }
+    },
+    "Next Connection" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Наступне з’єднання"
+          }
+        }
+      }
+    },
+    "No application found for this file." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не знайдено програми для цього файлу."
+          }
+        }
+      }
+    },
+    "No connection — “%@” will be uploaded after reconnecting" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає з’єднання — «%@» буде вивантажено після повторного під’єднання"
+          }
+        }
+      }
+    },
+    "No folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без папки"
+          }
+        }
+      }
+    },
+    "No open connections" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає відкритих з’єднань"
+          }
+        }
+      }
+    },
+    "No saved servers" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає збережених серверів"
+          }
+        }
+      }
+    },
+    "No transfers" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає передавань"
+          }
+        }
+      }
+    },
+    "Not transferred: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не передано: %lld"
+          }
+        }
+      }
+    },
+    "Nothing found" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нічого не знайдено"
+          }
+        }
+      }
+    },
+    "Now on the server: %@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зараз на сервері: %@."
+          }
+        }
+      }
+    },
+    "OK" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        }
+      }
+    },
+    "Octal:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вісімковий код:"
+          }
+        }
+      }
+    },
+    "Open" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкрити"
+          }
+        }
+      }
+    },
+    "Open With" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкрити за допомогою"
+          }
+        }
+      }
+    },
+    "Open With…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкрити за допомогою…"
+          }
+        }
+      }
+    },
+    "Open in Terminal" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкрити в терміналі"
+          }
+        }
+      }
+    },
+    "Others" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Інші"
+          }
+        }
+      }
+    },
+    "Other…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Інша…"
+          }
+        }
+      }
+    },
+    "Overwrite" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перезаписати"
+          }
+        }
+      }
+    },
+    "Owner" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Власник"
+          }
+        }
+      }
+    },
+    "Partly done" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виконано частково"
+          }
+        }
+      }
+    },
+    "Partly done · %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виконано частково · %@"
+          }
+        }
+      }
+    },
+    "Passphrase" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Парольна фраза"
+          }
+        }
+      }
+    },
+    "Passphrase for key %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Парольна фраза для ключа %@"
+          }
+        }
+      }
+    },
+    "Password" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пароль"
+          }
+        }
+      }
+    },
+    "Password for %@@%@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пароль для %@@%@"
+          }
+        }
+      }
+    },
+    "Permissions" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Права доступу"
+          }
+        }
+      }
+    },
+    "Permissions…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Права доступу…"
+          }
+        }
+      }
+    },
+    "Plain Text" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Простий текст"
+          }
+        }
+      }
+    },
+    "Port" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Порт"
+          }
+        }
+      }
+    },
+    "Preparing… · started at %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Підготовка… · початок: %@"
+          }
+        }
+      }
+    },
+    "Previous Connection" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Попереднє з’єднання"
+          }
+        }
+      }
+    },
+    "Protocol" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Протокол"
+          }
+        }
+      }
+    },
+    "Quick Look" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Швидкий перегляд"
+          }
+        }
+      }
+    },
+    "Read" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Читання"
+          }
+        }
+      }
+    },
+    "Received:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отриманий:"
+          }
+        }
+      }
+    },
+    "Reconnect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднатися знову"
+          }
+        }
+      }
+    },
+    "Reconnecting…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторне під’єднання…"
+          }
+        }
+      }
+    },
+    "Refresh" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оновити"
+          }
+        }
+      }
+    },
+    "Refresh (⌘R)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оновити (⌘R)"
+          }
+        }
+      }
+    },
+    "Remove the password from the name." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приберіть пароль із назви."
+          }
+        }
+      }
+    },
+    "Rename" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перейменувати"
+          }
+        }
+      }
+    },
+    "Rename Folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перейменувати папку"
+          }
+        }
+      }
+    },
+    "Replace" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Замінити"
+          }
+        }
+      }
+    },
+    "Restore Terminal" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відновити термінал"
+          }
+        }
+      }
+    },
+    "Retry" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторити"
+          }
+        }
+      }
+    },
+    "Save" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зберегти"
+          }
+        }
+      }
+    },
+    "Save as UTF-8" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зберегти в UTF-8"
+          }
+        }
+      }
+    },
+    "Save changes to “%@”?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зберегти зміни у «%@»?"
+          }
+        }
+      }
+    },
+    "Save in Keychain" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зберегти у Зв’язці ключів"
+          }
+        }
+      }
+    },
+    "Save the file as UTF-8? It will be written in UTF-8 instead of %@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зберегти файл у UTF-8? Його буде записано в UTF-8 замість %@."
+          }
+        }
+      }
+    },
+    "Saving…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Збереження…"
+          }
+        }
+      }
+    },
+    "Server name, host or user@host[:port]" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Назва сервера, хост або user@host[:port]"
+          }
+        }
+      }
+    },
+    "Servers in the folder will move up one level." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервери з папки буде переміщено на рівень вище."
+          }
+        }
+      }
+    },
+    "Show Hidden Files" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показати приховані файли"
+          }
+        }
+      }
+    },
+    "Show Sidebar" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показати бічну панель"
+          }
+        }
+      }
+    },
+    "Show Terminal" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показати термінал"
+          }
+        }
+      }
+    },
+    "Sign-in method" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спосіб входу"
+          }
+        }
+      }
+    },
+    "Size" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Розмір"
+          }
+        }
+      }
+    },
+    "Skip" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропустити"
+          }
+        }
+      }
+    },
+    "Skipped: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропущено: %lld"
+          }
+        }
+      }
+    },
+    "Special File" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спеціальний файл"
+          }
+        }
+      }
+    },
+    "Special bits (setuid, setgid, sticky) are preserved." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спеціальні біти (setuid, setgid, sticky) зберігаються."
+          }
+        }
+      }
+    },
+    "Specify a user: user@host" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вкажіть користувача: user@host"
+          }
+        }
+      }
+    },
+    "Start folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Початкова папка"
+          }
+        }
+      }
+    },
+    "Started at %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Початок: %@"
+          }
+        }
+      }
+    },
+    "Stop Transfer" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зупинити передавання"
+          }
+        }
+      }
+    },
+    "Terminal" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Термінал"
+          }
+        }
+      }
+    },
+    "The address or user changed: the saved password will be deleted. Enter a new one, or it will be requested when connecting." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Адресу або користувача змінено: збережений пароль буде видалено. Введіть новий, або його буде запитано під час під’єднання."
+          }
+        }
+      }
+    },
+    "The cd command was copied — paste it into the terminal (⌘V)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Команду cd скопійовано — вставте її в термінал (⌘V)"
+          }
+        }
+      }
+    },
+    "The file %@ is damaged or unavailable: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл %@ пошкоджено або він недоступний: %@"
+          }
+        }
+      }
+    },
+    "The file is larger than 20 MB — the built-in preview is unavailable." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл більший за 20 МБ — вбудований перегляд недоступний."
+          }
+        }
+      }
+    },
+    "The file is larger than 5 MB — view only. Open it in an external editor to edit." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл більший за 5 МБ — лише перегляд. Щоб редагувати, відкрийте його в зовнішньому редакторі."
+          }
+        }
+      }
+    },
+    "The file is open in an external editor. If you close without uploading, the edits saved there will not reach the server." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл відкрито в зовнішньому редакторі. Якщо закрити без вивантаження, збережені там зміни не потраплять на сервер."
+          }
+        }
+      }
+    },
+    "The file on the server changed after it was opened." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл на сервері змінився після відкриття."
+          }
+        }
+      }
+    },
+    "The file on the server may be partly written — save again." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл на сервері, можливо, записано частково — збережіть ще раз."
+          }
+        }
+      }
+    },
+    "The file was not changed. Fix or delete it and restart Hostdeck. Until then the server list cannot be edited; quick connect with user@host still works." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл не змінено. Виправте або видаліть його й перезапустіть Hostdeck. Доти список серверів не можна редагувати; швидке під’єднання через user@host працює."
+          }
+        }
+      }
+    },
+    "The image could not be displayed." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося показати зображення."
+          }
+        }
+      }
+    },
+    "The link points nowhere" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Посилання нікуди не вказує"
+          }
+        }
+      }
+    },
+    "The names “.” and “..” are reserved by the system." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Назви «.» і «..» зарезервовано системою."
+          }
+        }
+      }
+    },
+    "The password and files are sent unencrypted. If your host supports FTPS, choose it." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пароль і файли передаються без шифрування. Якщо ваш хостинг підтримує FTPS, виберіть його."
+          }
+        }
+      }
+    },
+    "The password is stored in Keychain. You can leave it empty — it will be requested when connecting." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пароль зберігається у Зв’язці ключів. Можна залишити поле порожнім — пароль буде запитано під час під’єднання."
+          }
+        }
+      }
+    },
+    "The password was not saved" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пароль не збережено"
+          }
+        }
+      }
+    },
+    "The previous save was interrupted — it may be what changed the file on the server, leaving it partly written." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Попереднє збереження було перервано — можливо, саме воно змінило файл на сервері, записавши його частково."
+          }
+        }
+      }
+    },
+    "The saved password or passphrase will also be removed from Keychain." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Збережений пароль або парольну фразу також буде видалено зі Зв’язки ключів."
+          }
+        }
+      }
+    },
+    "The server has no Trash — deleting cannot be undone." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На сервері немає Смітника — видалення не можна скасувати."
+          }
+        }
+      }
+    },
+    "The server key has changed!" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ключ сервера змінився!"
+          }
+        }
+      }
+    },
+    "The server list was not loaded because servers.json could not be read, so changes are not saved." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Список серверів не завантажено, бо не вдалося прочитати servers.json, тож зміни не зберігаються."
+          }
+        }
+      }
+    },
+    "The server list was not loaded — editing is disabled." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Список серверів не завантажено — редагування вимкнено."
+          }
+        }
+      }
+    },
+    "The server or folder was not found — it may already be deleted." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер або папку не знайдено — можливо, їх уже видалено."
+          }
+        }
+      }
+    },
+    "The server was edited — reconnect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер змінено — під’єднайтеся знову"
+          }
+        }
+      }
+    },
+    "The server was removed from the list" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер видалено зі списку"
+          }
+        }
+      }
+    },
+    "The server was removed from the list — the tab works until it is closed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер видалено зі списку — вкладка працює, доки її не закрито"
+          }
+        }
+      }
+    },
+    "The server was saved, but the password could not be written to Keychain: %@ It will be requested when connecting." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер збережено, але пароль не вдалося записати до Зв’язки ключів: %@ Його буде запитано під час під’єднання."
+          }
+        }
+      }
+    },
+    "The shown folder changed while the dialog was open. Select the items again." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показана папка змінилася, поки діалог був відкритий. Виберіть об’єкти ще раз."
+          }
+        }
+      }
+    },
+    "The shown folder changed — open Permissions… again." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показана папка змінилася — відкрийте «Права доступу…» ще раз."
+          }
+        }
+      }
+    },
+    "The sign-in method changed: the saved key passphrase will be deleted. You can enter a password here or when connecting." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спосіб входу змінено: збережену парольну фразу ключа буде видалено. Пароль можна ввести тут або під час під’єднання."
+          }
+        }
+      }
+    },
+    "The tab was not closed." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вкладку не закрито."
+          }
+        }
+      }
+    },
+    "The transfer did not complete — see the transfers list" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Передавання не завершено — див. список передавань"
+          }
+        }
+      }
+    },
+    "There is no connection to the server, so it cannot be uploaded now. Cancel and wait for the reconnection: the edits will be uploaded automatically." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає з’єднання із сервером, тому зараз файл не можна вивантажити. Скасуйте й дочекайтеся повторного під’єднання: зміни буде вивантажено автоматично."
+          }
+        }
+      }
+    },
+    "There is no connection to the server. The tab was not closed: the edits will be uploaded after reconnecting." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає з’єднання із сервером. Вкладку не закрито: зміни буде вивантажено після повторного під’єднання."
+          }
+        }
+      }
+    },
+    "This may mean the server is being impersonated." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Це може означати, що хтось видає себе за сервер."
+          }
+        }
+      }
+    },
+    "This tab does not reconnect with the old data. Open the connection again via Connect (⌘T) or close the tab." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ця вкладка не під’єднується знову зі старими даними. Відкрийте з’єднання ще раз через «Під’єднатися» (⌘T) або закрийте вкладку."
+          }
+        }
+      }
+    },
+    "Transfers" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Передавання"
+          }
+        }
+      }
+    },
+    "Transfers in progress" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Триває передавання"
+          }
+        }
+      }
+    },
+    "Transfers in progress (%lld). Abort and close the tab?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Триває передавання (%lld). Перервати й закрити вкладку?"
+          }
+        }
+      }
+    },
+    "Transfers in progress (%lld). Abort and quit?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Триває передавання (%lld). Перервати й вийти?"
+          }
+        }
+      }
+    },
+    "Transfers of the tab “%@” will be aborted." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Передавання вкладки «%@» буде перервано."
+          }
+        }
+      }
+    },
+    "Transfers: %lld active" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Активних передавань: %lld"
+          }
+        }
+      }
+    },
+    "Trust" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Довіряти"
+          }
+        }
+      }
+    },
+    "Trust and Connect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Довіряти й під’єднатися"
+          }
+        }
+      }
+    },
+    "Trust the New Key" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Довіряти новому ключу"
+          }
+        }
+      }
+    },
+    "Trust this server?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Довіряти цьому серверу?"
+          }
+        }
+      }
+    },
+    "Type" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тип"
+          }
+        }
+      }
+    },
+    "Unchanged" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без змін"
+          }
+        }
+      }
+    },
+    "Unexpected server key request for %@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Неочікуваний запит ключа сервера для %@."
+          }
+        }
+      }
+    },
+    "Untitled" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без назви"
+          }
+        }
+      }
+    },
+    "Upload" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантажити"
+          }
+        }
+      }
+    },
+    "Upload Here…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантажити сюди…"
+          }
+        }
+      }
+    },
+    "Upload and Close" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантажити й закрити"
+          }
+        }
+      }
+    },
+    "Upload files and folders to this folder (⇧⌘U)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантажити файли й папки в цю папку (⇧⌘U)"
+          }
+        }
+      }
+    },
+    "Upload transfer" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантаження"
+          }
+        }
+      }
+    },
+    "Upload…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантажити…"
+          }
+        }
+      }
+    },
+    "Use Selection for Find" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Використати вибране для пошуку"
+          }
+        }
+      }
+    },
+    "User" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Користувач"
+          }
+        }
+      }
+    },
+    "When opened: %@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під час відкриття: %@."
+          }
+        }
+      }
+    },
+    "Write" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запис"
+          }
+        }
+      }
+    },
+    "Wrong passphrase" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Неправильна парольна фраза"
+          }
+        }
+      }
+    },
+    "Wrong password" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Неправильний пароль"
+          }
+        }
+      }
+    },
+    "Your changes are still in the window." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваші зміни залишаються у вікні."
+          }
+        }
+      }
+    },
+    "and %lld more" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "і ще %lld"
+          }
+        }
+      }
+    },
+    "date unknown" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "дата невідома"
+          }
+        }
+      }
+    },
+    "example.com" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "example.com"
+          }
+        }
+      }
+    },
+    "no information" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "немає даних"
+          }
+        }
+      }
+    },
+    "size unknown" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "розмір невідомий"
+          }
+        }
+      }
+    },
+    "~/.ssh/id_ed25519" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "~/.ssh/id_ed25519"
+          }
+        }
+      }
+    },
+    "“%@”" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@»"
+          }
+        }
+      }
+    },
+    "“%@” changed on the server — answer the question; the tab was not closed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» змінився на сервері — дайте відповідь на запитання; вкладку не закрито"
+          }
+        }
+      }
+    },
+    "“%@” was uploaded to the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» вивантажено на сервер"
+          }
+        }
+      }
+    },
+    "“%@” — %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» — %@"
+          }
+        }
+      }
+    },
+    "“%@” — %@@%@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» — %@@%@"
+          }
+        }
+      }
+    },
+    "…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "…"
+          }
+        }
+      }
+    },
+    "⌘T" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⌘T"
+          }
+        }
+      }
+    },
+    "About Hostdeck" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Про Hostdeck"
+          }
+        }
+      }
+    },
+    "Acknowledgements" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подяки"
+          }
+        }
+      }
+    },
+    "Source code:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вихідний код:"
+          }
+        }
+      }
+    },
+    "MIT License" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ліцензія MIT"
+          }
+        }
+      }
+    },
+    "Third-party licenses: Hostdeck ▸ Acknowledgements" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ліцензії сторонніх бібліотек: Hostdeck ▸ Подяки"
+          }
+        }
+      }
+    },
+    "The list of acknowledgements is missing from the app." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У програмі немає списку подяк."
+          }
+        }
+      }
+    },
+    "Check for Updates…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевірити оновлення…"
+          }
+        }
+      }
+    },
+    "Check for Updates Automatically" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Автоматично перевіряти оновлення"
+          }
+        }
+      }
+    },
+    "Hostdeck %@ is available" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доступний Hostdeck %@"
+          }
+        }
+      }
+    },
+    "Skip This Version" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропустити цю версію"
+          }
+        }
+      }
+    },
+    "Later" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пізніше"
+          }
+        }
+      }
+    },
+    "You're up to date" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оновлень немає"
+          }
+        }
+      }
+    },
+    "Hostdeck %@ is the newest version." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hostdeck %@ — найновіша версія."
+          }
+        }
+      }
+    },
+    "Couldn't check for updates." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося перевірити оновлення."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

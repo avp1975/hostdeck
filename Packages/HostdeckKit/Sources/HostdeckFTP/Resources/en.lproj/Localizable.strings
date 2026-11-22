@@ -1,0 +1,15 @@
+"%@ is already being read." = "%@ is already being read.";
+"%@ is already being written." = "%@ is already being written.";
+"Could not connect to the server." = "Could not connect to the server.";
+"Could not establish a secure connection to the server." = "Could not establish a secure connection to the server.";
+"Could not parse the server's file listing." = "Could not parse the server's file listing.";
+"Internal FTP error: two pending replies." = "Internal FTP error: two pending replies.";
+"Invalid port %@." = "Invalid port %@.";
+"The file %@ is already closed." = "The file %@ is already closed.";
+"The name “%@” cannot be sent over FTP: it contains a line break." = "The name “%@” cannot be sent over FTP: it contains a line break.";
+"The name “%@” cannot be written in this server's encoding, %@." = "The name “%@” cannot be written in this server's encoding, %@.";
+"The path “%@” is not absolute — the operation was not performed." = "The path “%@” is not absolute — the operation was not performed.";
+"The server does not support changing permissions over FTP." = "The server does not support changing permissions over FTP.";
+"The server refused: %@" = "The server refused: %@";
+"The transfer has already finished." = "The transfer has already finished.";
+"no permission to view" = "no permission to view";

@@ -1,0 +1,836 @@
+import Foundation
+import Observation
+
+extension RemoteItem {
+    /// A folder or a symlink to one: double-click enters it, sorts with folders.
+    public var opensAsFolder: Bool {
+        switch kind {
+        case .directory, .symlink(target: .directory?): true
+        default: false
+        }
+    }
+}
+
+/// One open connection (a tab): its state, the shown folder and file operations.
+///
+/// `path`, `items` and `history` always describe the same folder and change together,
+/// only after a successful listing. `loadingPath` is the folder being loaded, if any.
+@MainActor @Observable
+public final class Session: Identifiable {
+    public enum State: Equatable, Sendable {
+        case connecting, connected, failed(RemoteError), disconnected
+    }
+
+    static var connectionLostNotice: String { loc("Connection lost. The terminal session has ended.") }
+    static var reconnectingNotice: String { loc("Reconnecting…") }
+
+    public let id = UUID()
+    public let server: Server
+    public private(set) var state: State = .connecting
+
+    public private(set) var path = ""
+    public private(set) var items: [RemoteItem] = []
+    public private(set) var history = NavigationHistory("")
+    public private(set) var loadingPath: String?
+    /// Bumped whenever `items` is replaced by a new listing (also a refresh with the same
+    /// names), so a view can tell "new list" from "same list" without comparing items.
+    public private(set) var listingGeneration = 0
+    public var showHidden = false
+    /// The login's home folder (absolute), known once connected; resolves `~` in typed paths.
+    public private(set) var homePath: String?
+    /// The server's «Start Folder» could not be opened and home was shown instead; the UI
+    /// shows it as a dismissible note. nil otherwise.
+    public private(set) var startFolderNotice: String?
+    /// false: a drop leaves the tab `.disconnected` with no automatic attempt (also stops one
+    /// already scheduled). The app clears it when the saved server was edited or deleted, so
+    /// a reconnect never runs with stale host/user data.
+    @ObservationIgnored public var allowsAutoReconnect = true
+
+    // Terminal (one shell per tab, on the tab's SSH connection).
+    /// The open shell; nil before the first terminal, after `exit`, a refusal or a drop.
+    public internal(set) var shell: RemoteShell?
+    /// Why there is no shell (refused, exited, connection lost); nil while one is open.
+    public internal(set) var terminalNotice: String?
+    /// A shell is being opened (`openTerminal` ignores further calls until it finishes).
+    public private(set) var isOpeningTerminal = false
+    /// The terminal panel is shown under the files.
+    public var terminalVisible = false
+    /// The terminal fills the tab (files hidden).
+    public var terminalMaximized = false
+    /// The terminal view is the window's first responder (set by the app's terminal view).
+    public var terminalFocused = false
+    /// Receives every chunk of shell output on the main actor, in order. `Session` is the
+    /// only reader of `shell.output`; output that arrives while this is nil is kept
+    /// (up to `pendingOutputLimit` bytes) and delivered as soon as it is set.
+    @ObservationIgnored public var onTerminalOutput: (@MainActor ([UInt8]) -> Void)? {
+        didSet { flushPendingOutput() }
+    }
+    /// Called after a reconnect (automatic or manual) when a shell was running at the drop
+    /// (not ended by `exit` before it): the terminal opens a new one in the shown folder.
+    @ObservationIgnored public var onTerminalReopenNeeded: (@MainActor () -> Void)?
+    /// Bumped by every successful automatic reconnect; the app shows «Connection restored».
+    public private(set) var connectionRestoredCount = 0
+
+    /// Uploads and downloads of this tab. They run on the current connection's transfer file
+    /// system (looked up for every job, so reconnects are followed); a drop fails the running
+    /// jobs («Connection lost»), closing the tab cancels them.
+    @ObservationIgnored public let transfers: TransferManager
+
+    /// Files opened in other apps («Open With…»), by remote path. Kept while the tab is open (a
+    /// second «Open With…» reuses the copy); stopped, and their folder removed, when it closes.
+    public private(set) var editSessions: [String: EditSession] = [:]
+    /// First downloads of «Open With…» still running, by remote path.
+    @ObservationIgnored private var editorDownloads: [String: Task<EditSession?, Never>] = [:]
+    /// The tab's folder of copies and the disk it is on, once a copy was made.
+    @ObservationIgnored private var editorFolder: (url: URL, local: LocalFileSystem)?
+
+    /// Hidden items filtered by `showHidden`; folders first, then Finder-like name order.
+    public var visibleItems: [RemoteItem] {
+        items
+            .filter { showHidden || !$0.isHidden }
+            .sorted { a, b in
+                if a.opensAsFolder != b.opensAsFolder { return a.opensAsFolder }
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+    }
+
+    // MARK: Internal state
+
+    @ObservationIgnored weak var manager: SessionManager?
+    @ObservationIgnored var connection: RemoteConnection?
+    @ObservationIgnored var fileSystem: RemoteFileSystem?
+    @ObservationIgnored private(set) var isClosed = false
+    /// Last secret that logged in; RAM only, for reconnects during the tab's life.
+    @ObservationIgnored private var rememberedSecret: String?
+    /// The last secret was rejected: the next prompt says so (`retry: true`).
+    @ObservationIgnored private var secretRejected = false
+    /// Bumped by every connect attempt, drop and close; a stale attempt stops at its next step.
+    @ObservationIgnored private var attempt = 0
+    /// Identifies the installed connection; disconnect callbacks from older ones are ignored.
+    @ObservationIgnored private var connectionID = 0
+    @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var loadTask: Task<Result<[RemoteItem], RemoteError>, Never>?
+    @ObservationIgnored private var connectTask: Task<ConnectOutcome, Never>?
+    @ObservationIgnored private var autoReconnectTask: Task<Void, Never>?
+    /// Checks the installed connection every `keepAliveInterval`; stops with it.
+    @ObservationIgnored private var keepAliveTask: Task<Void, Never>?
+    /// A shell was running when the connection dropped (not ended by `exit` before): the next
+    /// successful connect asks the terminal to open a new one (`onTerminalReopenNeeded`).
+    @ObservationIgnored private(set) var terminalWasOpenAtDrop = false
+    /// When the last shell's output ended while connected, and on which connection.
+    @ObservationIgnored private var lastShellEnd: (connectionID: Int, at: ContinuousClock.Instant)?
+    /// A shell has run in this tab at some point (decides the notice after a reconnect).
+    @ObservationIgnored private var hadShell = false
+    /// Bumped whenever a shell is installed or detached; the old shell's readers stop.
+    @ObservationIgnored private var shellGeneration = 0
+    /// Keystrokes and resizes for the current shell, sent one after another by `shellWriter`.
+    @ObservationIgnored private var shellInput: AsyncStream<TerminalInput>.Continuation?
+    @ObservationIgnored private var shellWriter: Task<Void, Never>?
+    @ObservationIgnored private var shellReader: Task<Void, Never>?
+    /// Output is fed to `onTerminalOutput` in batches of at most this many bytes, one batch per
+    /// main-actor turn, so keystrokes (Ctrl-C) are not queued behind a burst like `cat big.log`.
+    static let outputBatchLimit = 256 * 1024
+    @ObservationIgnored private var pendingOutput: [[UInt8]] = []
+    @ObservationIgnored private var pendingOutputBytes = 0
+    static let pendingOutputLimit = 1 << 20
+    static var shellExitedNotice: String { loc("The terminal session has ended.") }
+    /// Closing a tab waits this long at most for its transfers to clean up.
+    static let transferShutdownLimit: Duration = .seconds(3)
+    /// A shell whose output ended this shortly before a drop died with the connection (the end
+    /// of its output and the drop may reach the session in either order), not by `exit`.
+    static let shellEndDropWindow: Duration = .milliseconds(500)
+
+    /// `initialSecret`: the password to log in with first (from a typed address), kept in
+    /// memory like a prompted one and never saved to Keychain.
+    init(server: Server, manager: SessionManager, initialSecret: String? = nil) {
+        self.server = server
+        self.manager = manager
+        rememberedSecret = initialSecret
+        let owner = WeakSession()
+        transfers = TransferManager(fileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
+            guard let session = owner.session else { throw .connectionLost }
+            return try await session.transferFileSystem()
+        }, local: manager.localFileSystem)
+        owner.session = self
+    }
+
+    /// The installed connection's file system for transfers; `.connectionLost` unless connected.
+    func transferFileSystem() async throws(RemoteError) -> RemoteFileSystem {
+        guard state == .connected, !isClosed, let connection else { throw .connectionLost }
+        return try await connection.transferFileSystem()
+    }
+
+    /// The installed connection's file system for the editors' and Quick Look's file reads and
+    /// writes (ahead of queued transfers); `.connectionLost` unless connected.
+    func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem {
+        guard state == .connected, !isClosed, let connection else { throw .connectionLost }
+        return try await connection.editingFileSystem()
+    }
+
+    // MARK: Navigation
+
+    private enum Navigation {
+        case go, refresh
+        /// Back/forward: the history to adopt once the listing succeeds.
+        case history(NavigationHistory)
+    }
+
+    public func open(_ path: String) async throws(RemoteError) {
+        try ensureConnected()
+        try await load(path, .go)
+    }
+
+    public func up() async throws(RemoteError) {
+        try await open(RemotePath.parent(path))
+    }
+
+    public func back() async throws(RemoteError) {
+        var moved = history
+        guard let target = moved.back() else { return }
+        try ensureConnected()
+        try await load(target, .history(moved))
+    }
+
+    public func forward() async throws(RemoteError) {
+        var moved = history
+        guard let target = moved.forward() else { return }
+        try ensureConnected()
+        try await load(target, .history(moved))
+    }
+
+    public func refresh() async throws(RemoteError) {
+        try ensureConnected()
+        try await load(path, .refresh)
+    }
+
+    /// A file in `folder` was written (a save or an edit upload): the tab showing that folder
+    /// lists it again, keeping its selection. The listing runs on its own task, so the write
+    /// never waits for it. Other folders, a lost connection and a navigation in flight (it
+    /// would be superseded) are left alone; a refresh error is not reported.
+    public func noteRemoteChange(in folder: String) {
+        guard state == .connected, path == folder, loadingPath == nil else { return }
+        Task { [weak self] in try? await self?.refresh() }
+    }
+
+    private func ensureConnected() throws(RemoteError) {
+        guard state == .connected, fileSystem != nil else { throw .connectionLost }
+    }
+
+    /// Lists `target`; a newer load supersedes this one (`.cancelled`, nothing applied).
+    private func load(_ target: String, _ navigation: Navigation) async throws(RemoteError) {
+        guard let fs = fileSystem else { throw .connectionLost }
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadTask?.cancel()
+        let task = Task { () -> Result<[RemoteItem], RemoteError> in
+            do throws(RemoteError) {
+                return .success(try await fs.list(target))
+            } catch {
+                return .failure(error)
+            }
+        }
+        loadTask = task
+        loadingPath = target
+
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+
+        guard generation == loadGeneration else { throw .cancelled }
+        loadTask = nil
+        loadingPath = nil
+        let listed = try result.get()
+        if path.isEmpty {
+            history = NavigationHistory(target)
+        } else {
+            switch navigation {
+            case .go: history.go(target)
+            case .history(let moved): history = moved
+            case .refresh: break
+            }
+        }
+        path = target
+        items = listed
+        listingGeneration += 1
+    }
+
+    // MARK: Operations (in the shown folder, then refresh)
+
+    public func mkdir(_ name: String) async throws(RemoteError) {
+        let fs = try connectedFileSystem()
+        let target = RemotePath.join(path, name)
+        try await thenRefresh { () async throws(RemoteError) in try await fs.mkdir(target) }
+    }
+
+    public func rename(_ item: RemoteItem, to newName: String) async throws(RemoteError) {
+        let fs = try connectedFileSystem()
+        let target = RemotePath.join(path, newName)
+        try await thenRefresh { () async throws(RemoteError) in try await fs.rename(item.path, to: target) }
+    }
+
+    public func chmod(_ item: RemoteItem, _ permissions: Permissions) async throws(RemoteError) {
+        let fs = try connectedFileSystem()
+        try await thenRefresh { () async throws(RemoteError) in try await fs.chmod(item.path, permissions) }
+    }
+
+    /// One item at a time, in order. The first failure stops the rest:
+    /// `.stoppedAt(path: <that item>, reason: <error>)`, after a refresh.
+    public func delete(_ items: [RemoteItem]) async throws(RemoteError) {
+        let fs = try connectedFileSystem()
+        for item in items {
+            do {
+                try await fs.delete(item)
+            } catch {
+                try? await refresh()
+                throw .stoppedAt(path: item.path, reason: error)
+            }
+        }
+        try? await refresh()
+    }
+
+    private func connectedFileSystem() throws(RemoteError) -> RemoteFileSystem {
+        try ensureConnected()
+        guard let fs = fileSystem else { throw .connectionLost }
+        return fs
+    }
+
+    /// Refreshes after `operation` whether it succeeded or not; a refresh error is not reported.
+    private func thenRefresh(_ operation: () async throws(RemoteError) -> Void) async throws(RemoteError) {
+        do {
+            try await operation()
+        } catch {
+            try? await refresh()
+            throw error
+        }
+        try? await refresh()
+    }
+
+    // MARK: Connecting
+
+    enum ConnectOutcome: Equatable {
+        case connected
+        /// The user cancelled a prompt (or the attempt was cancelled).
+        case cancelled
+        case failed(RemoteError)
+        /// A drop, close or another attempt took over; this one changed nothing more.
+        case superseded
+    }
+
+    /// Manual reconnect («Reconnect» / «Try Again»): may ask for a secret only if
+    /// none is known. Cancels a scheduled automatic attempt; ignored while connecting.
+    public func reconnect() async {
+        guard !isClosed, state != .connecting, state != .connected else { return }
+        autoReconnectTask?.cancel()
+        autoReconnectTask = nil
+        _ = await runConnect(interactive: true)
+    }
+
+    /// Starts an attempt (state becomes `.connecting` synchronously) and waits for it.
+    func runConnect(interactive: Bool) async -> ConnectOutcome {
+        attempt += 1
+        let current = attempt
+        let previous = state
+        state = .connecting
+        // After a drop the terminal says what is going on; it goes back to the drop's notice
+        // unless a new shell replaces it.
+        if shell == nil, terminalNotice == Self.connectionLostNotice {
+            terminalNotice = Self.reconnectingNotice
+        }
+        let task = Task { await self.establish(attempt: current, previous: previous, interactive: interactive) }
+        connectTask = task
+        let outcome = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if connectTask == task { connectTask = nil }
+        if current == attempt { endReconnectingNotice() }  // e.g. superseded by a drop
+        return outcome
+    }
+
+    /// The attempt is over without a connection: the panel says the connection is lost again.
+    /// Done together with the state change, so the two are never seen out of step.
+    private func endReconnectingNotice() {
+        if terminalNotice == Self.reconnectingNotice { terminalNotice = Self.connectionLostNotice }
+    }
+
+    private func establish(attempt current: Int, previous: State, interactive: Bool) async -> ConnectOutcome {
+        guard let manager, !isClosed else { return .superseded }
+        let opened = await manager.openConnection(
+            server: server, memorySecret: rememberedSecret, secretRejected: secretRejected,
+            interactive: interactive)
+        guard current == attempt, !isClosed else {
+            if case .opened(let connection, _) = opened { await connection.close() }
+            return .superseded
+        }
+
+        let connection: RemoteConnection
+        switch opened {
+        case .cancelled:
+            state = previous
+            endReconnectingNotice()
+            return .cancelled
+        case .failed(let error, let rejected):
+            if rejected {
+                rememberedSecret = nil
+                secretRejected = true
+            }
+            state = interactive ? .failed(error) : .disconnected
+            endReconnectingNotice()
+            return .failed(error)
+        case .opened(let c, let secret):
+            connection = c
+            rememberedSecret = secret
+            secretRejected = false
+        }
+
+        connectionID += 1
+        let id = connectionID
+        self.connection = connection
+        connection.setOnDisconnect { [weak self] in
+            Task { @MainActor [weak self] in self?.connectionDropped(id) }
+        }
+
+        do {
+            let fs = try await connection.fileSystem()
+            guard current == attempt, !isClosed else { return .superseded }
+            fileSystem = fs
+            try await openStartFolder(fs)
+        } catch {
+            guard current == attempt, !isClosed else { return .superseded }
+            let dead = detachConnection()
+            await dead?.close()
+            state = interactive ? .failed(error) : .disconnected
+            endReconnectingNotice()
+            return .failed(error)
+        }
+        guard current == attempt, !isClosed else { return .superseded }
+        state = .connected
+        startKeepAlive(connection, connectionID: id)
+        for edit in editSessions.values { edit.connectionRestored() }
+        // Connected again: the panel no longer says the connection is lost. A reopened shell
+        // (below) clears the notice once it is installed.
+        if shell == nil, terminalNotice == Self.connectionLostNotice || terminalNotice == Self.reconnectingNotice {
+            terminalNotice = hadShell ? Self.shellExitedNotice : nil
+        }
+        if terminalWasOpenAtDrop {
+            terminalWasOpenAtDrop = false
+            onTerminalReopenNeeded?()
+        }
+        return .connected
+    }
+
+    /// Reconnect: the shown folder. First connect (or it is gone): the server's
+    /// initial folder, then home.
+    ///
+    /// The initial folder may be absolute, `~`, `~/…` or relative to home; it is resolved and
+    /// canonicalised (`realpath`) first, so every listed path is absolute. If it cannot be
+    /// opened, home is shown with `startFolderNotice`.
+    private func openStartFolder(_ fs: RemoteFileSystem) async throws(RemoteError) {
+        if !path.isEmpty {
+            do {
+                try await load(path, .refresh)
+                return
+            } catch .cancelled {
+                throw .cancelled
+            } catch {}
+        }
+        let home = try await fs.home()
+        homePath = home
+        if let initial = server.initialPath,
+           let resolved = RemotePath.resolve(initial, relativeTo: home, home: home) {
+            do {
+                try await load(try await fs.realpath(resolved), .go)
+                startFolderNotice = nil
+                return
+            } catch .cancelled {
+                throw .cancelled
+            } catch {
+                startFolderNotice = loc("The start folder \(initial) is not available — showing the home folder.")
+            }
+        }
+        try await load(home, .go)
+    }
+
+    public func dismissStartFolderNotice() {
+        startFolderNotice = nil
+    }
+
+    /// Clears the installed connection; its late disconnect callback will be ignored.
+    private func detachConnection() -> RemoteConnection? {
+        let old = connection
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
+        connection = nil
+        fileSystem = nil
+        connectionID += 1
+        return old
+    }
+
+    private func stopLoading() {
+        loadGeneration += 1
+        loadTask?.cancel()
+        loadTask = nil
+        loadingPath = nil
+    }
+
+    private func connectionDropped(_ id: Int) {
+        guard id == connectionID, !isClosed, connection != nil else { return }
+        let wasConnected = state == .connected
+        attempt += 1 // an attempt still opening the start folder stops here
+        stopLoading()
+        if shell != nil || shellEndedWithConnection(id) { terminalWasOpenAtDrop = true }
+        let dead = detachConnection()
+        let deadShell = detachShell()
+        state = .disconnected
+        terminalNotice = Self.connectionLostNotice
+        transfers.connectionLost()
+        Task {
+            await deadShell?.close()
+            await dead?.close()
+        }
+        if wasConnected { scheduleAutoReconnect() }
+    }
+
+    /// Whether the last shell's output ended on connection `id` just before it dropped: then
+    /// the drop ended it, not `exit` (see `shellEndDropWindow`).
+    private func shellEndedWithConnection(_ id: Int) -> Bool {
+        guard let end = lastShellEnd, end.connectionID == id else { return false }
+        return ContinuousClock.now - end.at <= Self.shellEndDropWindow
+    }
+
+    /// Automatic attempts at the manager's schedule (counted from the drop) until one succeeds;
+    /// they never ask for secrets. They stop when the tab is closed, auto-reconnect is
+    /// disallowed, or the tab is no longer `.disconnected` at an attempt's time (a manual
+    /// reconnect cancels the waiting ones).
+    private func scheduleAutoReconnect() {
+        guard allowsAutoReconnect, let manager else { return }
+        let schedule = manager.autoReconnectSchedule, wait = manager.autoReconnectWait
+        autoReconnectTask?.cancel()
+        let dropped = ContinuousClock.now
+        autoReconnectTask = Task { [weak self] in
+            for time in schedule {
+                do { try await wait(time, dropped) } catch { return }
+                guard let self, !Task.isCancelled, !self.isClosed, self.allowsAutoReconnect,
+                      self.state == .disconnected else { return }
+                if await self.runConnect(interactive: false) == .connected {
+                    self.connectionRestoredCount += 1
+                    return
+                }
+            }
+        }
+    }
+
+    // MARK: Keepalive
+
+    /// While connection `id` is installed and the tab connected: one `keepAlive` every
+    /// `keepAliveInterval`, never two at once. `keepAliveMisses` misses in a row (`.timeout`
+    /// without recent server traffic, `.connectionLost`; any other answer resets) count as a
+    /// drop (`connectionDropped`, which closes the connection and schedules the automatic
+    /// attempt). The loop ends with the connection (drop, close, reconnect).
+    private func startKeepAlive(_ connection: RemoteConnection, connectionID id: Int) {
+        keepAliveTask?.cancel()
+        guard let manager else { return }
+        let interval = manager.keepAliveInterval
+        let limit = manager.keepAliveMisses
+        keepAliveTask = Task { [weak self] in
+            var misses = 0
+            while true {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self, self.isLive(id) else { return }
+                var failure: RemoteError?
+                do throws(RemoteError) {
+                    try await connection.keepAlive()
+                } catch {
+                    failure = error
+                }
+                // A result for a connection that is gone by now is ignored.
+                guard !Task.isCancelled, self.isLive(id) else { return }
+                switch failure {
+                case .timeout?:
+                    // No answer in time, but the server sent something lately: a busy link
+                    // (an upload ahead of the answer), not a dead one. Neither a miss nor proof.
+                    if let last = connection.lastActivity, ContinuousClock.now - last < interval { continue }
+                    misses += 1
+                case .connectionLost?:
+                    misses += 1
+                default:
+                    misses = 0  // an answer, even an error status, proves the server is alive
+                }
+                if misses >= limit {
+                    self.connectionDropped(id)
+                    return
+                }
+            }
+        }
+    }
+
+    private func isLive(_ id: Int) -> Bool {
+        id == connectionID && !isClosed && state == .connected && connection != nil
+    }
+
+    /// Tab closed: cancels pending work and auto attempts, closes the shell and connection.
+    func shutdown() async {
+        guard !isClosed else { return }
+        isClosed = true
+        attempt += 1
+        autoReconnectTask?.cancel()
+        autoReconnectTask = nil
+        connectTask?.cancel()
+        connectTask = nil
+        stopLoading()
+        // A copy's upload that is running ends first (never cut off), on the open connection.
+        await closeEditors()
+        // Transfers stop and remove their partial files while the connection is still open.
+        await transfers.cancelAll(waitingAtMost: Self.transferShutdownLimit)
+        rememberedSecret = nil
+        let oldShell = detachShell()
+        let old = detachConnection()
+        await oldShell?.close()
+        await old?.close()
+    }
+
+    // MARK: External editor
+
+    /// «Open With…»: downloads the file into a private copy (first time only), opens it in `app`
+    /// (nil = the system's default) and uploads every save (see `EditSession`). Opening the
+    /// same file again reuses its copy: it is downloaded again only when it has no un-uploaded
+    /// edits and the server's file changed. Failures are reported through
+    /// `SessionManager.externalEditing`.
+    public func openInEditor(_ item: RemoteItem, app: URL?) async {
+        guard let manager, let editing = manager.externalEditing, !isClosed else { return }
+        let edit: EditSession
+        if let existing = editSessions[item.path] {
+            await existing.refreshFromServerIfUnchanged()
+            edit = existing
+        } else if let download = editorDownloads[item.path] {
+            guard let started = await download.value else { return }
+            edit = started
+        } else {
+            let local = manager.localFileSystem
+            let created = EditSession(item: item, session: self, local: local, watcher: editing.watcher,
+                                      cacheRoot: editing.cacheRoot, debounce: editing.debounce)
+            created.onStateChange = { [weak self] edit in
+                guard let self, let report = self.manager?.externalEditing?.report else { return }
+                report(self, .stateChanged(edit))
+            }
+            editorFolder = (editing.cacheRoot.appendingPathComponent(id.uuidString, isDirectory: true), local)
+            editing.report(self, .downloading(item))
+            let download = Task { [weak self] () -> EditSession? in
+                do throws(RemoteError) {
+                    _ = try await created.start()
+                    return created
+                } catch {
+                    if error != .cancelled, let self { editing.report(self, .openFailed(item, error.userMessage)) }
+                    return nil
+                }
+            }
+            editorDownloads[item.path] = download
+            let started = await download.value
+            editorDownloads[item.path] = nil
+            guard let started else { return }
+            guard !isClosed else {
+                started.stop()
+                return
+            }
+            editSessions[item.path] = started
+            edit = started
+        }
+        guard let url = edit.localURL, !isClosed else { return }
+        if let message = await editing.open(url, app) {
+            editing.report(self, .openFailed(item, message))
+        }
+    }
+
+    /// Ends external editing in this tab (closing it, quitting): downloads stop, a running upload
+    /// ends, every copy is stopped and the tab's folder of copies removed.
+    public func closeEditors() async {
+        let downloads = Array(editorDownloads.values)
+        for download in downloads { download.cancel() }
+        for download in downloads { _ = await download.value }
+        let edits = Array(editSessions.values)
+        editSessions = [:]
+        for edit in edits { await edit.close() }
+        if let folder = editorFolder, folder.local.exists(folder.url) {
+            try? folder.local.removeItem(folder.url)
+        }
+    }
+
+    // MARK: Terminal
+
+    private enum TerminalInput: Sendable {
+        case bytes([UInt8])
+        case resize(cols: Int, rows: Int)
+    }
+
+    /// The command «Open in Terminal» copies when a shell is already open (it never
+    /// writes into the running program, which may be `vi`). nil when the path has control
+    /// characters: nothing is copied, the UI shows `RemoteShellCommand.unsafeFolderNotice`.
+    public func cdCommand(for path: String) -> String? {
+        RemoteShellCommand.copyableCd(path)
+    }
+
+    /// The user closed the note shown over a running terminal.
+    public func dismissTerminalNotice() {
+        guard shell != nil else { return }
+        terminalNotice = nil
+    }
+
+    /// Opens a shell on this tab's connection (no new login) and makes it `cd` into `path`,
+    /// or the shown folder. Does nothing if a shell is open or being opened, or the tab is
+    /// not connected. A refusal (`.shellUnavailable`) only sets `terminalNotice`; the files
+    /// stay connected. A folder with control characters in its path is never typed into the
+    /// PTY: the shell stays in its default folder and `terminalNotice` says why. An FTP tab
+    /// never has a shell (`ServerProtocol.supportsTerminal`), so it is never reopened either.
+    public func openTerminal(at path: String? = nil, cols: Int, rows: Int) async {
+        guard server.proto.supportsTerminal, shell == nil, !isOpeningTerminal, !isClosed, state == .connected,
+              let connection else { return }
+        let target = path ?? self.path
+        let cd = target.isEmpty ? nil : RemoteShellCommand.cd(target)
+        let unsafeTarget = !target.isEmpty && cd == nil
+        let id = connectionID
+        isOpeningTerminal = true
+        defer { isOpeningTerminal = false }
+
+        let opened: RemoteShell
+        do {
+            opened = try await connection.openShell(cols: max(cols, 1), rows: max(rows, 1))
+        } catch {
+            reportTerminalFailure(error, connectionID: id)
+            return
+        }
+        do {
+            // The `cd` goes first, before any keystroke can be queued (none can: no shell yet).
+            if let cd {
+                try await opened.write(Array(cd.utf8))
+            }
+        } catch {
+            await opened.close()
+            reportTerminalFailure(error, connectionID: id)
+            return
+        }
+        guard id == connectionID, !isClosed, state == .connected, shell == nil else {
+            await opened.close()
+            return
+        }
+        install(opened)
+        if unsafeTarget { terminalNotice = RemoteShellCommand.unsafeFolderNotice }
+    }
+
+    /// A drop sets its own notice; a cancelled attempt says nothing.
+    private func reportTerminalFailure(_ error: RemoteError, connectionID id: Int) {
+        guard id == connectionID, !isClosed, state == .connected else { return }
+        if case .cancelled = error { return }
+        terminalNotice = error.userMessage
+    }
+
+    /// Keystrokes from the terminal view; dropped when there is no shell.
+    public func sendToTerminal(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        shellInput?.yield(.bytes(bytes))
+    }
+
+    /// The terminal view's size changed; dropped when there is no shell.
+    public func resizeTerminal(cols: Int, rows: Int) {
+        guard cols > 0, rows > 0 else { return }
+        shellInput?.yield(.resize(cols: cols, rows: rows))
+    }
+
+    private func install(_ newShell: RemoteShell) {
+        shellGeneration += 1
+        let generation = shellGeneration
+        shell = newShell
+        hadShell = true
+        terminalNotice = nil
+
+        let (input, continuation) = AsyncStream.makeStream(of: TerminalInput.self)
+        shellInput = continuation
+        // One writer per shell keeps keystrokes and resizes in order.
+        shellWriter = Task {
+            for await item in input {
+                switch item {
+                case .bytes(let bytes): try? await newShell.write(bytes)
+                case .resize(let cols, let rows): try? await newShell.resize(cols: cols, rows: rows)
+                }
+            }
+        }
+        // The only reader of `output` (an AsyncStream must not be iterated twice). It runs off
+        // the main actor and only queues chunks; `drainOutput` feeds them in bounded batches.
+        let queue = TerminalOutputQueue(batchLimit: Self.outputBatchLimit)
+        let output = newShell.output
+        let scheduleDrain: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in self?.drainOutput(queue, generation: generation) }
+        }
+        shellReader = Task.detached {
+            for await chunk in output {
+                if queue.append(chunk) { scheduleDrain() }
+            }
+            if queue.finish() { scheduleDrain() }
+        }
+    }
+
+    /// One batch per main-actor turn; another turn is scheduled while output is queued. After
+    /// the last byte of a finished stream, the shell's end is handled.
+    private func drainOutput(_ queue: TerminalOutputQueue, generation: Int) {
+        let next = queue.take()
+        if !next.batch.isEmpty { deliverOutput(next.batch, generation: generation) }
+        if next.more {
+            Task { @MainActor [weak self] in self?.drainOutput(queue, generation: generation) }
+        } else if next.ended {
+            shellOutputEnded(generation: generation)
+        }
+    }
+
+    private func deliverOutput(_ chunk: [UInt8], generation: Int) {
+        guard generation == shellGeneration else { return }
+        if let onTerminalOutput {
+            onTerminalOutput(chunk)
+            return
+        }
+        pendingOutput.append(chunk)
+        pendingOutputBytes += chunk.count
+        while pendingOutputBytes > Self.pendingOutputLimit, !pendingOutput.isEmpty {
+            pendingOutputBytes -= pendingOutput.removeFirst().count
+        }
+    }
+
+    private func flushPendingOutput() {
+        guard let onTerminalOutput, !pendingOutput.isEmpty else { return }
+        let chunks = pendingOutput
+        pendingOutput = []
+        pendingOutputBytes = 0
+        for chunk in chunks { onTerminalOutput(chunk) }
+    }
+
+    /// `output` finished. With the connection still up, the shell exited (`exit`); a drop
+    /// is handled (and its notice set) by `connectionDropped`, which may run before or after.
+    private func shellOutputEnded(generation: Int) {
+        guard generation == shellGeneration, shell != nil else { return }
+        let ended = detachShell()
+        if state == .connected {
+            terminalNotice = Self.shellExitedNotice
+            lastShellEnd = (connectionID, ContinuousClock.now)
+        }
+        Task { await ended?.close() }
+    }
+
+    /// Forgets the current shell and stops its writer; the caller closes it.
+    private func detachShell() -> RemoteShell? {
+        let old = shell
+        shellGeneration += 1
+        shell = nil
+        shellInput?.finish()
+        shellInput = nil
+        shellWriter = nil
+        shellReader = nil
+        return old
+    }
+}
+
+/// Lets the transfer manager reach its session without keeping it alive.
+@MainActor
+private final class WeakSession {
+    weak var session: Session?
+}

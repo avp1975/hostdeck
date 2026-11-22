@@ -1,0 +1,58 @@
+import Foundation
+import HostdeckCore
+
+/// Opens `ServerEditorSheet`.
+struct EditorRequest: Identifiable {
+    let id = UUID()
+    var server: Server
+    var parent: UUID?
+    /// true: added to the catalog on save; false: replaces the saved server with the same id.
+    var isNew: Bool
+    /// Opened from a session's error screen: after saving, that tab is replaced by a new one
+    /// with the edited server (a `Session` keeps the server it was opened with).
+    var replacingSession: UUID?
+}
+
+/// Opens `FolderNameSheet`.
+struct FolderNameRequest: Identifiable {
+    enum Mode {
+        case create(parent: UUID?)
+        case rename(folderID: UUID, currentName: String)
+    }
+
+    let id = UUID()
+    let mode: Mode
+}
+
+/// Opens `PermissionsSheet` for one item of the folder `folder`.
+struct PermissionsRequest: Identifiable {
+    let id = UUID()
+    let session: Session
+    let item: RemoteItem
+    let folder: String
+}
+
+/// Opens `GoToFolderSheet` ("Go to Folder…").
+struct GoToFolderRequest: Identifiable {
+    let id = UUID()
+    let session: Session
+}
+
+/// Sheets the user opens. A pending prompt waits until such a sheet is closed.
+enum LocalSheet: Identifiable {
+    case editor(EditorRequest)
+    case folderName(FolderNameRequest)
+    case switcher(id: UUID)
+    case permissions(PermissionsRequest)
+    case goToFolder(GoToFolderRequest)
+
+    var id: UUID {
+        switch self {
+        case .editor(let request): request.id
+        case .folderName(let request): request.id
+        case .switcher(let id): id
+        case .permissions(let request): request.id
+        case .goToFolder(let request): request.id
+        }
+    }
+}

@@ -1,0 +1,155 @@
+import Foundation
+import Testing
+@testable import HostdeckCore
+
+/// `RealLocalFileSystem` on a temporary folder.
+@Suite(.english) struct LocalFilesTests {
+    let root: URL
+    let fs = RealLocalFileSystem()
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appending(path: "hostdeck-local-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    private func path(_ name: String) -> String { root.appending(path: name).path(percentEncoded: false) }
+    private func cleanup() { try? FileManager.default.removeItem(at: root) }
+
+    @Test func attributesTellKinds() throws {
+        defer { cleanup() }
+        let file = root.appending(path: "f.txt")
+        try Data("hello".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: file.path(percentEncoded: false))
+        try FileManager.default.createDirectory(at: root.appending(path: "dir"), withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(atPath: path("flink"), withDestinationPath: path("f.txt"))
+        try FileManager.default.createSymbolicLink(atPath: path("dlink"), withDestinationPath: path("dir"))
+        try FileManager.default.createSymbolicLink(atPath: path("broken"), withDestinationPath: path("missing"))
+        #expect(mkfifo(path("pipe"), 0o644) == 0)
+
+        let attributes = try fs.attributes(file)
+        #expect(attributes.kind == .file)
+        #expect(attributes.size == 5)
+        #expect(attributes.permissions == 0o640)
+        #expect(attributes.modified != nil)
+        #expect(try fs.attributes(root.appending(path: "dir")).kind == .directory)
+        let link = try fs.attributes(root.appending(path: "flink"))
+        #expect(link.kind == .symlink(target: .file))
+        #expect(link.size == 5)  // the target's
+        #expect(try fs.attributes(root.appending(path: "dlink")).kind == .symlink(target: .directory))
+        #expect(try fs.attributes(root.appending(path: "broken")).kind == .symlink(target: nil))
+        #expect(try fs.attributes(root.appending(path: "pipe")).kind == .other)
+        #expect(try fs.list(root).sorted() == ["broken", "dir", "dlink", "f.txt", "flink", "pipe"])
+        #expect(fs.exists(root.appending(path: "broken")))
+        #expect(!fs.exists(root.appending(path: "missing")))
+    }
+
+    @Test func readWriteMoveRemove() throws {
+        defer { cleanup() }
+        let data = Data((0..<600_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let temp = root.appending(path: "x.bin.hostdeck-download")
+        let writer = try fs.openWrite(temp)
+        try writer.write(data.prefix(100_000))
+        try writer.write(data.dropFirst(100_000))
+        try writer.close()
+
+        let reader = try fs.openRead(temp)
+        var read = Data()
+        while true {
+            let chunk = try reader.read(upTo: 256 * 1024)
+            if chunk.isEmpty { break }
+            #expect(chunk.count <= 256 * 1024)
+            read.append(chunk)
+        }
+        reader.close()
+        #expect(read == data)
+
+        let final = root.appending(path: "x.bin")
+        try fs.moveItem(temp, to: final, replacing: false)
+        #expect(!fs.exists(temp))
+        #expect(try Data(contentsOf: final) == data)
+
+        // Without replacing an existing item is an error; with it the old file is replaced.
+        try Data("other".utf8).write(to: temp)
+        #expect(throws: LocalFileError.self) { try fs.moveItem(temp, to: final, replacing: false) }
+        try fs.moveItem(temp, to: final, replacing: true)
+        #expect(try Data(contentsOf: final) == Data("other".utf8))
+
+        // openWrite truncates.
+        let again = try fs.openWrite(final)
+        try again.write(Data("ab".utf8))
+        try again.close()
+        #expect(try Data(contentsOf: final) == Data("ab".utf8))
+
+        try fs.createDirectory(root.appending(path: "sub"))
+        #expect(throws: LocalFileError.self) { try fs.createDirectory(root.appending(path: "sub")) }
+        try fs.removeItem(final)
+        #expect(!fs.exists(final))
+    }
+
+    @Test func modificationDateIsSet() throws {
+        defer { cleanup() }
+        let file = root.appending(path: "f.txt")
+        try Data("x".utf8).write(to: file)
+        let date = Date(timeIntervalSince1970: 1_600_000_000)
+        try fs.setModificationDate(date, for: file)
+        #expect(try fs.attributes(file).modified == date)
+    }
+
+    @Test func errorsAreReadable() throws {
+        defer { cleanup() }
+        let missing = root.appending(path: "nope.txt")
+        do {
+            _ = try fs.openRead(missing)
+            Issue.record("no error")
+        } catch {
+            #expect(error.message == "\(missing.path(percentEncoded: false)) not found.")
+        }
+        #expect(mkfifo(path("pipe"), 0o644) == 0)
+        do {
+            _ = try fs.openRead(root.appending(path: "pipe"))  // must not block on the FIFO
+            Issue.record("no error")
+        } catch {
+            #expect(error.message == "\(path("pipe")) is not a regular file.")
+        }
+        let locked = root.appending(path: "locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path(percentEncoded: false))
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path(percentEncoded: false)) }
+        do {
+            _ = try fs.openWrite(locked.appending(path: "f.txt"))
+            Issue.record("no error")
+        } catch {
+            #expect(error.message == "No access to \(locked.appending(path: "f.txt").path(percentEncoded: false)).")
+        }
+    }
+
+    @Test func createFileIsExclusiveAndNeverFollowsLinks() throws {
+        defer { cleanup() }
+        let fresh = root.appending(path: "new.bin")
+        let writer = try fs.createFile(fresh)
+        try writer.write(Data("1".utf8))
+        try writer.close()
+        #expect(try Data(contentsOf: fresh) == Data("1".utf8))
+        do {
+            _ = try fs.createFile(fresh)
+            Issue.record("no error")
+        } catch {
+            #expect(error.reason == .alreadyExists)
+        }
+
+        let victim = root.appending(path: "victim.txt")
+        try Data("victim".utf8).write(to: victim)
+        try FileManager.default.createSymbolicLink(atPath: path("link"), withDestinationPath: path("victim.txt"))
+        try FileManager.default.createSymbolicLink(atPath: path("dangling"), withDestinationPath: path("nowhere"))
+        for name in ["link", "dangling"] {
+            do {
+                _ = try fs.createFile(root.appending(path: name))
+                Issue.record("no error for \(name)")
+            } catch {
+                #expect(error.reason == .alreadyExists)
+            }
+        }
+        #expect(try Data(contentsOf: victim) == Data("victim".utf8))
+        #expect(!fs.exists(root.appending(path: "nowhere")))
+    }
+}

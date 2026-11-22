@@ -1,0 +1,699 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import HostdeckCore
+
+/// A `FileWatcher` driven by the test: `fire()` reports a change in every watched folder.
+final class ManualFileWatcher: FileWatcher {
+    private struct Watch {
+        let id: UUID
+        let folder: URL
+        let onChange: @Sendable () -> Void
+    }
+
+    private let watches = Mutex<[Watch]>([])
+
+    func watch(_ folder: URL, onChange: @escaping @Sendable () -> Void) -> WatchToken {
+        let id = UUID()
+        watches.withLock { $0.append(Watch(id: id, folder: folder, onChange: onChange)) }
+        return WatchToken { [weak self] in self?.watches.withLock { $0.removeAll { $0.id == id } } }
+    }
+
+    /// Folders watched right now.
+    var folders: [URL] { watches.withLock { $0.map(\.folder) } }
+
+    func fire() {
+        for handler in watches.withLock({ $0.map(\.onChange) }) { handler() }
+    }
+}
+
+/// «Open With…»: a downloaded copy, watched, uploaded back on save.
+@MainActor @Suite(.english) struct EditSessionTests {
+    private let folder = "/srv"
+    private let path = "/srv/a.txt"
+    private let openedAt = Date(timeIntervalSince1970: 1_700_000_000)
+    private let cacheRoot = URL(filePath: "/cache/Edit", directoryHint: .isDirectory)
+
+    /// What the app was asked to open, in order.
+    @MainActor final class OpenLog {
+        var calls: [(file: URL, app: URL?)] = []
+        var events: [String] = []
+    }
+
+    struct Stand {
+        let manager: SessionManager
+        let factory: FakeConnectionFactory
+        let fs: FakeFileSystem
+        let session: Session
+        let item: RemoteItem
+        let local: InMemoryLocalFileSystem
+        let watcher: ManualFileWatcher
+        let log: OpenLog
+    }
+
+    /// A connected tab showing `/srv` with `a.txt` (`content`, mode 0640, `openedAt`); the tab's
+    /// external editing uses an in-memory disk, a manual watcher and no debounce.
+    private func stand(_ content: Data = Data("hello\n".utf8)) async throws -> Stand {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing(folder, [])
+        fs.setContent(content, at: path)
+        changeListed(fs) { $0.permissions = Permissions(mode: 0o640); $0.modified = openedAt }
+        let manager = makeManager(factory)
+        let local = InMemoryLocalFileSystem()
+        manager.localFileSystem = local
+        let watcher = ManualFileWatcher()
+        let log = OpenLog()
+        manager.externalEditing = ExternalEditing(
+            cacheRoot: cacheRoot, watcher: watcher, debounce: .zero,
+            open: { file, app in
+                log.calls.append((file, app))
+                return nil
+            },
+            report: { _, event in
+                switch event {
+                case .downloading: log.events.append("downloading")
+                case .openFailed(_, let message): log.events.append("openFailed \(message)")
+                case .stateChanged: break
+                }
+            })
+        await manager.connect(keyServer(initialPath: folder), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        try #require(session.state == .connected)
+        let item = try #require(fs.listing(folder)?.first { $0.path == path })
+        return Stand(manager: manager, factory: factory, fs: fs, session: session, item: item, local: local,
+                     watcher: watcher, log: log)
+    }
+
+    private func editSession(_ s: Stand) -> EditSession {
+        EditSession(item: s.item, session: s.session, local: s.local, watcher: s.watcher, cacheRoot: cacheRoot,
+                    debounce: .zero)
+    }
+
+    /// Changes `a.txt`'s listed attributes in the fake (what `stat` reports).
+    private func changeListed(_ fs: FakeFileSystem, _ change: (inout RemoteItem) -> Void) {
+        var items = fs.listing(folder) ?? []
+        guard let i = items.firstIndex(where: { $0.path == path }) else { return }
+        change(&items[i])
+        fs.setListing(folder, items)
+    }
+
+    /// The external editor saves `text` into the local copy (the watcher is not told).
+    private func save(_ text: String, at url: URL, in local: InMemoryLocalFileSystem) {
+        local.addFile(url.path(percentEncoded: false), Data(text.utf8), permissions: 0o600, modified: Date())
+    }
+
+    private func isUploaded(_ state: EditSession.State) -> Bool {
+        if case .uploaded = state { return true }
+        return false
+    }
+
+    private func isConflict(_ state: EditSession.State) -> Bool {
+        if case .conflict = state { return true }
+        return false
+    }
+
+    // MARK: Brief tests
+
+    @Test func startDownloadsToCacheFolder() async throws {
+        let s = try await stand(Data("hello\n\u{43C}\u{438}\u{440}\n".utf8))
+        let edit = editSession(s)
+        let url = try await edit.start()
+
+        #expect(url.lastPathComponent == "a.txt")
+        let uuidFolder = url.deletingLastPathComponent()
+        #expect(UUID(uuidString: uuidFolder.lastPathComponent) != nil)
+        let sessionFolder = uuidFolder.deletingLastPathComponent()
+        #expect(sessionFolder.lastPathComponent == s.session.id.uuidString)
+        #expect(url.pathComponents == ["/", "cache", "Edit", s.session.id.uuidString, uuidFolder.lastPathComponent, "a.txt"])
+        #expect(s.local.content(url.path(percentEncoded: false)) == Data("hello\n\u{43C}\u{438}\u{440}\n".utf8))
+        #expect(edit.localURL == url)
+        #expect(edit.state == .idle)
+        #expect(edit.snapshot == RemoteFileSnapshot(s.item))
+        #expect(s.watcher.folders.map(\.pathComponents) == [uuidFolder.pathComponents])
+        #expect(s.fs.openReaders == 0)
+        #expect(!(await edit.hasUnuploadedChanges()))
+        edit.stop()
+    }
+
+    @Test func localChangeUploads() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.clearCalls()
+
+        save("hello world\n", at: url, in: s.local)
+        #expect(await edit.hasUnuploadedChanges())
+        s.watcher.fire()
+        #expect(await waitUntil { isUploaded(edit.state) })
+
+        #expect(s.fs.content(at: path) == Data("hello world\n".utf8))
+        #expect(s.fs.calls(.write) == ["write \(path)"])  // written over the file…
+        #expect(s.fs.calls(.remove).isEmpty && s.fs.calls(.delete).isEmpty && s.fs.calls(.rename).isEmpty)
+        #expect(s.fs.listing(folder)?.first { $0.path == path }?.permissions == Permissions(mode: 0o640))  // …mode kept
+        #expect(s.fs.openWriters == 0 && s.fs.openReaders == 0)
+        #expect(edit.snapshot?.size == 12)
+        #expect(!(await edit.hasUnuploadedChanges()))
+
+        // The new snapshot is the file as written: the next save needs no question.
+        save("third\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { s.fs.content(at: path) == Data("third\n".utf8) })
+        #expect(await waitUntil { isUploaded(edit.state) && !edit.isBusy })
+        edit.stop()
+    }
+
+    @Test func uploadRefreshesTheShownFolder() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.clearCalls()
+
+        save("hello world\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isUploaded(edit.state) })
+        #expect(await waitUntil { s.fs.calls(.list) == ["list \(folder)"] })
+        edit.stop()
+    }
+
+    @Test func touchWithoutContentChangeDoesNotUpload() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.clearCalls()
+
+        // Same bytes, new date (an editor that saves without changes, `touch`).
+        save("hello\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { edit.completedChecks == 1 })
+        s.watcher.fire()
+        #expect(await waitUntil { edit.completedChecks == 2 })
+
+        #expect(s.fs.calls(.write).isEmpty)
+        #expect(s.fs.calls(.stat).isEmpty)
+        #expect(edit.state == .idle)
+        edit.stop()
+    }
+
+    @Test func serverChangeAsksBeforeOverwrite() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+
+        // Someone saved the file on the server: same size, later date.
+        changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(60) }
+        s.fs.clearCalls()
+        save("mine!\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) })
+        guard case .conflict(let current) = edit.state else { return }
+        #expect(current.modified == openedAt.addingTimeInterval(60))
+        #expect(s.fs.calls(.write).isEmpty)
+        #expect(s.fs.content(at: path) == Data("hello\n".utf8))
+
+        // «Cancel»: the server is left alone…
+        await edit.resolveConflict(overwrite: false)
+        #expect(edit.state == .idle)
+        #expect(s.fs.calls(.write).isEmpty)
+        #expect(await edit.hasUnuploadedChanges())
+
+        // …and the next save asks again.
+        save("mine again\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) })
+        #expect(s.fs.calls(.write).isEmpty)
+
+        // «Overwrite»: written over the file, no further question.
+        await edit.resolveConflict(overwrite: true)
+        #expect(isUploaded(edit.state))
+        #expect(s.fs.content(at: path) == Data("mine again\n".utf8))
+        #expect(s.fs.calls(.write) == ["write \(path)"])
+        #expect(s.fs.listing(folder)?.first { $0.path == path }?.permissions == Permissions(mode: 0o640))
+
+        save("later\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { s.fs.content(at: path) == Data("later\n".utf8) })
+        edit.stop()
+    }
+
+    @Test func burstOfChangesUploadsOnceAfterCurrent() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.clearCalls()
+        s.fs.setDelay(.write, path, .milliseconds(150))
+
+        save("one\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { edit.state == .uploading })
+        for text in ["two\n", "three\n", "four\n"] {
+            save(text, at: url, in: s.local)
+            s.watcher.fire()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await waitUntil { s.fs.content(at: path) == Data("four\n".utf8) && !edit.isBusy })
+
+        #expect(s.fs.calls(.write) == ["write \(path)", "write \(path)"])
+        #expect(s.fs.peakOpenWriters == 1)
+        #expect(isUploaded(edit.state))
+        edit.stop()
+    }
+
+    @Test func disconnectedWaitsAndUploadsAfterReconnect() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+
+        s.factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { s.session.state == .disconnected })
+        s.fs.clearCalls()
+        save("offline edit\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { edit.state == .waitingForConnection })
+        #expect(s.fs.calls(.write).isEmpty)
+
+        await s.session.reconnect()
+        #expect(s.session.state == .connected)
+        #expect(await waitUntil { isUploaded(edit.state) })
+        #expect(s.fs.content(at: path) == Data("offline edit\n".utf8))
+        #expect(s.fs.calls(.write) == ["write \(path)"])
+        withExtendedLifetime(s.manager) {}
+    }
+
+    @Test func stopRemovesTempFolder() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        let uuidFolder = url.deletingLastPathComponent()
+        #expect(s.local.exists(uuidFolder.path(percentEncoded: false)))
+        #expect(s.watcher.folders.count == 1)
+
+        edit.stop()
+        #expect(!s.local.exists(uuidFolder.path(percentEncoded: false)))
+        #expect(!s.local.exists(url.path(percentEncoded: false)))
+        #expect(s.watcher.folders.isEmpty)
+
+        // A late event does nothing.
+        s.fs.clearCalls()
+        s.watcher.fire()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(s.fs.calls.isEmpty)
+    }
+
+    @Test func reopenReusesSession() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        save("not uploaded yet\n", at: url, in: s.local)
+
+        let textEdit = URL(filePath: "/Applications/TextEdit.app")
+        await s.session.openInEditor(s.item, app: textEdit)
+
+        #expect(s.session.editSessions.count == 1)
+        #expect(s.session.editSessions[path] === edit)
+        #expect(s.fs.calls(.read).count == 1)  // not downloaded again
+        #expect(s.local.content(url.path(percentEncoded: false)) == Data("not uploaded yet\n".utf8))
+        #expect(s.log.calls.count == 2)
+        #expect(s.log.calls.map(\.file) == [url, url])
+        #expect(s.log.calls.map(\.app) == [nil, textEdit])
+        withExtendedLifetime(s.manager) {}
+    }
+
+    // MARK: Rulings
+
+    /// Reopened with no local edits while the server copy changed: downloaded again into the same
+    /// path (and nothing is uploaded back).
+    @Test func reopenRefreshesUnchangedCopyWhenServerChanged() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+
+        s.fs.setContent(Data("changed on server\n".utf8), at: path)
+        changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(120) }
+        s.fs.clearCalls()
+        await s.session.openInEditor(s.item, app: nil)
+
+        #expect(s.session.editSessions[path] === edit)
+        #expect(s.fs.calls(.read).count == 1)
+        #expect(s.local.content(url.path(percentEncoded: false)) == Data("changed on server\n".utf8))
+        #expect(edit.snapshot?.modified == openedAt.addingTimeInterval(120))
+        #expect(s.log.calls.map(\.file) == [url, url])
+
+        // Its own replacement of the copy is not taken for an edit.
+        s.watcher.fire()
+        #expect(await waitUntil { edit.completedChecks >= 1 && !edit.isBusy })
+        #expect(s.fs.calls(.write).isEmpty)
+        #expect(!(await edit.hasUnuploadedChanges()))
+        withExtendedLifetime(s.manager) {}
+    }
+
+    /// Reopened with local edits that are not uploaded: never downloaded over them, even when
+    /// the server copy changed.
+    @Test func reopenNeverDownloadsOverLocalChanges() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        save("my edit\n", at: url, in: s.local)
+
+        s.fs.setContent(Data("changed on server\n".utf8), at: path)
+        changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(120) }
+        s.fs.clearCalls()
+        await s.session.openInEditor(s.item, app: nil)
+
+        #expect(s.fs.calls(.read).isEmpty)
+        #expect(s.local.content(url.path(percentEncoded: false)) == Data("my edit\n".utf8))
+        #expect(await edit.hasUnuploadedChanges())
+        withExtendedLifetime(s.manager) {}
+    }
+
+    /// The copy is private: folders 0700, the file 0600 (checked on the real disk).
+    @Test func tempFilesArePrivate() async throws {
+        let s = try await stand(Data("secret=1\n".utf8))
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hostdeck-edit-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("Edit", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let disk = RealLocalFileSystem()
+        let edit = EditSession(item: s.item, session: s.session, local: disk, watcher: s.watcher, cacheRoot: root,
+                               debounce: .zero)
+        let url = try await edit.start()
+
+        #expect(try disk.attributes(root).permissions == 0o700)
+        #expect(try disk.attributes(url.deletingLastPathComponent().deletingLastPathComponent()).permissions == 0o700)
+        #expect(try disk.attributes(url.deletingLastPathComponent()).permissions == 0o700)
+        #expect(try disk.attributes(url).permissions == 0o600)
+        #expect(try Data(contentsOf: url) == Data("secret=1\n".utf8))
+        edit.stop()
+        #expect(!disk.exists(url.deletingLastPathComponent()))
+    }
+
+    /// Closing the tab waits for a running upload (never cut off), then stops every copy and
+    /// removes the tab's folder.
+    @Test func closingTabWaitsForUploadAndRemovesFolder() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        let sessionFolder = url.deletingLastPathComponent().deletingLastPathComponent()
+
+        s.fs.setDelay(.write, path, .milliseconds(150))
+        save("saved just before closing\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { edit.state == .uploading })
+        await s.manager.close(s.session.id)
+
+        #expect(s.fs.content(at: path) == Data("saved just before closing\n".utf8))
+        #expect(s.fs.openWriters == 0)
+        #expect(!s.local.exists(sessionFolder.path(percentEncoded: false)))
+        #expect(s.watcher.folders.isEmpty)
+        #expect(s.session.editSessions.isEmpty)
+    }
+
+    /// A re-download («Open With…» again after the server's file changed) is not a write:
+    /// closing the tab cancels it instead of waiting for a big file to download again. The
+    /// copy is left as it was (old content and snapshot); the download's stream is closed.
+    @Test func closingTabCancelsRefreshDownload() async throws {
+        let big = Data(repeating: 0x61, count: 4 * EditSession.blockSize)
+        let s = try await stand(big)
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+
+        s.fs.setContent(Data(repeating: 0x62, count: 4 * EditSession.blockSize), at: path)
+        changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(120) }
+        s.fs.ignoresCancellation = true  // each block takes its time, like a reply in flight
+        s.fs.setDelay(.read, path, .milliseconds(400))
+        s.fs.clearCalls()
+        let reopen = Task { await s.session.openInEditor(s.item, app: nil) }
+        #expect(await waitUntil { s.fs.openReaders == 1 })  // the re-download is running
+
+        await s.manager.close(s.session.id)
+        #expect(edit.snapshot?.modified == openedAt)  // not refreshed: cancelled, not waited for
+        #expect(s.fs.openReaders == 0)
+        #expect(s.session.editSessions.isEmpty)
+        await reopen.value
+        #expect(s.log.calls.count == 1)  // the closed tab opens nothing
+        withExtendedLifetime(s.manager) {}
+    }
+
+    /// The close question (quit or tab close) starts with `pauseUploads()` and then asks
+    /// `hasUnuploadedChanges()`: neither waits for a re-download, which is dropped. The copy
+    /// stays as it was, the temporary download file is removed; no re-download starts while
+    /// the question is open.
+    @Test func closeQuestionCancelsRefreshAndKeepsCopy() async throws {
+        let big = Data(repeating: 0x61, count: 4 * EditSession.blockSize)
+        let s = try await stand(big)
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        let copyFolder = url.deletingLastPathComponent()
+
+        s.fs.setContent(Data(repeating: 0x62, count: 4 * EditSession.blockSize), at: path)
+        changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(120) }
+        s.fs.ignoresCancellation = true
+        s.fs.setDelay(.read, path, .milliseconds(400))
+        s.fs.clearCalls()
+        let reopen = Task { await s.session.openInEditor(s.item, app: nil) }
+        #expect(await waitUntil { s.fs.openReaders == 1 })
+
+        edit.pauseUploads()
+        #expect(!(await edit.hasUnuploadedChanges()))
+        await reopen.value
+        #expect(!edit.isBusy)
+        #expect(s.fs.openReaders == 0)
+        #expect(edit.snapshot?.modified == openedAt)
+        #expect(s.local.content(url.path(percentEncoded: false)) == big)
+        #expect(try s.local.list(copyFolder) == [url.lastPathComponent])  // the temporary file is gone
+
+        // While the question is open, opening again re-downloads nothing.
+        s.fs.setDelay(.read, path, nil)
+        s.fs.clearCalls()
+        await s.session.openInEditor(s.item, app: nil)
+        #expect(s.fs.calls(.read).isEmpty)
+        #expect(s.local.content(url.path(percentEncoded: false)) == big)
+
+        // Called off: the next «Open With…» refreshes as usual.
+        edit.resumeUploads()
+        await s.session.openInEditor(s.item, app: nil)
+        #expect(edit.snapshot?.modified == openedAt.addingTimeInterval(120))
+        #expect(s.local.content(url.path(percentEncoded: false)) == Data(repeating: 0x62, count: 4 * EditSession.blockSize))
+        withExtendedLifetime(s.manager) {}
+    }
+
+    /// «Upload and Close» uploads what was saved but not yet noticed (no watcher event).
+    @Test func uploadNowUploadsPendingChanges() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        save("pending\n", at: url, in: s.local)
+
+        #expect(await edit.hasUnuploadedChanges())
+        #expect(await edit.uploadNow() == .done)
+        #expect(s.fs.content(at: path) == Data("pending\n".utf8))
+        #expect(!(await edit.hasUnuploadedChanges()))
+        edit.stop()
+    }
+
+    // MARK: Fix round 1
+
+    /// «Upload and Close» without a connection, on a copy that is already waiting: the caller
+    /// gets an outcome to show (no state change, so no notice would come otherwise).
+    @Test func uploadNowWhileDisconnectedReportsWaiting() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        s.factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { s.session.state == .disconnected })
+        save("offline\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { edit.state == .waitingForConnection })
+
+        #expect(await edit.uploadNow() == .waitingForConnection)
+        #expect(await edit.uploadNow() == .waitingForConnection)
+        #expect(s.fs.content(at: path) == Data("hello\n".utf8))
+        withExtendedLifetime(s.manager) {}
+    }
+
+    /// The other outcomes of «Upload and Close»: a server change, and a failure that repeats.
+    @Test func uploadNowReportsConflictAndFailure() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        save("mine\n", at: url, in: s.local)
+
+        changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(60) }
+        guard case .conflict(let current) = await edit.uploadNow() else {
+            Issue.record("expected .conflict")
+            return
+        }
+        #expect(current.modified == openedAt.addingTimeInterval(60))
+        // Asked again while the question is open (no state change): still reported.
+        guard case .conflict = await edit.uploadNow() else {
+            Issue.record("expected .conflict again")
+            return
+        }
+        await edit.resolveConflict(overwrite: true)
+        #expect(await edit.uploadNow() == .done)
+
+        save("again\n", at: url, in: s.local)
+        let denied = RemoteError.permissionDenied(action: .write, path: path, user: "u")
+        s.fs.setError(.write, path, denied)
+        #expect(await edit.uploadNow() == .failed(denied.userMessage))
+        #expect(await edit.uploadNow() == .failed(denied.userMessage))  // same message again
+        edit.stop()
+    }
+
+    /// A write fails with `.connectionLost` while the tab still says connected (the drop is not
+    /// seen yet, or the tab already reconnected): one retry uploads it, with no new save and no
+    /// reconnect.
+    @Test func connectionLostWhileConnectedRetriesOnce() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        s.fs.clearCalls()
+
+        s.fs.failOnce(.write, path, .connectionLost)
+        save("retried\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isUploaded(edit.state) && !edit.isBusy })
+        #expect(s.fs.content(at: path) == Data("retried\n".utf8))
+        #expect(s.fs.calls(.write) == ["write \(path)", "write \(path)"])
+        #expect(s.session.state == .connected)
+        withExtendedLifetime(s.manager) {}
+    }
+
+    /// A channel that keeps failing is retried once per entry into `.waitingForConnection`, not
+    /// in a loop.
+    @Test func connectionLostWhileConnectedDoesNotSpin() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        s.fs.clearCalls()
+
+        s.fs.setError(.write, path, .connectionLost)
+        save("stuck\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { edit.state == .waitingForConnection && !edit.isBusy && s.fs.calls(.write).count == 2 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(s.fs.calls(.write).count == 2)
+        #expect(edit.state == .waitingForConnection)
+
+        // A reconnect arms the retry again.
+        s.fs.setError(.write, path, nil)
+        s.factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { s.session.state == .disconnected })
+        await s.session.reconnect()
+        #expect(await waitUntil { isUploaded(edit.state) })
+        #expect(s.fs.content(at: path) == Data("stuck\n".utf8))
+        withExtendedLifetime(s.manager) {}
+    }
+
+    /// Pauses are counted: overlapping close reviews each pause and resume once; uploads start
+    /// again only after the last resume (and then catch up on what was saved meanwhile).
+    @Test func pausesAreCounted() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.clearCalls()
+
+        edit.pauseUploads()
+        edit.pauseUploads()
+        save("while paused\n", at: url, in: s.local)
+        s.watcher.fire()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(edit.completedChecks == 0)
+
+        edit.resumeUploads()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(edit.completedChecks == 0)
+        #expect(s.fs.calls(.write).isEmpty)
+
+        edit.resumeUploads()
+        #expect(await waitUntil { isUploaded(edit.state) })
+        #expect(s.fs.content(at: path) == Data("while paused\n".utf8))
+
+        edit.resumeUploads()  // an extra resume is ignored: the next pause still holds
+        edit.pauseUploads()
+        save("paused again\n", at: url, in: s.local)
+        s.watcher.fire()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(s.fs.content(at: path) == Data("while paused\n".utf8))
+        edit.resumeUploads()
+        #expect(await waitUntil { s.fs.content(at: path) == Data("paused again\n".utf8) })
+        edit.stop()
+    }
+
+    /// The connection drops in the middle of an upload while the tab still says connected: the
+    /// one retry finds the server's file cut short by that write and asks before writing over
+    /// it (with the "previous save interrupted" flag), never overwriting on its own.
+    @Test func interruptedUploadAsksBeforeOverwriting() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+
+        s.fs.setDropAfter(.write, path, bytes: 3)
+        save("a much longer text\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) && !edit.isBusy })
+        #expect(edit.serverCopyMayBeIncomplete)
+        #expect(s.fs.openWriters == 0)
+        #expect(s.fs.content(at: path) == Data("a m".utf8))
+        #expect(s.fs.calls(.write).count == 1)  // the retry stopped at the server check
+
+        s.fs.setDropAfter(.write, path, bytes: nil)
+        await edit.resolveConflict(overwrite: true)
+        #expect(s.fs.content(at: path) == Data("a much longer text\n".utf8))
+        #expect(!edit.serverCopyMayBeIncomplete)
+        withExtendedLifetime(s.manager) {}
+    }
+}
+
+/// The real watcher on the Mac's disk: a save in place and a save by rename are both seen.
+@MainActor @Suite(.english) struct DispatchSourceFileWatcherTests {
+    @Test func seesWriteInPlaceAndAtomicRename() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hostdeck-watch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.txt")
+        try Data("one".utf8).write(to: file)
+
+        let count = Mutex(0)
+        let token = DispatchSourceFileWatcher().watch(folder) { count.withLock { $0 += 1 } }
+        try await Task.sleep(for: .milliseconds(100))  // the sources are set up on their queue
+
+        // In place (like VS Code): the same inode is written.
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(" two".utf8))
+        try handle.close()
+        #expect(await waitUntil { count.withLock { $0 } >= 1 })
+
+        // By rename (like TextEdit): a new file replaces the old one; then the new inode is watched.
+        let before = count.withLock { $0 }
+        try Data("three".utf8).write(to: file, options: .atomic)
+        #expect(await waitUntil { count.withLock { $0 } > before })
+        try await Task.sleep(for: .milliseconds(100))
+        let afterRename = count.withLock { $0 }
+        let again = try FileHandle(forWritingTo: file)
+        try again.seekToEnd()
+        try again.write(contentsOf: Data(" four".utf8))
+        try again.close()
+        #expect(await waitUntil { count.withLock { $0 } > afterRename })
+
+        // Cancelled: nothing more.
+        token.cancel()
+        try await Task.sleep(for: .milliseconds(100))
+        let afterCancel = count.withLock { $0 }
+        try Data("five".utf8).write(to: file, options: .atomic)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(count.withLock { $0 } == afterCancel)
+    }
+}

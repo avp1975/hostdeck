@@ -1,0 +1,196 @@
+import Foundation
+import HostdeckCore
+
+/// What a stream says when it is used after `close()`.
+private func closedError(_ path: String) -> RemoteError {
+    .other(loc("The file \(path) is already closed."))
+}
+
+// MARK: - Reader
+
+/// `RETR` on a leased connection, held until `close()`. The end of the data counts as the end of the file only
+/// with the server's `226`. Cancelling a read, a stall or a drop closes the connection (it is not lent again, so
+/// no `ABOR`); `close()` before the end aborts the transfer (`ABOR`) and keeps the connection.
+actor FTPFileReader: RemoteFileReader {
+    nonisolated let size: UInt64?
+    private let channel: FTPDataChannel
+    private let lease: FTPLease
+    private let path: String
+
+    private var failure: RemoteError?
+    private var atEnd = false
+    private var reading = false
+    private var released = false
+
+    init(channel: FTPDataChannel, lease: FTPLease, size: UInt64?, path: String) {
+        self.channel = channel
+        self.lease = lease
+        self.size = size
+        self.path = path
+    }
+
+    deinit {
+        guard !released else { return }
+        let channel = channel, lease = lease
+        Task {
+            await channel.abort()
+            await lease.release(broken: false)
+        }
+    }
+
+    func read(maxLength: Int) async throws(RemoteError) -> Data {
+        precondition(maxLength > 0, "read(maxLength:) needs a positive length")
+        if let failure { throw failure }
+        if atEnd { return Data() }
+        guard !released else { throw closedError(path) }
+        guard !reading else { throw .other(loc("\(path) is already being read.")) }
+        reading = true
+        defer { reading = false }
+        if Task.isCancelled { throw await fail(.cancelled) }
+        do throws(RemoteError) {
+            let data = try await channel.read(maxLength: maxLength)
+            if data.isEmpty {
+                _ = try await channel.finish()
+                atEnd = true
+                await release(broken: false)
+            }
+            return data
+        } catch {
+            throw await fail(Task.isCancelled ? .cancelled : error)
+        }
+    }
+
+    func close() async {
+        guard !released else { return }
+        await channel.abort()
+        await release(broken: false)
+    }
+
+    /// Poisons the reader with `error` (the first one wins), ends the transfer and returns the lease.
+    private func fail(_ error: RemoteError) async -> RemoteError {
+        if failure == nil { failure = error }
+        await end(channel, error)
+        await release(broken: FTPFileSystem.breaksConnection(error))
+        return failure ?? error
+    }
+
+    private func release(broken: Bool) async {
+        guard !released else { return }
+        released = true
+        await lease.release(broken: broken)
+    }
+}
+
+// MARK: - Writer
+
+/// `STOR` on a leased connection, held until `close()`, which succeeds only on the server's `226`: then every
+/// byte is written. `permissions` (a file this writer created) are set after that with `SITE CHMOD`, silently
+/// skipped where the server cannot. Cancelling a write (or `close()` while it waits for `226`), a stall or a drop
+/// closes the connection, which is not lent again.
+actor FTPFileWriter: RemoteFileWriter {
+    private let channel: FTPDataChannel
+    private let lease: FTPLease
+    private let path: String
+    private let permissions: Permissions?
+
+    private var failure: RemoteError?
+    private var closed = false
+    private var writing = false
+    private var released = false
+
+    init(channel: FTPDataChannel, lease: FTPLease, path: String, permissions: Permissions?) {
+        self.channel = channel
+        self.lease = lease
+        self.path = path
+        self.permissions = permissions
+    }
+
+    deinit {
+        guard !released else { return }
+        let channel = channel, lease = lease
+        Task {
+            await channel.abort()
+            await lease.release(broken: true)
+        }
+    }
+
+    func write(_ data: Data) async throws(RemoteError) {
+        if let failure { throw failure }
+        guard !closed else { throw closedError(path) }
+        guard !writing else { throw .other(loc("\(path) is already being written.")) }
+        writing = true
+        defer { writing = false }
+        if Task.isCancelled { throw await fail(.cancelled) }
+        do throws(RemoteError) {
+            try await channel.write(data)
+        } catch {
+            if Task.isCancelled { throw await fail(.cancelled) }
+            if error == .timeout { throw await fail(error) }
+            // The server closed the data connection: its reply says why (no space, quota…).
+            throw await fail(await serverReason() ?? error)
+        }
+    }
+
+    func close() async throws(RemoteError) {
+        if let failure { throw failure }
+        guard !closed else { return }
+        if Task.isCancelled { throw await fail(.cancelled) }
+        closed = true
+        // `FTPControl` does not cut a wait for a reply short: a cancel closes the connection, which ends it.
+        let channel = channel, control = lease.control
+        let finished = await withTaskCancellationHandler { () async -> Result<FTPReply, RemoteError> in
+            do throws(RemoteError) {
+                return .success(try await channel.finish())
+            } catch {
+                return .failure(error)
+            }
+        } onCancel: {
+            Task { await control.close() }
+        }
+        if case var .failure(error) = finished {
+            if Task.isCancelled { error = .cancelled }
+            failure = error
+            await release(broken: FTPFileSystem.breaksConnection(error))
+            throw error
+        }
+        if let permissions {
+            _ = try? await FTPFileSystem.siteChmod(path, permissions, on: lease.control)
+        }
+        await release(broken: false)
+    }
+
+    /// The final reply of a transfer the server cut short, if it is a refusal.
+    private func serverReason() async -> RemoteError? {
+        do throws(RemoteError) {
+            _ = try await channel.finish()
+            return nil
+        } catch {
+            guard case .serverRefused = error else { return nil }
+            return error
+        }
+    }
+
+    private func fail(_ error: RemoteError) async -> RemoteError {
+        if failure == nil { failure = error }
+        closed = true
+        await end(channel, error)
+        await release(broken: FTPFileSystem.breaksConnection(error))
+        return failure ?? error
+    }
+
+    private func release(broken: Bool) async {
+        guard !released else { return }
+        released = true
+        await lease.release(broken: broken)
+    }
+}
+
+/// A transfer cut short by `error`: when the connection will not be lent again (`breaksConnection`) it is closed
+/// at once; otherwise `ABOR` brings it back in step for the next user.
+private func end(_ channel: FTPDataChannel, _ error: RemoteError) async {
+    if FTPFileSystem.breaksConnection(error) {
+        await channel.discard()
+    } else {
+        await channel.abort()
+    }
+}

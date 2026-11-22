@@ -1,0 +1,77 @@
+import Foundation
+import HostdeckCore
+
+/// Shared environment for the integration tests (stand from `scripts/it-up.sh`).
+let itEnv = ProcessInfo.processInfo.environment
+let itEnabled = itEnv["HOSTDECK_IT"] == "1"
+
+/// Repo root, resolved from this file's location
+/// (Tests/HostdeckSSHIntegrationTests/Support/ -> Packages/HostdeckKit -> repo).
+let repoRoot: URL = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+func resolvePath(_ p: String) -> URL {
+    p.hasPrefix("/") ? URL(fileURLWithPath: p) : repoRoot.appendingPathComponent(p)
+}
+
+struct Stand {
+    let host = itEnv["HOSTDECK_IT_HOST"] ?? "127.0.0.1"
+    let port = Int(itEnv["HOSTDECK_IT_PORT"] ?? "2222") ?? 2222
+    let user = itEnv["HOSTDECK_IT_USER"] ?? "tester"
+    let password = itEnv["HOSTDECK_IT_PASSWORD"] ?? "secret"
+    let keyPath = itEnv["HOSTDECK_IT_KEY"] ?? "docker/sshd/keys/id_ed25519"
+    let rsaKeyPath = itEnv["HOSTDECK_IT_RSA_KEY"] ?? "docker/sshd/keys/id_rsa"
+    let encKeyPath = itEnv["HOSTDECK_IT_ENC_KEY"] ?? "docker/sshd/keys/id_ed25519_enc"
+    let encKeyPassphrase = "pass phrase"
+    /// Password user with `PermitTTY no` (set up by docker/sshd/custom-cont-init.d/10-hostdeck.sh).
+    let sftpOnlyUser = itEnv["HOSTDECK_IT_SFTPONLY_USER"] ?? "sftponly"
+    let sftpOnlyPassword = "secret"
+
+    func keyData(_ path: String) throws -> Data { try Data(contentsOf: resolvePath(path)) }
+
+    func server(auth: AuthKind = .password, port: Int? = nil) -> Server {
+        Server(name: "stand", host: host, port: port ?? self.port, user: user, auth: auth)
+    }
+
+    func keyServer(_ path: String) -> Server {
+        server(auth: .keyFile(path: resolvePath(path).path))
+    }
+}
+
+/// A `KnownHostsStore` in a fresh temporary folder; files are created lazily by the store.
+struct TempKnownHosts {
+    let dir: URL
+    let appFile: URL
+    let userFile: URL
+    let store: KnownHostsStore
+
+    init() {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("hostdeck-it-kh-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        appFile = dir.appendingPathComponent("known_hosts")
+        userFile = dir.appendingPathComponent("user_known_hosts")
+        store = KnownHostsStore(appFile: appFile, userFile: userFile)
+    }
+
+    func write(_ text: String, to url: URL) throws {
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: dir) }
+}
+
+/// Thread-safe recorder for callbacks invoked from NIO threads or tasks.
+final class Recorder<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [T] = []
+
+    func append(_ item: T) { lock.lock(); items.append(item); lock.unlock() }
+    var all: [T] { lock.lock(); defer { lock.unlock() }; return items }
+    var count: Int { all.count }
+}
+
+struct UncheckedBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}

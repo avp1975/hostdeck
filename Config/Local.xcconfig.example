@@ -1,0 +1,4 @@
+// Copy to Config/Local.xcconfig (git-ignored).
+// To sign with your own certificate, put your Apple Developer Team ID after the equals sign.
+// Leave it empty if you build without an Apple account (see "Build from source" in the README).
+DEVELOPMENT_TEAM =

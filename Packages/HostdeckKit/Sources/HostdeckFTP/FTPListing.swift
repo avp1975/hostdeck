@@ -1,0 +1,243 @@
+import Foundation
+import HostdeckCore
+
+/// Directory listing parsers. Lines that cannot be parsed are skipped.
+enum FTPListing {
+    private static let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+    private static var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }
+
+    /// A listing line that names no entry: blank, `total N`, the folder itself or its parent (`.`, `..`,
+    /// `type=cdir`/`type=pdir`). A listing whose lines are all of these is an empty folder; a non-empty one that
+    /// yields no entry otherwise was not understood.
+    static func namesNoEntry(_ raw: Data) -> Bool {
+        let b = trimEOL(raw)
+        let text = String(decoding: b, as: UTF8.self).lowercased()
+        if text.allSatisfy(\.isWhitespace) { return true }
+        let words = text.split(separator: " ")
+        if words.count == 2, words[0] == "total", Int(words[1]) != nil { return true }
+        if text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
+        return text.contains("type=cdir;") || text.contains("type=pdir;")
+    }
+
+    // MARK: LIST
+
+    static func parseLIST(_ lines: [Data], folder: String, codec: FTPNameCodec, now: Date) -> [RemoteItem] {
+        lines.compactMap { raw in
+            let line = trimEOL(raw)
+            return parseUnix(line, folder: folder, codec: codec, now: now)
+                ?? parseWindows(line, folder: folder, codec: codec)
+        }
+    }
+
+    private static func trimEOL(_ d: Data) -> [UInt8] {
+        var b = Array(d)
+        while let l = b.last, l == 0x0A || l == 0x0D { b.removeLast() }
+        return b
+    }
+
+    /// Next space-delimited token starting at `i` (leading spaces skipped); returns the token and the index
+    /// just after it.
+    private static func token(_ b: [UInt8], _ i: Int) -> (String, Int)? {
+        var s = i
+        while s < b.count, b[s] == 0x20 { s += 1 }
+        guard s < b.count else { return nil }
+        var e = s
+        while e < b.count, b[e] != 0x20 { e += 1 }
+        return (String(decoding: b[s..<e], as: UTF8.self), e)
+    }
+
+    private static func parseUnix(_ b: [UInt8], folder: String, codec: FTPNameCodec, now: Date) -> RemoteItem? {
+        var idx = 0
+        var t: [String] = []
+        func take(_ n: Int) -> Bool {
+            for _ in 0..<n {
+                guard let (tok, next) = token(b, idx) else { return false }
+                t.append(tok)
+                idx = next
+            }
+            return true
+        }
+        // perms links owner [group] size month day time-or-year; some servers omit the group column.
+        guard take(5) else { return nil }
+        let groupLess = months.contains(t[4].lowercased()) && Int(t[3]) != nil
+        guard take(groupLess ? 2 : 3) else { return nil }
+        let owner = t[2]
+        let group: String? = groupLess ? nil : t[3]
+        let off = groupLess ? 0 : 1
+        let perms = t[0]
+        guard perms.count >= 10, let typeChar = perms.first, "-dlcbpsD".contains(typeChar),
+              let size = UInt64(t[3 + off]),
+              let month = months.firstIndex(of: t[4 + off].lowercased()).map({ $0 + 1 }),
+              let day = Int(t[5 + off]), (1...31).contains(day),
+              idx < b.count, b[idx] == 0x20,
+              let modified = unixDate(month: month, day: day, field: t[6 + off], now: now) else { return nil }
+
+        var nameBytes = Array(b[(idx + 1)...])
+        let kind: RemoteItemKind
+        switch typeChar {
+        case "d": kind = .directory
+        case "l":
+            kind = .symlink(target: nil)
+            let arrow = Array(" -> ".utf8)
+            if let r = lastRange(of: arrow, in: nameBytes) { nameBytes = Array(nameBytes[..<r]) }
+        case "-": kind = .file
+        default: kind = .other
+        }
+        let name = codec.decode(Data(nameBytes))
+        guard !name.isEmpty, name != ".", name != ".." else { return nil }
+        return RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified,
+                          permissions: unixPermissions(perms), owner: owner, group: group)
+    }
+
+    /// nil when the components do not form a real date (no rolling over).
+    private static func strictDate(_ y: Int, _ mo: Int, _ d: Int, _ h: Int = 0, _ mi: Int = 0, _ s: Int = 0) -> Date? {
+        let cal = calendar
+        let c = DateComponents(year: y, month: mo, day: d, hour: h, minute: mi, second: s)
+        guard c.isValidDate(in: cal), let date = cal.date(from: c) else { return nil }
+        let back = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        guard back.year == y, back.month == mo, back.day == d, back.hour == h, back.minute == mi, back.second == s else { return nil }
+        return date
+    }
+
+    private static func lastRange(of pat: [UInt8], in b: [UInt8]) -> Int? {
+        guard b.count >= pat.count else { return nil }
+        var i = b.count - pat.count
+        while i >= 0 {
+            if Array(b[i..<(i + pat.count)]) == pat { return i }
+            i -= 1
+        }
+        return nil
+    }
+
+    private static func unixPermissions(_ p: String) -> Permissions? {
+        let c = Array(p.dropFirst().prefix(9))
+        guard c.count == 9 else { return nil }
+        var mode: UInt16 = 0
+        for (i, ch) in c.enumerated() {
+            let bit: UInt16 = 1 << UInt16(8 - i)
+            switch (i % 3, ch) {
+            case (0, "r"), (1, "w"): mode |= bit
+            case (2, "x"), (2, "s"), (2, "t"): mode |= bit
+            default: break
+            }
+        }
+        return Permissions(mode: mode)
+    }
+
+    private static func unixDate(month: Int, day: Int, field: String, now: Date) -> Date? {
+        if field.contains(":") {
+            let hm = field.split(separator: ":").map { Int($0) }
+            guard hm.count == 2 || hm.count == 3, !hm.contains(nil) else { return nil }
+            let h = hm[0]!, m = hm[1]!, sec = hm.count == 3 ? hm[2]! : 0
+            let year = calendar.component(.year, from: now)
+            // Feb 29 may only exist in the previous year; a date more than a day ahead belongs to the past year.
+            for y in [year, year - 1] {
+                guard let d = strictDate(y, month, day, h, m, sec) else { continue }
+                if y == year, d.timeIntervalSince(now) > 86_400 { continue }
+                return d
+            }
+            return nil
+        }
+        guard field.count == 4, let y = Int(field) else { return nil }
+        return strictDate(y, month, day)
+    }
+
+    private static func parseWindows(_ b: [UInt8], folder: String, codec: FTPNameCodec) -> RemoteItem? {
+        var idx = 0
+        var t: [String] = []
+        for _ in 0..<3 {
+            guard let (tok, next) = token(b, idx) else { return nil }
+            t.append(tok)
+            idx = next
+        }
+        while idx < b.count, b[idx] == 0x20 { idx += 1 }   // IIS pads after <DIR> with many spaces
+        guard idx < b.count else { return nil }
+        let dateParts = t[0].split(separator: "-")
+        guard dateParts.count == 3, let mo = Int(dateParts[0]), let d = Int(dateParts[1]), var y = Int(dateParts[2]) else { return nil }
+        if dateParts[2].count == 2 { y += y < 70 ? 2000 : 1900 }
+        let time = t[1].uppercased()
+        let meridiem = time.hasSuffix("AM") || time.hasSuffix("PM")
+        let hm = (meridiem ? time.dropLast(2) : Substring(time)).split(separator: ":")
+        guard hm.count == 2, var h = Int(hm[0]), let m = Int(hm[1]) else { return nil }
+        if meridiem {
+            guard (1...12).contains(h) else { return nil }
+            h %= 12
+            if time.hasSuffix("PM") { h += 12 }
+        }
+        guard let modified = strictDate(y, mo, d, h, m) else { return nil }
+
+        let kind: RemoteItemKind
+        var size: UInt64?
+        if t[2].uppercased() == "<DIR>" {
+            kind = .directory
+        } else if let s = UInt64(t[2]) {
+            kind = .file
+            size = s
+        } else {
+            return nil
+        }
+        let name = codec.decode(Data(b[idx...]))
+        guard !name.isEmpty, name != ".", name != ".." else { return nil }
+        return RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified)
+    }
+
+    // MARK: MLSD / MLST
+
+    static func parseMLSD(_ lines: [Data], folder: String, codec: FTPNameCodec) -> [RemoteItem] {
+        lines.compactMap { parseFacts(trimEOL($0), folder: folder, path: nil, codec: codec) }
+    }
+
+    /// One fact line from an `MLST` reply (a leading space, as in the reply, is tolerated).
+    static func parseMLSTFacts(_ line: Data, path: String, codec: FTPNameCodec) -> RemoteItem? {
+        var b = trimEOL(line)
+        while b.first == 0x20 { b.removeFirst() }
+        return parseFacts(b, folder: RemotePath.parent(path), path: path, codec: codec)
+    }
+
+    /// The item of an `MLST` reply line for `path`, from its facts alone: the name in the line is not read (the
+    /// reply is text already, and `path` says it).
+    static func parseMLSTFacts(text line: String, path: String) -> RemoteItem? {
+        let trimmed = line.drop { $0 == " " }
+        guard let space = trimmed.firstIndex(of: " ") else { return nil }
+        let name = path == "/" ? "/" : String(path.split(separator: "/").last ?? "")
+        return item(facts: String(trimmed[..<space]), name: name, path: path)
+    }
+
+    private static func parseFacts(_ b: [UInt8], folder: String, path: String?, codec: FTPNameCodec) -> RemoteItem? {
+        guard let sp = b.firstIndex(of: 0x20) else { return nil }
+        let facts = String(decoding: b[..<sp], as: UTF8.self)
+        var rawName = codec.decode(Data(b[(sp + 1)...]))
+        if path != nil, let slash = rawName.lastIndex(of: "/"), rawName.count > 1 {
+            rawName = String(rawName[rawName.index(after: slash)...])
+        }
+        guard !rawName.isEmpty, rawName != ".", rawName != ".." else { return nil }
+        return item(facts: facts, name: rawName, path: path ?? RemotePath.join(folder, rawName))
+    }
+
+    private static func item(facts: String, name: String, path: String) -> RemoteItem? {
+        var f: [String: String] = [:]
+        for part in facts.split(separator: ";") {
+            guard let eq = part.firstIndex(of: "=") else { continue }
+            f[part[..<eq].lowercased()] = String(part[part.index(after: eq)...])
+        }
+        guard let type = f["type"]?.lowercased() else { return nil }
+        let kind: RemoteItemKind
+        switch type {
+        case "file": kind = .file
+        case "dir": kind = .directory
+        case "cdir", "pdir": return nil
+        case _ where type.hasPrefix("os.unix=slink") || type == "os.unix=symlink": kind = .symlink(target: nil)
+        default: kind = .other
+        }
+        return RemoteItem(path: path, name: name, kind: kind,
+                          size: f["size"].flatMap { UInt64($0) },
+                          modified: f["modify"].flatMap(FTPTime.parseMDTM),
+                          permissions: f["unix.mode"].flatMap { Permissions(octal: $0) },
+                          owner: f["unix.owner"], group: f["unix.group"])
+    }
+}

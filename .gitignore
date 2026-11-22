@@ -1,0 +1,16 @@
+.build/
+DerivedData/
+.superpowers/
+.impeccable/
+docker/sshd/keys/
+docker/ftpd/certs/
+Config/Local.xcconfig
+.DS_Store
+*.xcodeproj/*
+!Hostdeck.xcodeproj/project.xcworkspace/
+Hostdeck.xcodeproj/project.xcworkspace/*
+!Hostdeck.xcodeproj/project.xcworkspace/xcshareddata/
+Hostdeck.xcodeproj/project.xcworkspace/xcshareddata/*
+!Hostdeck.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+dist/
+docs/
