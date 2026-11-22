@@ -89,4 +89,34 @@ import Testing
         let files = Self.files([:])
         #expect(SSHConfigReader.entries(configPath: Self.configPath, home: "/home/u", localUser: "me", files: files) == nil)
     }
+
+    @Test func includeRestoresGlobalContext() {
+        let main = "Include ~/.orbstack/ssh/config\nIdentityFile ~/.ssh/id_ed25519\nUser admin\nHost vps\n HostName 203.0.113.9"
+        let orb = "Host orb\n HostName 127.0.0.1\n ProxyCommand '/x/orb' ssh-proxy"
+        let list = Self.read(main, extra: ["/home/u/.orbstack/ssh/config": orb])
+        let vps = list?.first { $0.alias == "vps" }
+        #expect(vps?.user == "admin")
+        #expect(vps?.identityFile == "/home/u/.ssh/id_ed25519")
+        #expect(list?.first { $0.alias == "orb" }?.unsupported == "ProxyCommand")
+    }
+
+    @Test func linesAfterIncludeStayInHostBlock() {
+        let main = "Host a\n Include extra\n User alice\nHost b"
+        let list = Self.read(main, extra: ["/home/u/.ssh/extra": "Host c\n Port 2201"])
+        #expect(list?.first { $0.alias == "a" }?.user == "alice")
+        #expect(list?.first { $0.alias == "b" }?.user == "me")
+        #expect(list?.first { $0.alias == "c" }?.user == "me")
+    }
+
+    @Test func trailingCommentEndsArguments() {
+        #expect(Self.read("Host web # production box")?.map(\.alias) == ["web"])
+    }
+
+    @Test func identityFileNoneMeansNoKey() {
+        #expect(Self.read("Host a\n IdentityFile None")?.first?.identityFile == nil)
+    }
+
+    @Test func byteOrderMarkIsIgnored() {
+        #expect(Self.read("\u{FEFF}Host first\nHost second")?.map(\.alias) == ["first", "second"])
+    }
 }

@@ -104,4 +104,22 @@ import Testing
         _ = tree.importSSHConfig([entry("a", key: "/home/u/.ssh/k")], folderName: "SSH Config")
         #expect(tree.allServers()[0].server.auth == .keyFile(path: "/home/u/.ssh/k"))
     }
+
+    @Test func expandsReusedFolderWhenAdding() {
+        var tree = ServerTree()
+        let id = tree.addFolder(name: "SSH Config", parent: nil)
+        tree.setExpanded(id, false)
+        _ = tree.importSSHConfig([entry("a")], folderName: "SSH Config")
+        guard case .folder(let f, _) = tree.roots[0] else { Issue.record("no folder"); return }
+        #expect(f.isExpanded)
+    }
+
+    @Test func leavesExpansionWhenNothingAdded() {
+        var tree = ServerTree()
+        let id = tree.addFolder(name: "SSH Config", parent: nil)
+        tree.setExpanded(id, false)
+        _ = tree.importSSHConfig([entry("a", unsupported: "ProxyJump")], folderName: "SSH Config")
+        guard case .folder(let f, _) = tree.roots[0] else { Issue.record("no folder"); return }
+        #expect(!f.isExpanded)
+    }
 }

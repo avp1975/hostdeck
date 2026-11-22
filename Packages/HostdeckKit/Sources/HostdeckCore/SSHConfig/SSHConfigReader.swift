@@ -43,7 +43,10 @@ public struct SSHConfigFiles: Sendable {
     }
 
     public static let live = SSHConfigFiles(
-        read: { try? String(contentsOfFile: $0, encoding: .utf8) },
+        read: { path in
+            guard let data = FileManager.default.contents(atPath: path) else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        },
         glob: { pattern in
             var result = glob_t()
             defer { globfree(&result) }
@@ -62,6 +65,11 @@ public enum SSHConfigReader {
         var args: [String]
     }
 
+    /// Keywords of synthetic lines that restore the context around an `Include`.
+    private static let restoreGlobal = "\u{0}global"
+    private static let restoreHost = "\u{0}host"
+    private static let restoreMatch = "match"
+
     /// A run of lines that apply to the aliases matched by `patterns`;
     /// nil patterns apply to every alias, an empty list to none (a `Match` block).
     private struct Block {
@@ -74,7 +82,8 @@ public enum SSHConfigReader {
                                files: SSHConfigFiles) -> [SSHConfigEntry]? {
         guard let text = files.read(configPath) else { return nil }
         var lines: [Line] = []
-        collect(text, home: home, files: files, depth: 0, into: &lines)
+        var context = Line(keyword: restoreGlobal, args: [])
+        collect(text, home: home, files: files, depth: 0, context: &context, into: &lines)
 
         var blocks = [Block(patterns: nil)]
         var aliases: [String] = []
@@ -86,8 +95,12 @@ public enum SSHConfigReader {
                     && !aliases.contains(pattern) {
                     aliases.append(pattern)
                 }
-            case "match":
+            case restoreMatch:
                 blocks.append(Block(patterns: []))
+            case restoreGlobal:
+                blocks.append(Block(patterns: nil))
+            case restoreHost:
+                blocks.append(Block(patterns: line.args))
             default:
                 blocks[blocks.count - 1].lines.append(line)
             }
@@ -110,7 +123,7 @@ public enum SSHConfigReader {
             }
             return SSHConfigEntry(
                 alias: alias, host: host, port: port, user: values["user"] ?? localUser,
-                identityFile: values["identityfile"].map {
+                identityFile: values["identityfile"].flatMap { $0.lowercased() == "none" ? nil : $0 }.map {
                     expandIdentity($0, home: home, user: localUser, host: host)
                 },
                 unsupported: unsupported, invalidPort: invalidPort)
@@ -120,18 +133,30 @@ public enum SSHConfigReader {
     // MARK: - Reading
 
     /// Appends the lines of `text` to `lines`, splicing `Include`d files in place.
+    /// `context` is the active `Host`/`Match` header (or global scope); an included file starts in it,
+    /// and it is restored after the included lines, as OpenSSH does.
     private static func collect(_ text: String, home: String, files: SSHConfigFiles,
-                                depth: Int, into lines: inout [Line]) {
+                                depth: Int, context: inout Line, into lines: inout [Line]) {
         for raw in text.split(whereSeparator: \.isNewline) {
             guard let line = parse(String(raw)) else { continue }
-            if line.keyword == "include" {
+            if line.keyword == "host" {
+                context = Line(keyword: restoreHost, args: line.args)
+                lines.append(line)
+            } else if line.keyword == "match" {
+                context = Line(keyword: restoreMatch, args: [])
+                lines.append(line)
+            } else if line.keyword == "include" {
                 guard depth < maxIncludeDepth else { continue }
+                let saved = context
                 for arg in line.args {
                     var path = expandTilde(arg, home: home)
                     if !path.hasPrefix("/") { path = home + "/.ssh/" + path }
                     for match in files.glob(path).sorted() {
                         if let included = files.read(match) {
-                            collect(included, home: home, files: files, depth: depth + 1, into: &lines)
+                            collect(included, home: home, files: files, depth: depth + 1,
+                                    context: &context, into: &lines)
+                            context = saved
+                            lines.append(saved)
                         }
                     }
                 }
@@ -143,6 +168,8 @@ public enum SSHConfigReader {
 
     /// Splits `Keyword value`, `Keyword=value` and `Keyword = "value"` lines; nil for blanks and comments.
     private static func parse(_ raw: String) -> Line? {
+        var raw = raw
+        if raw.hasPrefix("\u{FEFF}") { raw.removeFirst() }
         let line = raw.trimmingCharacters(in: .whitespaces)
         if line.isEmpty || line.hasPrefix("#") { return nil }
         guard let end = line.firstIndex(where: { $0 == " " || $0 == "\t" || $0 == "=" }) else {
@@ -160,7 +187,9 @@ public enum SSHConfigReader {
         var started = false
         var quoted = false
         for char in text {
-            if char == "\"" {
+            if char == "#" && !quoted && !started {
+                break
+            } else if char == "\"" {
                 quoted.toggle()
                 started = true
             } else if !quoted && (char == " " || char == "\t") {

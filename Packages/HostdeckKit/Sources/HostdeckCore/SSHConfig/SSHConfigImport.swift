@@ -29,8 +29,10 @@ extension ServerTree {
             .map { key($0.server.host, $0.server.port, $0.server.user) })
         var result = SSHConfigImportResult(added: [], existing: [], skipped: [])
         var folderID: UUID?
+        var reused = false
         for case .folder(let f, _) in roots where f.name == folderName {
             folderID = f.id
+            reused = true
             break
         }
 
@@ -49,6 +51,7 @@ extension ServerTree {
                              user: entry.user, auth: auth), parent: folderID)
             result.added.append(entry.alias)
         }
+        if reused, !result.added.isEmpty, let folderID { setExpanded(folderID, true) }
         return result
     }
 }
