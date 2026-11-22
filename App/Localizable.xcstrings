@@ -101,6 +101,162 @@
         }
       }
     },
+    "%lld added" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld added"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld added"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "додано %lld сервер"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "додано %lld сервери"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "додано %lld серверів"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "додано %lld сервера"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld already in the list" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld already in the list"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld already in the list"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld уже в списку"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld уже в списку"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld уже в списку"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld уже в списку"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld skipped (proxy or invalid port)" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld skipped (proxy or invalid port)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld skipped (proxy or invalid port)"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "пропущено %lld (проксі або неправильний порт)"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "пропущено %lld (проксі або неправильний порт)"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "пропущено %lld (проксі або неправильний порт)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "пропущено %lld (проксі або неправильний порт)"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld × %lld px · %@" : {
       "localizations" : {
         "uk" : {
@@ -3265,6 +3421,16 @@
         }
       }
     },
+    "Could not import servers" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося імпортувати сервери"
+          }
+        }
+      }
+    },
     "Default editor for “Open With”" : {
       "localizations" : {
         "uk" : {
@@ -3295,12 +3461,62 @@
         }
       }
     },
+    "Import from SSH Config…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Імпортувати з SSH Config…"
+          }
+        }
+      }
+    },
+    "Import Now" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Імпортувати зараз"
+          }
+        }
+      }
+    },
+    "Import servers from ~/.ssh/config into the folder “SSH Config”." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Імпортувати сервери з ~/.ssh/config до папки «SSH Config»."
+          }
+        }
+      }
+    },
+    "No servers found in ~/.ssh/config." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У ~/.ssh/config серверів не знайдено."
+          }
+        }
+      }
+    },
     "SSH Config" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "SSH Config"
+          }
+        }
+      }
+    },
+    "~/.ssh/config not found." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл ~/.ssh/config не знайдено."
           }
         }
       }

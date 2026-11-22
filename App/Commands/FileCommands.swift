@@ -51,6 +51,9 @@ struct FileCommands: Commands {
                 .keyboardShortcut(shortcut("n", [.command, .shift]))
                 .disabled(!(browser?.canOperate ?? false))
             Divider()
+            Button("Import from SSH Config…") { model.importSSHConfigFromMenu() }
+                .disabled(!model.canEditCatalog)
+            Divider()
             Button("Quick Look") { browser?.quickLook() }
                 .disabled(!(browser?.canQuickLook ?? false))
             openWith

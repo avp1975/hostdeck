@@ -124,6 +124,7 @@ final class AppModel {
         quickLooks.preferredEditor = { [weak self] in self?.preferences.openWithAppURL }
         syncShowHiddenByDefault()
         syncTerminalFont()
+        autoImportSSHConfigIfNeeded()
     }
 
     /// Keeps `manager.showHiddenByDefault` equal to the setting, now and after each change.
@@ -443,12 +444,12 @@ final class AppModel {
 
     // MARK: Catalog
 
-    private static let catalogLocked =
+    static let catalogLockedMessage =
         String(localized: "The server list was not loaded because servers.json could not be read, so changes are not saved.")
 
     /// Applies a change; returns an error text on failure (nil on success).
     func tryMutateCatalog(_ body: (inout ServerTree) throws -> Void) -> String? {
-        guard let catalog else { return Self.catalogLocked }
+        guard let catalog else { return Self.catalogLockedMessage }
         do {
             try catalog.mutate(body)
             syncAutoReconnect()
@@ -544,7 +545,7 @@ final class AppModel {
 
     /// Also removes the server's secrets from Keychain (`ServerCatalog` does it).
     func deleteServer(_ id: UUID) {
-        guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the server"), message: Self.catalogLocked); return }
+        guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the server"), message: Self.catalogLockedMessage); return }
         do {
             try catalog.deleteServer(id)
             syncAutoReconnect()
@@ -555,7 +556,7 @@ final class AppModel {
 
     /// The folder's contents move one level up.
     func deleteFolder(_ id: UUID) {
-        guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the folder"), message: Self.catalogLocked); return }
+        guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the folder"), message: Self.catalogLockedMessage); return }
         do {
             try catalog.deleteFolder(id)
         } catch {
