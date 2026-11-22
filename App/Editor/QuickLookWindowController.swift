@@ -14,6 +14,8 @@ final class QuickLookWindows {
     }
 
     @ObservationIgnored private var controllers: [Key: QuickLookWindowController] = [:]
+    /// The editor chosen in the settings (the default of "Open With…"), read when the menu opens.
+    @ObservationIgnored var preferredEditor: () -> URL? = { nil }
     /// The quick-look window that has the keyboard (also while one of its alerts has it): the
     /// menu's "Save" and "Close" act on it, and the file commands are off. nil = none.
     private(set) var keyController: QuickLookWindowController?
@@ -226,7 +228,7 @@ final class QuickLookWindowController: NSWindowController, NSWindowDelegate {
     /// (downloaded into a private copy, uploaded back on every save).
     private func showOpenWith() {
         let item = item, session = session
-        OpenWithMenu.popUp(for: item) { app in
+        OpenWithMenu.popUp(for: item, preferred: registry?.preferredEditor()) { app in
             Task { await session.openInEditor(item, app: app) }
         }
     }

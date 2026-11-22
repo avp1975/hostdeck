@@ -3204,6 +3204,76 @@
           }
         }
       }
+    },
+    "Show hidden files in new connections" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показувати приховані файли в нових підключеннях"
+          }
+        }
+      }
+    },
+    "When a file already exists" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Якщо файл уже існує"
+          }
+        }
+      }
+    },
+    "Ask" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Питати"
+          }
+        }
+      }
+    },
+    "Default editor for “Open With”" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Редактор за замовчуванням для «Відкрити за допомогою»"
+          }
+        }
+      }
+    },
+    "System Default" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний"
+          }
+        }
+      }
+    },
+    "General" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загальні"
+          }
+        }
+      }
+    },
+    "SSH Config" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSH Config"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

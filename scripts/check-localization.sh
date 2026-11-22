@@ -69,7 +69,7 @@ def specifiers(text):
 
 # Texts that stay the same in Ukrainian; any other uk text equal to the English one with Latin letters
 # in it (format specifiers aside) is taken for English copied over. Paths (/…, ~/…) stay as they are too.
-SAME_IN_UKRAINIAN = {"Hostdeck", "OK", "SFTP", "FTP", "FTPS", "SSH", "example.com", "⌘T"}
+SAME_IN_UKRAINIAN = {"Hostdeck", "OK", "SFTP", "FTP", "FTPS", "SSH", "example.com", "⌘T", "SSH Config"}
 LATIN = re.compile("[A-Za-z]")
 
 

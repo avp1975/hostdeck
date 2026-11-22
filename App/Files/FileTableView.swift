@@ -734,7 +734,7 @@ extension FileTableView {
                 menu.addItem(action(String(localized: "Quick Look"), enabled: true) { browser.quickLook() })
                 if let item = browser.openWithTarget {
                     let openWith = NSMenuItem(title: String(localized: "Open With"), action: nil, keyEquivalent: "")
-                    openWith.submenu = OpenWithMenu.menu(for: item) { app in browser.openInEditor(app: app) }
+                    openWith.submenu = OpenWithMenu.menu(for: item, preferred: browser.preferredEditor) { app in browser.openInEditor(app: app) }
                     menu.addItem(openWith)
                 }
                 menu.addItem(.separator())

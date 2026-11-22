@@ -194,6 +194,9 @@ final class FileBrowserController {
         model?.openInEditor(item, in: session, app: app)
     }
 
+    /// The editor chosen in the settings, if any: what "default" means in "Open With".
+    var preferredEditor: URL? { model?.preferences.openWithAppURL }
+
     /// "Other…": an app chosen in /Applications.
     func openInOtherApp() {
         guard let item = openWithTarget, let app = OpenWithMenu.chooseOtherApp() else { return }

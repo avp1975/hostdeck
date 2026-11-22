@@ -32,7 +32,7 @@ struct FileCommands: Commands {
     /// The default item is always there, so its shortcut is too.
     @ViewBuilder private var openWith: some View {
         let item = browser?.openWithTarget
-        let choices = item.map(OpenWithMenu.choices(for:))
+        let choices = item.map { OpenWithMenu.choices(for: $0, preferred: model.preferences.openWithAppURL) }
         Menu("Open With") {
             Button(choices?.defaultTitle ?? String(localized: "Default Application")) { browser?.openInEditor(app: nil) }
                 .keyboardShortcut(shortcut(.downArrow, [.command, .option]))

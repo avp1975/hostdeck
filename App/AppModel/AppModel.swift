@@ -30,6 +30,8 @@ final class AppModel {
     }
 
     let manager: SessionManager
+    /// The settings window's values; `manager.showHiddenByDefault` follows `showHiddenFiles`.
+    let preferences = Preferences()
     let prompts: PromptCenter
     /// FTPS certificates the user chose to trust ("Trust"), per `host:port`.
     let certificates: CertificateTrustStore
@@ -119,6 +121,17 @@ final class AppModel {
         self.manager = manager
         self.alert = alert
         setUpExternalEditing()
+        quickLooks.preferredEditor = { [weak self] in self?.preferences.openWithAppURL }
+        syncShowHiddenByDefault()
+    }
+
+    /// Keeps `manager.showHiddenByDefault` equal to the setting, now and after each change.
+    private func syncShowHiddenByDefault() {
+        manager.showHiddenByDefault = withObservationTracking {
+            preferences.showHiddenFiles
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.syncShowHiddenByDefault() }
+        }
     }
 
     // MARK: What the window shows
@@ -144,9 +157,11 @@ final class AppModel {
         browsers[session.id] = browser
         // Every transfer starts from this tab's panel, so its conflicts are asked from here on.
         // The server is captured by value: the session owns `transfers`, which owns this closure.
-        let prompts = prompts, server = session.server
+        // A conflict action chosen in the settings answers without asking; it is read per question.
+        let prompts = prompts, server = session.server, preferences = preferences
         session.transfers.askConflict = { question in
-            await prompts.askConflict(question, server: server)
+            if let decision = preferences.conflictAction.decision { return (decision, true) }
+            return await prompts.askConflict(question, server: server)
         }
         return browser
     }

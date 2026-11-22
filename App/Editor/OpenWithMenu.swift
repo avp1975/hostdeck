@@ -4,10 +4,11 @@ import UniformTypeIdentifiers
 
 /// "Open With": the apps offered for a remote file and opening its local copy in one.
 ///
-/// The list: the default app for the file's type ("TextEdit (default)"), then up to 10 other
-/// apps that open that type, by name, a separator and "Other…" (an app chosen in
-/// /Applications). The default editor from the settings is not offered yet; it is the
-/// system's (TextEdit when the type has none).
+/// The list: the default app ("TextEdit (default)"), then up to 10 other apps that open the
+/// file's type, by name, a separator and "Other…" (an app chosen in /Applications). The default
+/// is the editor chosen in the settings (`preferred`) when there is one; otherwise it is the
+/// system's app for the type (TextEdit when the type has none), and then the system's app is
+/// listed among the others.
 @MainActor
 enum OpenWithMenu {
     struct App: Identifiable {
@@ -34,14 +35,18 @@ enum OpenWithMenu {
         return ext.isEmpty ? .data : (UTType(filenameExtension: ext) ?? .data)
     }
 
-    static func choices(for item: RemoteItem) -> Choices {
+    static func choices(for item: RemoteItem, preferred: URL? = nil) -> Choices {
         let workspace = NSWorkspace.shared
         let type = contentType(for: item)
-        let defaultURL = workspace.urlForApplication(toOpen: type) ?? workspace.urlForApplication(withBundleIdentifier: textEditID)
+        let systemURL = workspace.urlForApplication(toOpen: type) ?? workspace.urlForApplication(withBundleIdentifier: textEditID)
+        let defaultURL = preferred ?? systemURL
         let defaultApp = defaultURL.map(app)
         var seen: Set<String> = [defaultApp?.name ?? ""]
         var others: [App] = []
-        for url in workspace.urlsForApplications(toOpen: type) where url.standardizedFileURL != defaultURL?.standardizedFileURL {
+        var candidates = workspace.urlsForApplications(toOpen: type)
+        // The system's app stays reachable when a preferred one replaced it as the default.
+        if preferred != nil, let systemURL { candidates.insert(systemURL, at: 0) }
+        for url in candidates where url.standardizedFileURL != defaultURL?.standardizedFileURL {
             let candidate = app(url)
             if seen.insert(candidate.name).inserted { others.append(candidate) }
         }
@@ -68,8 +73,8 @@ enum OpenWithMenu {
     }
 
     /// The "Open With" submenu for `item`; a choice calls `open` with the app (nil = default).
-    static func menu(for item: RemoteItem, open: @escaping @MainActor (URL?) -> Void) -> NSMenu {
-        let choices = choices(for: item)
+    static func menu(for item: RemoteItem, preferred: URL?, open: @escaping @MainActor (URL?) -> Void) -> NSMenu {
+        let choices = choices(for: item, preferred: preferred)
         let menu = NSMenu(title: String(localized: "Open With"))
         menu.autoenablesItems = false
         let first = entry(choices.defaultTitle, app: choices.defaultApp) { open(nil) }
@@ -87,8 +92,8 @@ enum OpenWithMenu {
     }
 
     /// The submenu's items as a pop-up menu at the pointer ("Open With…" buttons).
-    static func popUp(for item: RemoteItem, open: @escaping @MainActor (URL?) -> Void) {
-        menu(for: item, open: open).popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    static func popUp(for item: RemoteItem, preferred: URL?, open: @escaping @MainActor (URL?) -> Void) {
+        menu(for: item, preferred: preferred, open: open).popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
     private static func entry(_ title: String, app: App?, perform: @escaping @MainActor () -> Void) -> NSMenuItem {
@@ -103,11 +108,11 @@ enum OpenWithMenu {
         return item
     }
 
-    /// Opens `file` in `app`, or in the default app for it (TextEdit when there is none).
-    /// Returns an error message, nil on success.
-    static func open(_ file: URL, in app: URL?) async -> String? {
+    /// Opens `file` in `app`, or (nil) in `preferred`, or in the system's default app for it
+    /// (TextEdit when there is none). Returns an error message, nil on success.
+    static func open(_ file: URL, in app: URL?, preferred: URL? = nil) async -> String? {
         let workspace = NSWorkspace.shared
-        guard let target = app ?? workspace.urlForApplication(toOpen: file)
+        guard let target = app ?? preferred ?? workspace.urlForApplication(toOpen: file)
                 ?? workspace.urlForApplication(withBundleIdentifier: textEditID) else {
             return String(localized: "No application found for this file.")
         }

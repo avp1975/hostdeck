@@ -16,7 +16,9 @@ extension AppModel {
     func setUpExternalEditing() {
         manager.externalEditing = ExternalEditing(
             cacheRoot: Self.externalEditCacheRoot, watcher: DispatchSourceFileWatcher(),
-            open: { file, app in await OpenWithMenu.open(file, in: app) },
+            open: { [weak self] file, app in
+                await OpenWithMenu.open(file, in: app, preferred: self?.preferences.openWithAppURL)
+            },
             report: { [weak self] session, event in self?.handle(event, from: session) })
     }
 
