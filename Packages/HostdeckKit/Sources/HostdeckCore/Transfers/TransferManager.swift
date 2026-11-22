@@ -24,7 +24,12 @@ public final class TransferManager {
     @ObservationIgnored
     public var askConflict: @MainActor (ConflictQuestion) async -> ConflictAnswer? = { _ in (.skip, true) }
 
-    public let maxParallelFiles: Int
+    /// How many files may be open at once on this connection; values below 1 count as 1. A new
+    /// value applies to files that start afterwards, running files are never interrupted.
+    public var maxParallelFiles: Int {
+        get { slots.limit }
+        set { slots.setLimit(newValue) }
+    }
     @ObservationIgnored private let fileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
     @ObservationIgnored private let local: LocalFileSystem
     @ObservationIgnored private let slots: TransferSlots
@@ -45,7 +50,6 @@ public final class TransferManager {
          local: LocalFileSystem, maxParallelFiles: Int, localPaths: LocalPathRegistry) {
         self.fileSystem = fileSystem
         self.local = local
-        self.maxParallelFiles = max(1, maxParallelFiles)
         self.slots = TransferSlots(max(1, maxParallelFiles))
         self.localPaths = localPaths
     }
@@ -168,7 +172,7 @@ public final class TransferManager {
         jobs.append(job)
         job.startTicker()
         let engine = TransferEngine(
-            work: work, job: job, local: local, localPaths: localPaths, slots: slots, maxParallel: maxParallelFiles,
+            work: work, job: job, local: local, localPaths: localPaths, slots: slots,
             ask: { [weak self] question in await self?.ask(question) ?? nil })
         let provider = fileSystem
         job.task = Task { @MainActor in
@@ -203,7 +207,8 @@ public final class TransferManager {
 // MARK: - Engine
 
 /// Runs one job off the main actor: plans it, creates folders, settles conflicts and hands the
-/// files to at most `maxParallel` child tasks (each also waits for one of the connection's slots).
+/// files to child tasks (at most `TransferSlots.maxLimit` ahead; each also waits for one of the
+/// connection's slots, whose current limit decides how many files are really open).
 struct TransferEngine: Sendable {
     enum Source: Sendable {
         case upload([URL])
@@ -232,7 +237,6 @@ struct TransferEngine: Sendable {
     let local: LocalFileSystem
     let localPaths: LocalPathRegistry
     let slots: TransferSlots
-    let maxParallel: Int
     let ask: @Sendable (ConflictQuestion) async -> ConflictAnswer?
 
     var progress: TransferProgress { job.progress }
@@ -320,7 +324,7 @@ struct TransferEngine: Sendable {
                 }
 
                 // Room first: the name is reserved right before the file starts.
-                if running >= maxParallel, let result = await group.next() {
+                if running >= TransferSlots.maxLimit, let result = await group.next() {
                     running -= 1
                     if result == .connectionLost {
                         lost = true
@@ -450,10 +454,15 @@ private final class AnswerBox: Sendable {
     }
 }
 
-/// At most `count` files open at once over all jobs of a connection.
+/// At most `limit` files open at once over all jobs of a connection. The limit can change while
+/// files run: a lower one waits for running files to finish, a higher one admits waiters at once.
 final class TransferSlots: Sendable {
+    /// The largest limit a user can choose; also how far a job plans ahead.
+    static let maxLimit = 10
+
     private struct State {
-        var free: Int
+        var limit: Int
+        var used = 0
         var nextID = 0
         var waiters: [(id: Int, continuation: CheckedContinuation<Bool, Never>)] = []
         var cancelledIDs: Set<Int> = []
@@ -462,7 +471,27 @@ final class TransferSlots: Sendable {
     private let state: Mutex<State>
 
     init(_ count: Int) {
-        state = Mutex(State(free: count))
+        state = Mutex(State(limit: max(1, count)))
+    }
+
+    var limit: Int { state.withLock { $0.limit } }
+
+    func setLimit(_ value: Int) {
+        let granted = state.withLock { s -> [CheckedContinuation<Bool, Never>] in
+            s.limit = max(1, value)
+            return Self.grant(&s)
+        }
+        for continuation in granted { continuation.resume(returning: true) }
+    }
+
+    /// Hands free slots to waiting tasks, oldest first (called with the lock held).
+    private static func grant(_ s: inout State) -> [CheckedContinuation<Bool, Never>] {
+        var granted: [CheckedContinuation<Bool, Never>] = []
+        while s.used < s.limit, !s.waiters.isEmpty {
+            s.used += 1
+            granted.append(s.waiters.removeFirst().continuation)
+        }
+        return granted
     }
 
     /// true once a slot is held (give it back with `release`); false if the task was cancelled.
@@ -475,8 +504,8 @@ final class TransferSlots: Sendable {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 let immediate = state.withLock { s -> Bool? in
                     if s.cancelledIDs.remove(id) != nil { return false }
-                    if s.free > 0 {
-                        s.free -= 1
+                    if s.used < s.limit, s.waiters.isEmpty {
+                        s.used += 1
                         return true
                     }
                     s.waiters.append((id, continuation))
@@ -503,14 +532,11 @@ final class TransferSlots: Sendable {
     }
 
     func release() {
-        let next = state.withLock { s -> CheckedContinuation<Bool, Never>? in
-            if s.waiters.isEmpty {
-                s.free += 1
-                return nil
-            }
-            return s.waiters.removeFirst().continuation
+        let granted = state.withLock { s -> [CheckedContinuation<Bool, Never>] in
+            s.used -= 1
+            return Self.grant(&s)
         }
-        next?.resume(returning: true)
+        for continuation in granted { continuation.resume(returning: true) }
     }
 }
 
@@ -887,6 +913,9 @@ struct FileTransfer: Sendable {
         defer { if case .local(let url) = target { localPaths.releaseFinal(url) } }
         guard await slots.acquire() else { return .cancelled }
         defer { slots.release() }
+        // A file that waited for its slot while another one found the connection gone or the job
+        // was stopped does not start.
+        if progress.stop != nil { return .cancelled }
         let id = progress.fileStarted(name)
         var planned = Int64(clamping: plannedSize)
         var transferred: Int64 = 0
@@ -899,6 +928,8 @@ struct FileTransfer: Sendable {
             result = await download(to: url, planned: &planned, transferred: &transferred)
         }
         if result == .done { progress.fileTransferred() }
+        // Known before the slot is given back, so files queued behind this one do not start.
+        if result == .connectionLost { progress.requestStop(.connectionLost) }
         return result
     }
 

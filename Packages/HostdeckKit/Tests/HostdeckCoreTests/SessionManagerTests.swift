@@ -39,6 +39,16 @@ import Testing
         #expect(manager.sessions[1].showHidden == true)
     }
 
+    @Test func newSessionUsesParallelLimit() async throws {
+        let manager = makeManager(FakeConnectionFactory())
+        await manager.connect(keyServer("a"), forceNew: false)
+        #expect(manager.sessions[0].transfers.maxParallelFiles == 3)
+        manager.maxParallelTransfers = 6
+        await manager.connect(keyServer("b"), forceNew: false)
+        #expect(manager.sessions[1].transfers.maxParallelFiles == 6)
+        #expect(manager.sessions[0].transfers.maxParallelFiles == 3)
+    }
+
     @Test func forceNewOpensSecondTab() async throws {
         let factory = FakeConnectionFactory()
         let manager = makeManager(factory)

@@ -14,7 +14,11 @@ import Testing
         withSuite { suite, _ in
             let p = Preferences(defaults: suite)
             #expect(p.showHiddenFiles == false)
-            #expect(p.conflictAction == .ask)
+            #expect(p.conflictActionDownload == .ask)
+            #expect(p.conflictActionUpload == .ask)
+            #expect(p.maxParallelTransfers == 3)
+            #expect(p.editorFontName == nil)
+            #expect(p.editorFontSize == 12)
             #expect(p.openWithAppURL == nil)
             #expect(p.terminalFontName == nil)
             #expect(p.terminalFontSize == 12)
@@ -26,13 +30,21 @@ import Testing
         withSuite { suite, _ in
             let p = Preferences(defaults: suite)
             p.showHiddenFiles = true
-            p.conflictAction = .keepBoth
+            p.conflictActionDownload = .replace
+            p.conflictActionUpload = .keepBoth
+            p.maxParallelTransfers = 6
+            p.editorFontName = "Menlo-Bold"
+            p.editorFontSize = 14
             p.openWithAppPath = "/Applications/Foo.app"
             p.terminalFontName = "Menlo-Regular"
             p.terminalFontSize = 15
             p.sshConfigAutoImportDone = true
             #expect(suite.bool(forKey: "settings.showHiddenFiles"))
-            #expect(suite.string(forKey: "settings.conflictAction") == "keepBoth")
+            #expect(suite.string(forKey: "settings.conflictAction.download") == "replace")
+            #expect(suite.string(forKey: "settings.conflictAction.upload") == "keepBoth")
+            #expect(suite.integer(forKey: "settings.maxParallelTransfers") == 6)
+            #expect(suite.string(forKey: "settings.editorFontName") == "Menlo-Bold")
+            #expect(suite.double(forKey: "settings.editorFontSize") == 14)
             #expect(suite.string(forKey: "settings.openWithApp") == "/Applications/Foo.app")
             #expect(suite.string(forKey: "settings.terminalFontName") == "Menlo-Regular")
             #expect(suite.double(forKey: "settings.terminalFontSize") == 15)
@@ -40,7 +52,11 @@ import Testing
 
             let q = Preferences(defaults: suite)
             #expect(q.showHiddenFiles)
-            #expect(q.conflictAction == .keepBoth)
+            #expect(q.conflictActionDownload == .replace)
+            #expect(q.conflictActionUpload == .keepBoth)
+            #expect(q.maxParallelTransfers == 6)
+            #expect(q.editorFontName == "Menlo-Bold")
+            #expect(q.editorFontSize == 14)
             #expect(q.openWithAppPath == "/Applications/Foo.app")
             #expect(q.terminalFontName == "Menlo-Regular")
             #expect(q.terminalFontSize == 15)
@@ -67,8 +83,85 @@ import Testing
 
     @Test func unknownConflictActionReadsAsk() {
         withSuite { suite, _ in
+            suite.set("whatever", forKey: "settings.conflictAction.upload")
+            #expect(Preferences(defaults: suite).conflictActionUpload == .ask)
+        }
+    }
+
+    @Test func conflictDefaultsPerDirection() {
+        withSuite { suite, _ in
+            let p = Preferences(defaults: suite)
+            #expect(p.conflictActionDownload == .ask)
+            #expect(p.conflictActionUpload == .ask)
+        }
+    }
+
+    @Test func legacyConflictActionMigrates() {
+        withSuite { suite, _ in
+            suite.set("skip", forKey: "settings.conflictAction")
+            let p = Preferences(defaults: suite)
+            #expect(p.conflictActionDownload == .skip)
+            #expect(p.conflictActionUpload == .skip)
+            #expect(suite.object(forKey: "settings.conflictAction") == nil)
+            #expect(suite.string(forKey: "settings.conflictAction.download") == "skip")
+        }
+    }
+
+    @Test func invalidLegacyConflictActionBecomesAsk() {
+        withSuite { suite, _ in
             suite.set("whatever", forKey: "settings.conflictAction")
-            #expect(Preferences(defaults: suite).conflictAction == .ask)
+            let p = Preferences(defaults: suite)
+            #expect(p.conflictActionDownload == .ask)
+            #expect(p.conflictActionUpload == .ask)
+            #expect(suite.object(forKey: "settings.conflictAction") == nil)
+        }
+    }
+
+    @Test func legacyDoesNotOverrideNewKeys() {
+        withSuite { suite, _ in
+            suite.set("skip", forKey: "settings.conflictAction")
+            suite.set("replace", forKey: "settings.conflictAction.upload")
+            let p = Preferences(defaults: suite)
+            #expect(p.conflictActionUpload == .replace)
+            #expect(p.conflictActionDownload == .ask)
+        }
+    }
+
+    @Test func conflictForDirection() {
+        withSuite { suite, _ in
+            let p = Preferences(defaults: suite)
+            p.conflictActionDownload = .replace
+            #expect(p.conflictAction(for: .download) == .replace)
+            #expect(p.conflictAction(for: .upload) == .ask)
+        }
+    }
+
+    @Test func parallelTransfersClamped() {
+        withSuite { suite, _ in
+            let p = Preferences(defaults: suite)
+            #expect(p.maxParallelTransfers == 3)
+            p.maxParallelTransfers = 0
+            #expect(p.maxParallelTransfers == 1)
+            p.maxParallelTransfers = 50
+            #expect(p.maxParallelTransfers == 10)
+            #expect(Preferences(defaults: suite).maxParallelTransfers == 10)
+            suite.set(0, forKey: "settings.maxParallelTransfers")
+            #expect(Preferences(defaults: suite).maxParallelTransfers == 1)
+        }
+    }
+
+    @Test func editorFontDefaultsAndClamp() {
+        withSuite { suite, _ in
+            let p = Preferences(defaults: suite)
+            #expect(p.editorFontName == nil)
+            #expect(p.editorFontSize == 12)
+            p.editorFontSize = 4
+            #expect(p.editorFontSize == 9)
+            p.editorFontSize = 40
+            #expect(Preferences(defaults: suite).editorFontSize == 24)
+            p.editorFontName = "Menlo-Regular"
+            p.editorFontName = nil
+            #expect(suite.object(forKey: "settings.editorFontName") == nil)
         }
     }
 

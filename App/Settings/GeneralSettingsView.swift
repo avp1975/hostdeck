@@ -13,7 +13,7 @@ struct GeneralSettingsView: View {
         @Bindable var preferences = model.preferences
         Form {
             Toggle("Show hidden files in new connections", isOn: $preferences.showHiddenFiles)
-            Picker("When a file already exists", selection: $preferences.conflictAction) {
+            Picker("When a file already exists", selection: $preferences.conflictActionUpload) {
                 ForEach(ConflictAction.allCases, id: \.self) { action in
                     Text(title(of: action)).tag(action)
                 }

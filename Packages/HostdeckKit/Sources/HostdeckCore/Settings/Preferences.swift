@@ -20,15 +20,56 @@ public enum ConflictAction: String, CaseIterable, Sendable {
 @MainActor @Observable
 public final class Preferences {
     public static let terminalFontSizeRange: ClosedRange<Double> = 9...24
+    public static let maxParallelTransfersRange: ClosedRange<Int> = 1...10
     private static let defaultTerminalFontSize = 12.0
+    private static let defaultMaxParallelTransfers = 3
 
     @ObservationIgnored private let defaults: UserDefaults
 
     public var showHiddenFiles: Bool {
         didSet { defaults.set(showHiddenFiles, forKey: Key.showHiddenFiles) }
     }
-    public var conflictAction: ConflictAction {
-        didSet { defaults.set(conflictAction.rawValue, forKey: Key.conflictAction) }
+    /// What happens when a download meets an existing local file.
+    public var conflictActionDownload: ConflictAction {
+        didSet { defaults.set(conflictActionDownload.rawValue, forKey: Key.conflictActionDownload) }
+    }
+    /// What happens when an upload meets an existing remote file.
+    public var conflictActionUpload: ConflictAction {
+        didSet { defaults.set(conflictActionUpload.rawValue, forKey: Key.conflictActionUpload) }
+    }
+    /// How many files of one connection transfer at once; clamped to `maxParallelTransfersRange`.
+    public var maxParallelTransfers: Int {
+        didSet {
+            let clamped = min(max(maxParallelTransfers, Self.maxParallelTransfersRange.lowerBound),
+                              Self.maxParallelTransfersRange.upperBound)
+            if clamped != maxParallelTransfers {
+                maxParallelTransfers = clamped
+            } else {
+                defaults.set(clamped, forKey: Key.maxParallelTransfers)
+            }
+        }
+    }
+    /// PostScript name of the editor font; nil = system monospaced.
+    public var editorFontName: String? {
+        didSet { Self.store(editorFontName, forKey: Key.editorFontName, in: defaults) }
+    }
+    /// Clamped to `terminalFontSizeRange`.
+    public var editorFontSize: Double {
+        didSet {
+            let clamped = Self.clamp(editorFontSize)
+            if clamped != editorFontSize {
+                editorFontSize = clamped
+            } else {
+                defaults.set(clamped, forKey: Key.editorFontSize)
+            }
+        }
+    }
+
+    public func conflictAction(for direction: TransferDirection) -> ConflictAction {
+        switch direction {
+        case .upload: conflictActionUpload
+        case .download: conflictActionDownload
+        }
     }
     /// Path of the app chosen for «Open With», stored as given.
     public var openWithAppPath: String? {
@@ -62,12 +103,36 @@ public final class Preferences {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         showHiddenFiles = defaults.bool(forKey: Key.showHiddenFiles)
-        conflictAction = defaults.string(forKey: Key.conflictAction).flatMap(ConflictAction.init(rawValue:)) ?? .ask
+        Self.migrateLegacyConflictAction(in: defaults)
+        conflictActionDownload = Self.conflict(Key.conflictActionDownload, in: defaults)
+        conflictActionUpload = Self.conflict(Key.conflictActionUpload, in: defaults)
+        maxParallelTransfers = defaults.object(forKey: Key.maxParallelTransfers) == nil
+            ? Self.defaultMaxParallelTransfers
+            : min(max(defaults.integer(forKey: Key.maxParallelTransfers), Self.maxParallelTransfersRange.lowerBound),
+                  Self.maxParallelTransfersRange.upperBound)
+        editorFontName = defaults.string(forKey: Key.editorFontName)
+        editorFontSize = defaults.object(forKey: Key.editorFontSize) == nil
+            ? Self.defaultTerminalFontSize : Self.clamp(defaults.double(forKey: Key.editorFontSize))
         openWithAppPath = defaults.string(forKey: Key.openWithApp)
         terminalFontName = defaults.string(forKey: Key.terminalFontName)
         terminalFontSize = defaults.object(forKey: Key.terminalFontSize) == nil
             ? Self.defaultTerminalFontSize : Self.clamp(defaults.double(forKey: Key.terminalFontSize))
         sshConfigAutoImportDone = defaults.bool(forKey: Key.sshConfigAutoImportDone)
+    }
+
+    private static func conflict(_ key: String, in defaults: UserDefaults) -> ConflictAction {
+        defaults.string(forKey: key).flatMap(ConflictAction.init(rawValue:)) ?? .ask
+    }
+
+    /// The single setting of earlier versions becomes the default of both directions.
+    private static func migrateLegacyConflictAction(in defaults: UserDefaults) {
+        guard defaults.object(forKey: Key.conflictActionDownload) == nil,
+              defaults.object(forKey: Key.conflictActionUpload) == nil,
+              let legacy = defaults.object(forKey: Key.legacyConflictAction) else { return }
+        let action = (legacy as? String).flatMap(ConflictAction.init(rawValue:)) ?? .ask
+        defaults.set(action.rawValue, forKey: Key.conflictActionDownload)
+        defaults.set(action.rawValue, forKey: Key.conflictActionUpload)
+        defaults.removeObject(forKey: Key.legacyConflictAction)
     }
 
     private static func clamp(_ size: Double) -> Double {
@@ -80,7 +145,12 @@ public final class Preferences {
 
     private enum Key {
         static let showHiddenFiles = "settings.showHiddenFiles"
-        static let conflictAction = "settings.conflictAction"
+        static let legacyConflictAction = "settings.conflictAction"
+        static let conflictActionDownload = "settings.conflictAction.download"
+        static let conflictActionUpload = "settings.conflictAction.upload"
+        static let maxParallelTransfers = "settings.maxParallelTransfers"
+        static let editorFontName = "settings.editorFontName"
+        static let editorFontSize = "settings.editorFontSize"
         static let openWithApp = "settings.openWithApp"
         static let terminalFontName = "settings.terminalFontName"
         static let terminalFontSize = "settings.terminalFontSize"

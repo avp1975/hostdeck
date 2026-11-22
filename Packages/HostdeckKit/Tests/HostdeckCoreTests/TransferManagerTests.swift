@@ -467,6 +467,51 @@ final class ConflictScript {
         for i in 5..<10 { #expect(local.content("/dl2/f\(i).bin") == bytes(300_000, seed: UInt8(i))) }
     }
 
+    @Test func raisingParallelLimitStartsMoreFiles() async throws {
+        let fs = FakeFileSystem()
+        fs.setListing("/srv", [])
+        for i in 0..<3 {
+            fs.setContent(bytes(300_000, seed: UInt8(i)), at: "/srv/f\(i).bin")
+            fs.setDelay(.read, "/srv/f\(i).bin", .milliseconds(400))
+        }
+        let local = InMemoryLocalFileSystem()
+        local.addDirectory("/dl")
+        let manager = makeTransfers(fs, local, parallel: 1)
+        let items = try #require(fs.listing("/srv")).sorted { $0.name < $1.name }
+        let job = manager.download(items, to: fileURL("/dl"))
+        #expect(await waitUntil { fs.openReaders == 1 })
+        #expect(fs.openReaders == 1)
+        manager.maxParallelFiles = 3
+        #expect(manager.maxParallelFiles == 3)
+        #expect(await waitUntil { fs.openReaders == 3 })
+        #expect(await waitDone(job))
+        #expect(job.state == .finished)
+        #expect(fs.peakOpenReaders == 3)
+    }
+
+    @Test func loweringLimitDoesNotInterrupt() async throws {
+        let fs = FakeFileSystem()
+        fs.setListing("/srv", [])
+        for i in 0..<3 {
+            fs.setContent(bytes(300_000, seed: UInt8(i)), at: "/srv/f\(i).bin")
+            fs.setDelay(.read, "/srv/f\(i).bin", .milliseconds(300))
+        }
+        let local = InMemoryLocalFileSystem()
+        local.addDirectory("/dl")
+        let manager = makeTransfers(fs, local, parallel: 2)
+        let items = try #require(fs.listing("/srv")).sorted { $0.name < $1.name }
+        let job = manager.download(items, to: fileURL("/dl"))
+        #expect(await waitUntil { fs.openReaders == 2 })
+        manager.maxParallelFiles = 1
+        #expect(await waitDone(job))
+        #expect(job.state == .finished)
+        // The third file waited until both running files were done.
+        #expect(fs.peakOpenReaders == 2)
+        for i in 0..<3 { #expect(local.content("/dl/f\(i).bin") == bytes(300_000, seed: UInt8(i))) }
+        manager.maxParallelFiles = 0
+        #expect(manager.maxParallelFiles == 1)
+    }
+
     @Test func uploadKeepsLocalPermissions() async throws {
         let fs = FakeFileSystem()
         fs.setListing("/dst", [])

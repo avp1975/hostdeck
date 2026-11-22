@@ -46,6 +46,8 @@ public final class SessionManager {
     @ObservationIgnored public var externalEditing: ExternalEditing?
     /// Whether tabs opened from now on list hidden files; set by the app from its settings.
     @ObservationIgnored public var showHiddenByDefault = false
+    /// Parallel-file limit given to the transfers of each new session.
+    @ObservationIgnored public var maxParallelTransfers = 3
 
     /// After a drop the tab reconnects by itself, never asking for secrets: at
     /// `autoReconnectDelay`, then at the times of `autoReconnectBackoff` after its first one
@@ -92,6 +94,7 @@ public final class SessionManager {
         let previous = selectedID
         let session = Session(server: server, manager: self, initialSecret: initialPassword)
         session.showHidden = showHiddenByDefault
+        session.transfers.maxParallelFiles = maxParallelTransfers
         sessions.append(session)
         selectedID = session.id
 

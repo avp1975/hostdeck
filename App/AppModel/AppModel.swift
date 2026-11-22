@@ -179,7 +179,7 @@ final class AppModel {
         // A conflict action chosen in the settings answers without asking; it is read per question.
         let prompts = prompts, server = session.server, preferences = preferences
         session.transfers.askConflict = { question in
-            if let decision = preferences.conflictAction.decision { return (decision, true) }
+            if let decision = preferences.conflictAction(for: question.direction).decision { return (decision, true) }
             return await prompts.askConflict(question, server: server)
         }
         return browser
