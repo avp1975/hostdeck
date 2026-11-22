@@ -30,11 +30,9 @@ public final class TerminalController: NSObject {
     /// the dropped connection ended: a grey line, then a new line.
     static var restoredLine: String { "\u{1B}[90m" + loc("— connection restored —") + "\u{1B}[0m\r\n" }
 
-    public init(session: Session) {
+    public init(session: Session, font: NSFont = TerminalController.preferredFont(name: nil, size: 12)) {
         self.session = session
-        view = HostdeckTerminalView(
-            frame: NSRect(x: 0, y: 0, width: 640, height: 320),
-            font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
+        view = HostdeckTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320), font: font)
         super.init()
         view.terminalDelegate = self
         view.changeScrollback(10_000)
@@ -48,6 +46,20 @@ public final class TerminalController: NSObject {
         session.onTerminalReopenNeeded = { [weak self] in
             self?.reopenAfterReconnect()
         }
+    }
+
+    /// The terminal font for a saved PostScript name and size. A missing, unknown or
+    /// proportional font gives the system monospaced font (columns need equal-width cells).
+    public static func preferredFont(name: String?, size: Double) -> NSFont {
+        if let name, let font = NSFont(name: name, size: size), font.isFixedPitch { return font }
+        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
+    /// Switches the view to `font` and tells the shell the new grid size (once, if it changed).
+    public func setFont(_ font: NSFont) {
+        view.font = font
+        view.updateCellSize()
+        syncSize()
     }
 
     /// The view's grid while it is on screen and at least one cell big; nil otherwise
@@ -167,15 +179,23 @@ public final class HostdeckTerminalView: TerminalView {
     private var firstResponderObservation: NSKeyValueObservation?
 
     /// One character cell of the font (an estimate of SwiftTerm's own, which is internal).
-    let cellSize: NSSize
+    private(set) var cellSize: NSSize
 
     override init(frame: CGRect, font: NSFont?) {
-        let cellFont = font ?? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        cellSize = NSSize(
-            width: ("W" as NSString).size(withAttributes: [.font: cellFont]).width,
-            height: (cellFont.ascender - cellFont.descender + cellFont.leading).rounded(.up))
+        cellSize = Self.cellSize(of: font ?? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
         super.init(frame: frame, font: font)
         applySystemColors()
+    }
+
+    private static func cellSize(of font: NSFont) -> NSSize {
+        NSSize(
+            width: ("W" as NSString).size(withAttributes: [.font: font]).width,
+            height: (font.ascender - font.descender + font.leading).rounded(.up))
+    }
+
+    /// Recomputes `cellSize` after the view's font changed.
+    func updateCellSize() {
+        cellSize = Self.cellSize(of: font)
     }
 
     @available(*, unavailable)

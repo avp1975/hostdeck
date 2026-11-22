@@ -123,6 +123,7 @@ final class AppModel {
         setUpExternalEditing()
         quickLooks.preferredEditor = { [weak self] in self?.preferences.openWithAppURL }
         syncShowHiddenByDefault()
+        syncTerminalFont()
     }
 
     /// Keeps `manager.showHiddenByDefault` equal to the setting, now and after each change.
@@ -131,6 +132,23 @@ final class AppModel {
             preferences.showHiddenFiles
         } onChange: { [weak self] in
             Task { @MainActor in self?.syncShowHiddenByDefault() }
+        }
+    }
+
+    /// The terminal font the settings ask for.
+    var preferredTerminalFont: NSFont {
+        TerminalController.preferredFont(name: preferences.terminalFontName, size: preferences.terminalFontSize)
+    }
+
+    /// Keeps every open terminal in the preferred font, now and after each change.
+    private func syncTerminalFont() {
+        let font = withObservationTracking {
+            preferredTerminalFont
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.syncTerminalFont() }
+        }
+        for terminal in terminalControllers.values where terminal.view.font != font {
+            terminal.setFont(font)
         }
     }
 

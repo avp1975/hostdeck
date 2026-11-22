@@ -1,0 +1,64 @@
+import Foundation
+import HostdeckCore
+
+// A minimal connection whose shell records resizes. No network.
+
+final class RecordingShell: RemoteShell {
+    let output: AsyncStream<[UInt8]>
+    private let state = Mutex2<(cols: Int, rows: Int)>([])
+
+    init() { output = AsyncStream { _ in } }
+
+    var resizes: [(cols: Int, rows: Int)] { state.value }
+    func write(_ bytes: [UInt8]) async throws(RemoteError) {}
+    func resize(cols: Int, rows: Int) async throws(RemoteError) { state.append((cols, rows)) }
+    func close() async {}
+}
+
+/// A lock-protected array (Synchronization's Mutex without the generic ceremony).
+final class Mutex2<Element>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [Element]
+    init(_ items: [Element]) { self.items = items }
+    var value: [Element] { lock.withLock { items } }
+    func append(_ item: Element) { lock.withLock { items.append(item) } }
+}
+
+final class StubFileSystem: RemoteFileSystem {
+    let user = "u"
+    func home() async throws(RemoteError) -> String { "/" }
+    func list(_ path: String) async throws(RemoteError) -> [RemoteItem] { [] }
+    func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
+        RemoteItem(path: path, name: path, kind: .directory)
+    }
+    func realpath(_ path: String) async throws(RemoteError) -> String { path }
+    func mkdir(_ path: String) async throws(RemoteError) { throw .other("unused") }
+    func rename(_ from: String, to: String) async throws(RemoteError) { throw .other("unused") }
+    func delete(_ item: RemoteItem) async throws(RemoteError) { throw .other("unused") }
+    func chmod(_ path: String, _ p: Permissions) async throws(RemoteError) { throw .other("unused") }
+    func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader { throw .other("unused") }
+    func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter {
+        throw .other("unused")
+    }
+    func remove(_ path: String) async throws(RemoteError) { throw .other("unused") }
+}
+
+final class StubConnection: RemoteConnection {
+    let shell = RecordingShell()
+    private let fs = StubFileSystem()
+    func fileSystem() async throws(RemoteError) -> RemoteFileSystem { fs }
+    func transferFileSystem() async throws(RemoteError) -> RemoteFileSystem { fs }
+    func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell { shell }
+    func keepAlive() async throws(RemoteError) {}
+    var lastActivity: ContinuousClock.Instant? { nil }
+    func setOnDisconnect(_ handler: @escaping @Sendable () -> Void) {}
+    func close() async {}
+}
+
+final class StubConnectionFactory: ConnectionFactory {
+    let connection = StubConnection()
+    func connect(_ server: Server, credentials: Credentials, knownHosts: KnownHostsStore,
+                 decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection {
+        connection
+    }
+}

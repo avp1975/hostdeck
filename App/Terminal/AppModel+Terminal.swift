@@ -9,7 +9,7 @@ extension AppModel {
     func terminal(for session: Session) -> TerminalController {
         if let terminal = terminalControllers[session.id] { return terminal }
         terminalControllers = terminalControllers.filter { id, _ in manager.session(id) != nil }
-        let terminal = TerminalController(session: session)
+        let terminal = TerminalController(session: session, font: preferredTerminalFont)
         terminalControllers[session.id] = terminal
         return terminal
     }

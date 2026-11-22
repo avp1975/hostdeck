@@ -1235,6 +1235,16 @@
         }
       }
     },
+    "Font" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шрифт"
+          }
+        }
+      }
+    },
     "For a quick connection enter user@host or user@host:port." : {
       "localizations" : {
         "uk" : {
@@ -1945,6 +1955,16 @@
         }
       }
     },
+    "Preview" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зразок"
+          }
+        }
+      }
+    },
     "Previous Connection" : {
       "localizations" : {
         "uk" : {
@@ -2301,6 +2321,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Зупинити передавання"
+          }
+        }
+      }
+    },
+    "System Monospaced" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний моноширинний"
           }
         }
       }
