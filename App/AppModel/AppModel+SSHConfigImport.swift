@@ -62,7 +62,11 @@ extension AppModel {
 
     /// On the first launch with an empty server list: imports silently, once.
     func autoImportSSHConfigIfNeeded() {
-        guard catalog != nil, tree.allServers().isEmpty, !preferences.sshConfigAutoImportDone else { return }
+        guard catalog != nil, !preferences.sshConfigAutoImportDone else { return }
+        guard tree.allServers().isEmpty else {
+            preferences.sshConfigAutoImportDone = true
+            return
+        }
         _ = importSSHConfig()
     }
 }

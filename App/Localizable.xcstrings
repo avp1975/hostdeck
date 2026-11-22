@@ -3396,7 +3396,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Показувати приховані файли в нових підключеннях"
+            "value" : "Показувати приховані файли в нових з’єднаннях"
           }
         }
       }
@@ -3407,16 +3407,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Якщо файл уже існує"
-          }
-        }
-      }
-    },
-    "Ask" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Питати"
           }
         }
       }
@@ -3436,7 +3426,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Редактор за замовчуванням для «Відкрити за допомогою»"
+            "value" : "Стандартний редактор для «Відкрити за допомогою»"
           }
         }
       }
@@ -3446,7 +3436,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Системний"
+            "value" : "Стандартний"
           }
         }
       }
@@ -3517,6 +3507,70 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Файл ~/.ssh/config не знайдено."
+          }
+        }
+      }
+    },
+    "settings.conflict.ask" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Питати"
+          }
+        }
+      }
+    },
+    "settings.conflict.replace" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Заміняти"
+          }
+        }
+      }
+    },
+    "settings.conflict.keepBoth" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Both"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Залишати обидва"
+          }
+        }
+      }
+    },
+    "settings.conflict.skip" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропускати"
           }
         }
       }

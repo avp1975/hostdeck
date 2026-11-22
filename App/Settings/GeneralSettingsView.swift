@@ -24,18 +24,18 @@ struct GeneralSettingsView: View {
         .scrollDisabled(true)
     }
 
-    private func title(of action: ConflictAction) -> LocalizedStringKey {
+    private func title(of action: ConflictAction) -> LocalizedStringResource {
         switch action {
-        case .ask: "Ask"
-        case .replace: "Replace"
-        case .keepBoth: "Keep Both"
-        case .skip: "Skip"
+        case .ask: LocalizedStringResource("settings.conflict.ask", defaultValue: "Ask")
+        case .replace: LocalizedStringResource("settings.conflict.replace", defaultValue: "Replace")
+        case .keepBoth: LocalizedStringResource("settings.conflict.keepBoth", defaultValue: "Keep Both")
+        case .skip: LocalizedStringResource("settings.conflict.skip", defaultValue: "Skip")
         }
     }
 
     /// "System Default", the chosen app, a divider, "Choose…".
     private var editorPicker: some View {
-        let path = model.preferences.openWithAppPath
+        let path = model.preferences.openWithAppURL?.path
         let selection = Binding<EditorChoice>(
             get: { path == nil ? .system : .app },
             set: { choice in
