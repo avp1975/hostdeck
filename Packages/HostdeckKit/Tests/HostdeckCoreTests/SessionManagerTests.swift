@@ -30,6 +30,15 @@ import Testing
         #expect(manager.sessions[0].server == a)
     }
 
+    @Test func newSessionStartsWithHiddenDefault() async throws {
+        let manager = makeManager(FakeConnectionFactory())
+        await manager.connect(keyServer("a"), forceNew: false)
+        #expect(manager.sessions[0].showHidden == false)
+        manager.showHiddenByDefault = true
+        await manager.connect(keyServer("b"), forceNew: false)
+        #expect(manager.sessions[1].showHidden == true)
+    }
+
     @Test func forceNewOpensSecondTab() async throws {
         let factory = FakeConnectionFactory()
         let manager = makeManager(factory)
