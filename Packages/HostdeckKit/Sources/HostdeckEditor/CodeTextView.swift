@@ -9,7 +9,10 @@ import SwiftUI
 /// or `CodeEditor` in SwiftUI. Highlighting is incremental (see `TextStorageHighlighter`); texts
 /// over 5 MB (UTF-16 units) are shown without highlighting.
 public final class CodeTextView: NSTextView {
+    /// The font a new view starts with; `setFont(_:)` changes it per view.
     public static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+
+    private var editorFont = CodeTextView.font
 
     let highlighting: TextStorageHighlighter
     let lineStarts: LineStarts
@@ -72,15 +75,35 @@ public final class CodeTextView: NSTextView {
         return scrollView
     }
 
-    private static var baseParagraphStyle: NSParagraphStyle {
+    private var baseParagraphStyle: NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.tabStops = []
-        style.defaultTabInterval = 4 * (" " as NSString).size(withAttributes: [.font: font]).width
+        style.defaultTabInterval = 4 * (" " as NSString).size(withAttributes: [.font: editorFont]).width
         return style
     }
 
-    private static var baseAttributes: [NSAttributedString.Key: Any] {
-        [.font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: baseParagraphStyle]
+    private var baseAttributes: [NSAttributedString.Key: Any] {
+        [.font: editorFont, .foregroundColor: NSColor.textColor, .paragraphStyle: baseParagraphStyle]
+    }
+
+    /// Changes the font of the whole text and of what is typed next; tab stops (four spaces)
+    /// follow it, the selection and the highlighting colours stay, and the ruler re-measures.
+    public func setFont(_ newFont: NSFont) {
+        editorFont = newFont
+        font = newFont
+        let style = baseParagraphStyle
+        defaultParagraphStyle = style
+        if let storage = textStorage, storage.length > 0 {
+            let selection = selectedRange()
+            storage.beginEditing()
+            storage.addAttributes([.font: newFont, .paragraphStyle: style],
+                                  range: NSRange(location: 0, length: storage.length))
+            storage.endEditing()
+            setSelectedRange(selection)
+        }
+        typingAttributes = baseAttributes
+        lineNumbers?.fontDidChange()
+        needsDisplay = true
     }
 
     private func configure() {
@@ -106,12 +129,12 @@ public final class CodeTextView: NSTextView {
         mathExpressionCompletionType = .no
         writingToolsBehavior = .none
 
-        font = Self.font
+        font = editorFont
         textColor = .textColor
         backgroundColor = .textBackgroundColor
         drawsBackground = true
-        defaultParagraphStyle = Self.baseParagraphStyle
-        typingAttributes = Self.baseAttributes
+        defaultParagraphStyle = baseParagraphStyle
+        typingAttributes = baseAttributes
         textContainerInset = NSSize(width: 4, height: 4)
 
         // No wrapping: the view grows sideways and scrolls horizontally.
@@ -127,12 +150,12 @@ public final class CodeTextView: NSTextView {
         let caret = selectedRange().location
         guard let storage = textStorage else { return }
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length),
-                                  with: NSAttributedString(string: text, attributes: Self.baseAttributes))
+                                  with: NSAttributedString(string: text, attributes: baseAttributes))
         editorUndoManager.removeAllActions()
         updateLineNumbersIfNeeded()
         highlighting.rehighlightAll()
         setSelectedRange(NSRange(location: min(caret, storage.length), length: 0))
-        typingAttributes = Self.baseAttributes
+        typingAttributes = baseAttributes
     }
 
     // MARK: Line numbers

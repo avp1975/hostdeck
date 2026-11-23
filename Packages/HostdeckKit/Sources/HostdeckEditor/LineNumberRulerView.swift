@@ -120,6 +120,11 @@ final class LineNumberRulerView: NSRulerView {
         needsDisplay = true
     }
 
+    /// The text view's font changed: its line height moves the numbers' baseline.
+    func fontDidChange() {
+        linesDidChange()
+    }
+
     func thickness(forLines count: Int) -> CGFloat {
         let digits = max(String(count).count, 3)
         let digitWidth = ("8" as NSString).size(withAttributes: [.font: numberFont]).width

@@ -100,4 +100,41 @@ struct CodeTextViewTests {
         _ = window.firstResponder?.tryToPerform(#selector(CodeTextView.undo(_:)), with: nil)
         #expect(textView.string == "new")
     }
+
+    // MARK: Font
+
+    private func tabInterval(_ textView: CodeTextView) -> CGFloat {
+        (textView.defaultParagraphStyle?.defaultTabInterval) ?? 0
+    }
+
+    @Test func setFontChangesTextAndTyping() {
+        let textView = CodeTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        textView.setText("a\tb")
+        let menlo = NSFont(name: "Menlo-Regular", size: 16)!
+        textView.setFont(menlo)
+        let applied = textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        #expect(applied?.pointSize == 16)
+        #expect((textView.typingAttributes[.font] as? NSFont)?.pointSize == 16)
+        textView.setText("x")
+        #expect((textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == 16)
+    }
+
+    @Test func setFontKeepsText() {
+        let textView = CodeTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        textView.setText("hello\nworld")
+        textView.setSelectedRange(NSRange(location: 3, length: 4))
+        textView.setFont(NSFont(name: "Menlo-Regular", size: 18)!)
+        #expect(textView.string == "hello\nworld")
+        #expect(textView.selectedRange() == NSRange(location: 3, length: 4))
+    }
+
+    @Test func tabIntervalFollowsFont() {
+        let textView = CodeTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        textView.setText("a\tb")
+        let before = tabInterval(textView)
+        textView.setFont(NSFont.monospacedSystemFont(ofSize: 24, weight: .regular))
+        #expect(tabInterval(textView) > before)
+        let style = textView.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(style?.defaultTabInterval == tabInterval(textView))
+    }
 }
