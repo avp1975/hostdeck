@@ -1,5 +1,6 @@
 import AppKit
 import HostdeckCore
+import HostdeckEditor
 import HostdeckSSH
 import HostdeckTerminal
 import Observation
@@ -124,6 +125,9 @@ final class AppModel {
         quickLooks.preferredEditor = { [weak self] in self?.preferences.openWithAppURL }
         syncShowHiddenByDefault()
         syncTerminalFont()
+        syncEditorFont()
+        syncMaxParallelTransfers()
+        quickLooks.editorFont = { [weak self] in self?.preferredEditorFont ?? CodeTextView.font }
         autoImportSSHConfigIfNeeded()
     }
 
@@ -150,6 +154,35 @@ final class AppModel {
         }
         for terminal in terminalControllers.values where terminal.view.font != font {
             terminal.setFont(font)
+        }
+    }
+
+    /// The editor font the settings ask for.
+    var preferredEditorFont: NSFont {
+        TerminalController.preferredFont(name: preferences.editorFontName, size: preferences.editorFontSize)
+    }
+
+    /// Keeps every open editor window in the preferred font, now and after each change.
+    private func syncEditorFont() {
+        let font = withObservationTracking {
+            preferredEditorFont
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.syncEditorFont() }
+        }
+        quickLooks.applyEditorFont(font)
+    }
+
+    /// Keeps the parallel-transfer limit of new and open connections equal to the setting,
+    /// now and after each change.
+    private func syncMaxParallelTransfers() {
+        let limit = withObservationTracking {
+            preferences.maxParallelTransfers
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.syncMaxParallelTransfers() }
+        }
+        manager.maxParallelTransfers = limit
+        for session in manager.sessions where session.transfers.maxParallelFiles != limit {
+            session.transfers.maxParallelFiles = limit
         }
     }
 

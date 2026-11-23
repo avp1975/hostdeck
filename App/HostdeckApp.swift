@@ -27,7 +27,7 @@ struct HostdeckApp: App {
         .defaultSize(width: 640, height: 480)
         .windowResizability(.contentMinSize)
         Settings {
-            SettingsView()
+            SettingsView(updates: delegate.updates)
                 .environment(model)
         }
     }

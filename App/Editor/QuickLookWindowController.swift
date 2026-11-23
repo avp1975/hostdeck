@@ -16,6 +16,8 @@ final class QuickLookWindows {
     @ObservationIgnored private var controllers: [Key: QuickLookWindowController] = [:]
     /// The editor chosen in the settings (the default of "Open With…"), read when the menu opens.
     @ObservationIgnored var preferredEditor: () -> URL? = { nil }
+    /// The editor font chosen in the settings, read when a window creates its text view.
+    @ObservationIgnored var editorFont: () -> NSFont = { CodeTextView.font }
     /// The quick-look window that has the keyboard (also while one of its alerts has it): the
     /// menu's "Save" and "Close" act on it, and the file commands are off. nil = none.
     private(set) var keyController: QuickLookWindowController?
@@ -39,6 +41,11 @@ final class QuickLookWindows {
         let controller = QuickLookWindowController(item: item, session: session, registry: self)
         controllers[key] = controller
         controller.present(makeKey: makeKey)
+    }
+
+    /// Puts every open window's text in `font`.
+    func applyEditorFont(_ font: NSFont) {
+        for controller in controllers.values { controller.setEditorFont(font) }
     }
 
     /// Space: closes the file's window when it is in front of `mainWindow` and has no unsaved
@@ -233,7 +240,16 @@ final class QuickLookWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// The window's text view; weak, the view hierarchy owns it.
+    private weak var textView: CodeTextView?
+
+    func setEditorFont(_ font: NSFont) {
+        if textView?.font != font { textView?.setFont(font) }
+    }
+
     private func textViewCreated(_ textView: CodeTextView) {
+        self.textView = textView
+        if let font = registry?.editorFont() { setEditorFont(font) }
         // Not in the window yet: on the next turn, so typing goes to the text right away.
         Task { @MainActor [weak self, weak textView] in
             guard let window = self?.window, let textView, textView.window === window else { return }

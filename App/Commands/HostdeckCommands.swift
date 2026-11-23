@@ -49,7 +49,6 @@ struct HostdeckCommands: Commands {
             Button("Acknowledgements") { openWindow(id: AcknowledgementsWindow.windowID) }
             Divider()
             Button("Check for Updates…") { updates.checkNow() }
-            Toggle("Check for Updates Automatically", isOn: $updates.automatic)
         }
 
         // Edit ▸ Find for the editor windows (the text view's find bar). Only while one has the

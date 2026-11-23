@@ -1,9 +1,9 @@
 import AppKit
-import HostdeckCore
 import SwiftUI
 
 struct GeneralSettingsView: View {
     @Environment(AppModel.self) private var model
+    @Bindable var updates: UpdateController
 
     private enum EditorChoice: Hashable {
         case system, app, choose
@@ -13,24 +13,11 @@ struct GeneralSettingsView: View {
         @Bindable var preferences = model.preferences
         Form {
             Toggle("Show hidden files in new connections", isOn: $preferences.showHiddenFiles)
-            Picker("When a file already exists", selection: $preferences.conflictActionUpload) {
-                ForEach(ConflictAction.allCases, id: \.self) { action in
-                    Text(title(of: action)).tag(action)
-                }
-            }
+            Toggle("Check for Updates Automatically", isOn: $updates.automatic)
             editorPicker
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
-    }
-
-    private func title(of action: ConflictAction) -> LocalizedStringResource {
-        switch action {
-        case .ask: LocalizedStringResource("settings.conflict.ask", defaultValue: "Ask")
-        case .replace: LocalizedStringResource("settings.conflict.replace", defaultValue: "Replace")
-        case .keepBoth: LocalizedStringResource("settings.conflict.keepBoth", defaultValue: "Keep Both")
-        case .skip: LocalizedStringResource("settings.conflict.skip", defaultValue: "Skip")
-        }
     }
 
     /// "System Default", the chosen app, a divider, "Choose…".
