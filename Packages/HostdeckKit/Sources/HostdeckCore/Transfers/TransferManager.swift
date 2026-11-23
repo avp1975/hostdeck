@@ -207,8 +207,8 @@ public final class TransferManager {
 // MARK: - Engine
 
 /// Runs one job off the main actor: plans it, creates folders, settles conflicts and hands the
-/// files to child tasks (at most `TransferSlots.maxLimit` ahead; each also waits for one of the
-/// connection's slots, whose current limit decides how many files are really open).
+/// files to child tasks. The next file is prepared (conflict settled, name reserved) only once a
+/// slot of the connection is free, so a job is at most one file ahead and jobs take turns.
 struct TransferEngine: Sendable {
     enum Source: Sendable {
         case upload([URL])
@@ -290,7 +290,6 @@ struct TransferEngine: Sendable {
         let planPaths = Set(plan.entries.map { LocalPathRegistry.fold(Self.key($0.relative)) })
 
         await withTaskGroup(of: FileTransfer.Result.self) { group in
-            var running = 0
             entries: for entry in plan.entries {
                 if Task.isCancelled || progress.stop != nil {
                     cancelled = true
@@ -321,15 +320,6 @@ struct TransferEngine: Sendable {
                         failedFolders.insert(display)
                     }
                     continue
-                }
-
-                // Room first: the name is reserved right before the file starts.
-                if running >= TransferSlots.maxLimit, let result = await group.next() {
-                    running -= 1
-                    if result == .connectionLost {
-                        lost = true
-                        break entries
-                    }
                 }
 
                 // Conflicts: settled before the destination is opened.
@@ -395,8 +385,16 @@ struct TransferEngine: Sendable {
                     modified: entry.modified, permissions: entry.permissions,
                     fs: fs, local: local, progress: progress, slots: slots,
                     localPaths: localPaths, avoidPlainTemporary: temporaryClash)
+                // The slot is taken only now, so this job waits in line with at most one file; a
+                // finished or raised limit wakes it.
+                let held = await slots.acquire()
+                if !held || progress.stop != nil || Task.isCancelled {
+                    if held { slots.release() }
+                    if case .local(let url) = transfer.target { localPaths.releaseFinal(url) }
+                    cancelled = true
+                    break entries
+                }
                 group.addTask { await transfer.run() }
-                running += 1
             }
             if lost || cancelled { group.cancelAll() }
             for await result in group where result == .connectionLost {
@@ -457,9 +455,6 @@ private final class AnswerBox: Sendable {
 /// At most `limit` files open at once over all jobs of a connection. The limit can change while
 /// files run: a lower one waits for running files to finish, a higher one admits waiters at once.
 final class TransferSlots: Sendable {
-    /// The largest limit a user can choose; also how far a job plans ahead.
-    static let maxLimit = 10
-
     private struct State {
         var limit: Int
         var used = 0
@@ -911,11 +906,8 @@ struct FileTransfer: Sendable {
     func run() async -> Result {
         // The destination was reserved for this file; free once it is moved there (or not).
         defer { if case .local(let url) = target { localPaths.releaseFinal(url) } }
-        guard await slots.acquire() else { return .cancelled }
+        // The coordinator took the slot for this file; it is given back when the file ends.
         defer { slots.release() }
-        // A file that waited for its slot while another one found the connection gone or the job
-        // was stopped does not start.
-        if progress.stop != nil { return .cancelled }
         let id = progress.fileStarted(name)
         var planned = Int64(clamping: plannedSize)
         var transferred: Int64 = 0

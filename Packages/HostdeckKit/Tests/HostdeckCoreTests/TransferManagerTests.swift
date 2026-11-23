@@ -481,6 +481,7 @@ final class ConflictScript {
         let job = manager.download(items, to: fileURL("/dl"))
         #expect(await waitUntil { fs.openReaders == 1 })
         #expect(fs.openReaders == 1)
+        #expect(fs.peakOpenReaders == 1)
         manager.maxParallelFiles = 3
         #expect(manager.maxParallelFiles == 3)
         #expect(await waitUntil { fs.openReaders == 3 })
@@ -503,13 +504,43 @@ final class ConflictScript {
         let job = manager.download(items, to: fileURL("/dl"))
         #expect(await waitUntil { fs.openReaders == 2 })
         manager.maxParallelFiles = 1
+        // Both running files continue; the third does not start while either is still open.
+        var maxWhileLowered = 0
+        #expect(await waitUntil {
+            maxWhileLowered = max(maxWhileLowered, fs.openReaders)
+            return fs.openReaders == 0 || job.state == .finished
+        })
+        #expect(maxWhileLowered == 2)
         #expect(await waitDone(job))
         #expect(job.state == .finished)
-        // The third file waited until both running files were done.
         #expect(fs.peakOpenReaders == 2)
         for i in 0..<3 { #expect(local.content("/dl/f\(i).bin") == bytes(300_000, seed: UInt8(i))) }
         manager.maxParallelFiles = 0
         #expect(manager.maxParallelFiles == 1)
+    }
+
+    @Test func jobsTakeTurnsAtLimitOne() async throws {
+        let fs = FakeFileSystem()
+        fs.setListing("/srv", [])
+        for i in 0..<8 {
+            fs.setContent(bytes(100_000, seed: UInt8(i)), at: "/srv/a\(i).bin")
+            fs.setDelay(.read, "/srv/a\(i).bin", .milliseconds(150))
+        }
+        fs.setContent(bytes(100_000, seed: 9), at: "/srv/b.bin")
+        let local = InMemoryLocalFileSystem()
+        local.addDirectory("/dl1")
+        local.addDirectory("/dl2")
+        let manager = makeTransfers(fs, local, parallel: 1)
+        let items = try #require(fs.listing("/srv")).sorted { $0.name < $1.name }
+        let a = manager.download(items.filter { $0.name.hasPrefix("a") }, to: fileURL("/dl1"))
+        #expect(await waitUntil { fs.openReaders == 1 })
+        let b = manager.download(items.filter { $0.name == "b.bin" }, to: fileURL("/dl2"))
+        #expect(await waitDone(b))
+        // B got in after at most one more file of A.
+        let finishedA = (0..<8).count { local.content("/dl1/a\($0).bin") != nil }
+        #expect(finishedA <= 3)
+        #expect(await waitDone(a))
+        #expect(a.state == .finished)
     }
 
     @Test func uploadKeepsLocalPermissions() async throws {
