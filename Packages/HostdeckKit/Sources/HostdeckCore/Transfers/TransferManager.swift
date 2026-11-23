@@ -207,8 +207,9 @@ public final class TransferManager {
 // MARK: - Engine
 
 /// Runs one job off the main actor: plans it, creates folders, settles conflicts and hands the
-/// files to child tasks. The next file is prepared (conflict settled, name reserved) only once a
-/// slot of the connection is free, so a job is at most one file ahead and jobs take turns.
+/// files to child tasks. The coordinator settles the next file's conflict and reserves its name,
+/// then waits for a free slot of the connection before starting it, so a job is at most one file
+/// ahead and jobs take turns.
 struct TransferEngine: Sendable {
     enum Source: Sendable {
         case upload([URL])
@@ -284,6 +285,7 @@ struct TransferEngine: Sendable {
         var failedFolders: Set<String> = []
         var decisionForAll: ConflictDecision?
         var filesSeen = 0
+        var pending = 0
         let exact = work.exactName != nil
         // Every path of the plan, folded: a download's temporary name never takes the name of
         // another file of the same job (`x` and `x.hostdeck-download`).
@@ -395,6 +397,19 @@ struct TransferEngine: Sendable {
                     break entries
                 }
                 group.addTask { await transfer.run() }
+                pending += 1
+                progress.noteUndrained(pending)
+                // Finished children are read as they come, so a job with very many files does not
+                // keep every result. Beyond the limit at least one child has finished, so this only
+                // waits right after the limit was lowered.
+                while pending > slots.limit {
+                    guard let result = await group.next() else { break }
+                    pending -= 1
+                    if result == .connectionLost {
+                        lost = true
+                        break entries
+                    }
+                }
             }
             if lost || cancelled { group.cancelAll() }
             for await result in group where result == .connectionLost {

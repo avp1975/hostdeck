@@ -255,6 +255,7 @@ final class TransferProgress: Sendable {
         var active: [(id: Int, name: String)] = []
         var failures: [(name: String, message: String)] = []
         var stop: Stop?
+        var peakUndrained = 0
     }
 
     private let state = Mutex(State())
@@ -276,6 +277,14 @@ final class TransferProgress: Sendable {
     }
 
     var stop: Stop? { state.withLock { $0.stop } }
+
+    /// The most child results the job loop has held at once without reading them (tests assert
+    /// that finished results are drained while files are still being handed out).
+    var peakUndrained: Int { state.withLock { $0.peakUndrained } }
+
+    func noteUndrained(_ count: Int) {
+        state.withLock { $0.peakUndrained = max($0.peakUndrained, count) }
+    }
 
     /// The first reason wins (a drop during a cancel stays a cancel and vice versa).
     func requestStop(_ reason: Stop) {

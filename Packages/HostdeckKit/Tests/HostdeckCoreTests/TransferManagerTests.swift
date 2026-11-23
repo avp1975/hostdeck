@@ -493,9 +493,10 @@ final class ConflictScript {
     @Test func loweringLimitDoesNotInterrupt() async throws {
         let fs = FakeFileSystem()
         fs.setListing("/srv", [])
+        let delays: [Duration] = [.milliseconds(100), .seconds(1), .milliseconds(300)]
         for i in 0..<3 {
             fs.setContent(bytes(300_000, seed: UInt8(i)), at: "/srv/f\(i).bin")
-            fs.setDelay(.read, "/srv/f\(i).bin", .milliseconds(300))
+            fs.setDelay(.read, "/srv/f\(i).bin", delays[i])
         }
         let local = InMemoryLocalFileSystem()
         local.addDirectory("/dl")
@@ -504,19 +505,36 @@ final class ConflictScript {
         let job = manager.download(items, to: fileURL("/dl"))
         #expect(await waitUntil { fs.openReaders == 2 })
         manager.maxParallelFiles = 1
-        // Both running files continue; the third does not start while either is still open.
-        var maxWhileLowered = 0
+        // f0 finishes first and f1 keeps running: f2 must not open until f1 is closed.
+        #expect(await waitUntil { fs.openReaders == 1 })
+        var maxWhileF1Open = 0
         #expect(await waitUntil {
-            maxWhileLowered = max(maxWhileLowered, fs.openReaders)
+            maxWhileF1Open = max(maxWhileF1Open, fs.openReaders)
             return fs.openReaders == 0 || job.state == .finished
         })
-        #expect(maxWhileLowered == 2)
+        #expect(maxWhileF1Open == 1)
         #expect(await waitDone(job))
         #expect(job.state == .finished)
-        #expect(fs.peakOpenReaders == 2)
         for i in 0..<3 { #expect(local.content("/dl/f\(i).bin") == bytes(300_000, seed: UInt8(i))) }
         manager.maxParallelFiles = 0
         #expect(manager.maxParallelFiles == 1)
+    }
+
+    @Test func manyFilesDoNotPileUpFinishedResults() async throws {
+        let fs = FakeFileSystem()
+        fs.setListing("/srv", [])
+        for i in 0..<200 { fs.setContent(bytes(10, seed: UInt8(i % 200)), at: "/srv/f\(String(format: "%03d", i)).bin") }
+        let local = InMemoryLocalFileSystem()
+        local.addDirectory("/dl")
+        let manager = makeTransfers(fs, local, parallel: 3)
+        let items = try #require(fs.listing("/srv")).sorted { $0.name < $1.name }
+        let job = manager.download(items, to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        #expect(job.state == .finished)
+        #expect(job.transferredFiles == 200)
+        // Finished results are read while files are still being handed out.
+        #expect(job.progress.peakUndrained <= 3 + 1)
+        #expect(job.progress.peakUndrained >= 1)
     }
 
     @Test func jobsTakeTurnsAtLimitOne() async throws {

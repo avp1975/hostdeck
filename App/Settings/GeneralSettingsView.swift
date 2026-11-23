@@ -13,8 +13,8 @@ struct GeneralSettingsView: View {
         @Bindable var preferences = model.preferences
         Form {
             Toggle("Show hidden files in new connections", isOn: $preferences.showHiddenFiles)
-            Toggle("Check for Updates Automatically", isOn: $updates.automatic)
             editorPicker
+            Toggle("Check for updates automatically", isOn: $updates.automatic)
         }
         .formStyle(.grouped)
         .scrollDisabled(true)

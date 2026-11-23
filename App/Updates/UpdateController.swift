@@ -38,7 +38,7 @@ final class UpdateController {
         automatic = defaults.object(forKey: Key.automatic) as? Bool ?? true
     }
 
-    /// "Check for Updates Automatically".
+    /// "Check for updates automatically".
     var automatic: Bool {
         didSet { defaults.set(automatic, forKey: Key.automatic) }
     }

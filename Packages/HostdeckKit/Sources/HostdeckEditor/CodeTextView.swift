@@ -96,7 +96,7 @@ public final class CodeTextView: NSTextView {
         if let storage = textStorage, storage.length > 0 {
             let selection = selectedRange()
             storage.beginEditing()
-            storage.addAttributes([.font: newFont, .paragraphStyle: style],
+            storage.addAttributes([.paragraphStyle: style],
                                   range: NSRange(location: 0, length: storage.length))
             storage.endEditing()
             setSelectedRange(selection)
