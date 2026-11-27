@@ -85,3 +85,6 @@
 "only methods Hostdeck does not support yet, such as keyboard-interactive" = "only methods Hostdeck does not support yet, such as keyboard-interactive";
 "self-signed" = "self-signed";
 "“%@” — %@:%@" = "“%@” — %@:%@";
+"Today, %@" = "Today, %@";
+"Yesterday" = "Yesterday";
+"—" = "—";

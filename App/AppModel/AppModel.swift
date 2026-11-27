@@ -33,6 +33,8 @@ final class AppModel {
     let manager: SessionManager
     /// The settings window's values; `manager.showHiddenByDefault` follows `showHiddenFiles`.
     let preferences = Preferences()
+    /// When each saved server was last connected to.
+    let recentServers = RecentServers()
     let prompts: PromptCenter
     /// FTPS certificates the user chose to trust ("Trust"), per `host:port`.
     let certificates: CertificateTrustStore
@@ -309,7 +311,13 @@ final class AppModel {
         }
         let before = Set(manager.sessions.map(\.id))
         await manager.connect(server, forceNew: true, initialPassword: initialPassword)
-        return manager.sessions.contains { !before.contains($0.id) }
+        let opened = manager.sessions.first { !before.contains($0.id) }
+        // Only a connection the user started counts (not an automatic reconnect), and only for
+        // saved servers: a quick connect has a new id every time.
+        if let opened, opened.state == .connected, catalog?.tree.server(server.id) != nil {
+            recentServers.record(server.id)
+        }
+        return opened != nil
     }
 
     /// Quick connect from the search field: a server that is not saved anywhere, SFTP unless the
@@ -582,6 +590,7 @@ final class AppModel {
         do {
             try catalog.deleteServer(id)
             TerminalHeightStore(minimum: Double(TerminalSplitView.minPaneHeight)).forget(id)
+            recentServers.forget(id)
             syncAutoReconnect()
         } catch {
             alert = AppAlert(title: String(localized: "Could not delete the server"), message: UserFacing.message(error))
