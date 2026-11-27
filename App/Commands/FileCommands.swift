@@ -50,6 +50,9 @@ struct FileCommands: Commands {
             Button("New Folder") { browser?.newFolder() }
                 .keyboardShortcut(shortcut("n", [.command, .shift]))
                 .disabled(!(browser?.canOperate ?? false))
+            Button("New File") { browser?.newFile() }
+                .keyboardShortcut(shortcut("n", [.command, .option]))
+                .disabled(!(browser?.canOperate ?? false))
             Divider()
             Button("Import from SSH Config…") { model.importSSHConfigFromMenu() }
                 .disabled(!model.canEditCatalog)

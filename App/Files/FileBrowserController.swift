@@ -239,6 +239,25 @@ final class FileBrowserController {
         }
     }
 
+    /// ⌥⌘N: an empty "untitled.txt" ("untitled 2.txt", …), then its name is edited in place. The
+    /// file is not opened. The base name is plain ASCII so it is valid on any server encoding.
+    func newFile() {
+        guard canOperate else { return }
+        let folder = session.path
+        let name = UniqueName.next(for: "untitled.txt", existing: Set(session.items.map(\.name)))
+        Task {
+            do throws(RemoteError) {
+                try await session.createFile(name)
+                let id = RemotePath.join(folder, name)
+                guard session.path == folder, let created = session.items.first(where: { $0.id == id }) else { return }
+                setSelection([created], in: folder)
+                pendingEdit = id
+            } catch {
+                report(error, String(localized: "Could not create the file"))
+            }
+        }
+    }
+
     func beginRename() {
         guard canRename, let item = single else { return }
         pendingEdit = item.id

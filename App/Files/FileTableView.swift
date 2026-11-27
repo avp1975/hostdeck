@@ -752,6 +752,9 @@ extension FileTableView {
             menu.addItem(action(String(localized: "New Folder"), key: "n", modifiers: [.command, .shift], enabled: browser.canOperate) {
                 browser.newFolder()
             })
+            menu.addItem(action(String(localized: "New File"), key: "n", modifiers: [.command, .option], enabled: browser.canOperate) {
+                browser.newFile()
+            })
             menu.addItem(.separator())
             menu.addItem(action(String(localized: "Delete"), key: "\u{8}", enabled: browser.canDelete) { browser.requestDelete() })
         }
@@ -760,6 +763,9 @@ extension FileTableView {
             let browser = browser
             menu.addItem(action(String(localized: "New Folder"), key: "n", modifiers: [.command, .shift], enabled: browser.canOperate) {
                 browser.newFolder()
+            })
+            menu.addItem(action(String(localized: "New File"), key: "n", modifiers: [.command, .option], enabled: browser.canOperate) {
+                browser.newFile()
             })
             menu.addItem(action(String(localized: "Upload Here…"), key: "u", modifiers: [.command, .shift], enabled: browser.canUpload) {
                 browser.chooseAndUpload()

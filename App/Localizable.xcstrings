@@ -1721,6 +1721,36 @@
         }
       }
     },
+    "New File" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новий файл"
+          }
+        }
+      }
+    },
+    "Could not create the file" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося створити файл"
+          }
+        }
+      }
+    },
+    "New File (⌥⌘N)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новий файл (⌥⌘N)"
+          }
+        }
+      }
+    },
     "New Folder" : {
       "localizations" : {
         "uk" : {

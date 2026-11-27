@@ -269,6 +269,17 @@ public final class Session: Identifiable {
         try await thenRefresh { () async throws(RemoteError) in try await fs.mkdir(target) }
     }
 
+    /// Creates an empty file in the shown folder, never replacing an existing item
+    /// (`.alreadyExists`), then refreshes. Only a successful close means the file exists.
+    public func createFile(_ name: String) async throws(RemoteError) {
+        let fs = try connectedFileSystem()
+        let target = RemotePath.join(path, name)
+        try await thenRefresh { () async throws(RemoteError) in
+            let writer = try await fs.openWrite(target, mode: .createNew, permissions: nil)
+            try await writer.close()
+        }
+    }
+
     public func rename(_ item: RemoteItem, to newName: String) async throws(RemoteError) {
         let fs = try connectedFileSystem()
         let target = RemotePath.join(path, newName)

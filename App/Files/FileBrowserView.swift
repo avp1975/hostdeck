@@ -65,6 +65,9 @@ struct FileBrowserView: View {
             Button { browser.newFolder() } label: { Label("New Folder", systemImage: "folder.badge.plus") }
                 .help("New Folder (⇧⌘N)")
                 .disabled(!browser.canOperate)
+            Button { browser.newFile() } label: { Label("New File", systemImage: "doc.badge.plus") }
+                .help("New File (⌥⌘N)")
+                .disabled(!browser.canOperate)
             Button { browser.refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                 .help("Refresh (⌘R)")
                 .disabled(!browser.canOperate)
