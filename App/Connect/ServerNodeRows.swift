@@ -5,12 +5,15 @@ import SwiftUI
 /// stored in the catalog; rows can be dragged onto folders (into) or servers (before).
 struct ServerNodeRows: View {
     let node: ServerNode
+    /// Top-level folders get a little room above them so the groups read apart.
+    var isTopLevel = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
         switch node {
         case .server(let server):
             ServerRow(server: server)
+                .padding(.vertical, 2)
                 .tag(ConnectRow.node(server.id))
                 .id(server.id)
                 .modifier(TreeDragAndDrop(node: node))
@@ -21,10 +24,13 @@ struct ServerNodeRows: View {
                 }
             } label: {
                 FolderRow(folder: folder)
+                    .fontWeight(.medium)
+                    .padding(.vertical, 2)
                     .tag(ConnectRow.node(folder.id))
                     .id(folder.id)
                     .modifier(TreeDragAndDrop(node: node))
             }
+            .padding(.top, isTopLevel ? 6 : 0)
         }
     }
 

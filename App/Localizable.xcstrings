@@ -2341,6 +2341,16 @@
         }
       }
     },
+    "Servers" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервери"
+          }
+        }
+      }
+    },
     "Servers in the folder will move up one level." : {
       "localizations" : {
         "uk" : {

@@ -85,7 +85,7 @@ struct ConnectView: View {
                     }
             }
         }
-        .navigationTitle("Connect")
+        .navigationTitle("Servers")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -150,7 +150,7 @@ struct ConnectView: View {
                 }
             } else {
                 ForEach(model.tree.roots) { node in
-                    ServerNodeRows(node: node)
+                    ServerNodeRows(node: node, isTopLevel: true)
                 }
             }
         }
