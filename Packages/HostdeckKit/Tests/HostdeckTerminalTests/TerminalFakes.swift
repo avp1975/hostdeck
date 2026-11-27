@@ -57,7 +57,19 @@ final class StubConnection: RemoteConnection {
     private let fs = StubFileSystem()
     func fileSystem() async throws(RemoteError) -> RemoteFileSystem { fs }
     func transferFileSystem() async throws(RemoteError) -> RemoteFileSystem { fs }
-    func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell { shell }
+    /// While set, `openShell` waits for `releaseOpen()`.
+    private let gate = Mutex2<AsyncStream<Void>.Continuation>([])
+    private let gateStream = Mutex2<AsyncStream<Void>>([])
+    func holdOpen() {
+        let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
+        gateStream.append(stream)
+        gate.append(continuation)
+    }
+    func releaseOpen() { gate.value.last?.finish() }
+    func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell {
+        if let stream = gateStream.value.last { for await _ in stream {} }
+        return shell
+    }
     func keepAlive() async throws(RemoteError) {}
     var lastActivity: ContinuousClock.Instant? { nil }
     private let dropHandler = Mutex2<@Sendable () -> Void>([])

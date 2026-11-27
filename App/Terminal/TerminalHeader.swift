@@ -1,3 +1,4 @@
+import AppKit
 import HostdeckCore
 import HostdeckTerminal
 import SwiftUI
@@ -14,6 +15,7 @@ struct TerminalHeader: View {
     let onDrag: (CGFloat) -> Void
     let onDragEnd: () -> Void
     @Environment(AppModel.self) private var model
+    @State private var cursorPushed = false
 
     var body: some View {
         let focused = session.terminalFocused
@@ -26,7 +28,14 @@ struct TerminalHeader: View {
                 Text(text)
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            // The free area: the drag handle, with the vertical resize cursor.
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onHover { inside in
+                    if inside, !cursorPushed { NSCursor.resizeUpDown.push(); cursorPushed = true }
+                    if !inside, cursorPushed { NSCursor.pop(); cursorPushed = false }
+                }
+                .onDisappear { if cursorPushed { NSCursor.pop(); cursorPushed = false } }
             Button {
                 model.toggleTerminalMaximized()
             } label: {

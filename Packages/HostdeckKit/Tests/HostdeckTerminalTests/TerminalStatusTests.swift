@@ -63,19 +63,14 @@ import Testing
     }
 
     @Test func openingHasNoStatus() async throws {
-        let (_, session) = try await connected()
+        let (factory, session) = try await connected()
+        factory.connection.holdOpen()
         let task = Task { await session.openTerminal(cols: 80, rows: 24) }
-        // Observed while the open is in flight, or right after it when the stub is instant.
-        var sawOpening = false
-        for _ in 0..<50 where !task.isCancelled {
-            if session.isOpeningTerminal {
-                sawOpening = true
-                #expect(TerminalStatus(session: session, hasOpened: true) == .none)
-                break
-            }
-            await Task.yield()
-        }
+        try await waitUntil { session.isOpeningTerminal }
+        defer { factory.connection.releaseOpen() }
+        try #require(session.isOpeningTerminal)
+        #expect(TerminalStatus(session: session, hasOpened: true) == .none)
+        factory.connection.releaseOpen()
         await task.value
-        _ = sawOpening
     }
 }
