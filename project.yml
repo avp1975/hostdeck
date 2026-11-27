@@ -37,7 +37,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.avp1975.hostdeck
         PRODUCT_NAME: Hostdeck
-        MARKETING_VERSION: 0.3.0
+        MARKETING_VERSION: 0.4.0
         CURRENT_PROJECT_VERSION: 1
         MACOSX_DEPLOYMENT_TARGET: "15.0"
         SWIFT_VERSION: "6.0"
