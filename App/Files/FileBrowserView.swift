@@ -68,7 +68,17 @@ struct FileBrowserView: View {
             Button { browser.refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                 .help("Refresh (⌘R)")
                 .disabled(!browser.canOperate)
+            Toggle(isOn: terminalShown) { Label("Terminal", systemImage: "apple.terminal") }
+                .toggleStyle(.button)
+                .help(model.terminalUnavailableReason ?? String(localized: "Show or hide the terminal (⌃`)"))
+                .disabled(model.terminalSession == nil)
         }
+    }
+
+    private var terminalShown: Binding<Bool> {
+        Binding(
+            get: { session.terminalVisible && session.server.proto.supportsTerminal },
+            set: { if $0 != (session.terminalVisible && session.server.proto.supportsTerminal) { model.toggleTerminal() } })
     }
 
     /// "Delete “name”?" for one item, "Delete N items?" for several (plural variations in the catalog).

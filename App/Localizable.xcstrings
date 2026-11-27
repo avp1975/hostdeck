@@ -2381,6 +2381,16 @@
         }
       }
     },
+    "Show or hide the terminal (⌃`)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показати або сховати термінал (⌃`)"
+          }
+        }
+      }
+    },
     "Sign-in method" : {
       "localizations" : {
         "uk" : {
