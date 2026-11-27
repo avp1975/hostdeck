@@ -76,6 +76,13 @@ extension ServersTable {
     final class OutlineView: NSOutlineView {
         weak var coordinator: Coordinator?
 
+        /// Plain background below the last row: the rows' own views draw the alternating colours,
+        /// so the stripes end with the rows instead of filling the empty area.
+        override func drawBackground(inClipRect clipRect: NSRect) {
+            backgroundColor.setFill()
+            clipRect.fill()
+        }
+
         override func keyDown(with event: NSEvent) {
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if event.keyCode == 36 || event.keyCode == 76, flags.isEmpty || flags == .option {
@@ -84,6 +91,11 @@ extension ServersTable {
             }
             super.keyDown(with: event)
         }
+    }
+
+    /// A section header's row: no alternating stripe behind it.
+    final class HeaderRowView: NSTableRowView {
+        override func drawBackground(in dirtyRect: NSRect) {}
     }
 
     /// One row of the outline. A row that is still shown after the rows change keeps its
@@ -156,9 +168,8 @@ extension ServersTable {
             outline.allowsColumnResizing = true
             outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
             outline.autoresizesOutlineColumn = false
-            outline.indentationPerLevel = 16
+            outline.indentationPerLevel = 20
             outline.allowsTypeSelect = true
-            outline.floatsGroupRows = true
             outline.dataSource = self
             outline.delegate = self
             outline.target = self
@@ -290,23 +301,41 @@ extension ServersTable {
 
         // MARK: Rows and cells
 
-        func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
-            if case .header? = (item as? Node)?.row { return true }
-            return false
-        }
+        // Section headers are ordinary rows, not group rows: the system puts about 20 pt of
+        // extra space before every group row but the first, which left a wide empty band.
 
+        /// The first header sits at the top; a later one gets a little room above its text.
         func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
-            if case .header? = (item as? Node)?.row { return 26 }
-            return outlineView.rowHeight
+            guard let node = item as? Node, case .header = node.row else { return outlineView.rowHeight }
+            return node === roots.first ? 26 : 30
         }
 
-        func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
-            (item as? Node)?.row.isSelectable ?? false
+        func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+            if case .header? = (item as? Node)?.row { return HeaderRowView() }
+            return nil
+        }
+
+        /// Headers and the "Specify a user" row cannot be selected. A click on one keeps the
+        /// selection; ↑/↓ step over it to the next row that can be.
+        func outlineView(
+            _ outlineView: NSOutlineView, selectionIndexesForProposedSelection proposed: IndexSet
+        ) -> IndexSet {
+            guard let index = proposed.first else { return proposed }
+            if (outlineView.item(atRow: index) as? Node)?.row.isSelectable == true { return proposed }
+            guard NSApp.currentEvent?.type == .keyDown else { return outlineView.selectedRowIndexes }
+            let step = index >= outlineView.selectedRow ? 1 : -1
+            var row = index + step
+            while row >= 0, row < outlineView.numberOfRows {
+                if (outlineView.item(atRow: row) as? Node)?.row.isSelectable == true { return IndexSet(integer: row) }
+                row += step
+            }
+            return outlineView.selectedRowIndexes
         }
 
         func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
             guard let node = item as? Node else { return nil }
             if case .header(let title) = node.item.kind {
+                guard tableColumn?.identifier == Column.name.identifier else { return nil }
                 let cell = reuse(outlineView, "header") { ServersTableCells.HeaderCell() }
                 cell.textField?.stringValue = title
                 return cell

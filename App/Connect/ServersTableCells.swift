@@ -118,7 +118,7 @@ import AppKit
         }
     }
 
-    /// A section header ("Recent", "All Servers") across the whole row.
+    /// A section header ("Recent", "All Servers") in the Name column.
     final class HeaderCell: NSTableCellView {
         init() {
             super.init(frame: .zero)

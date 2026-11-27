@@ -82,7 +82,7 @@ struct ConnectView: View {
                 onMove: { moveSelection($0, in: content) },
                 onSubmit: { option in activate(selection ?? (isSearching ? content.selectableRows.first : nil), forceNew: option) },
                 sanitize: removingPassword,
-                height: 40)
+                isProminent: true)
                 .frame(maxWidth: 640)
                 .padding(.horizontal, 20)
                 .padding(.top, 16)

@@ -16,8 +16,9 @@ struct SearchField: NSViewRepresentable {
     /// the result at once (e.g. a password taken out of a pasted address), without waiting for a
     /// SwiftUI update that may never come when `text` ends up unchanged.
     var sanitize: (String) -> String = { $0 }
-    /// A taller field with larger text (the servers screen's search); nil = the standard large field.
-    var height: CGFloat?
+    /// The servers screen's search: larger text, and the extra-large control where the system has
+    /// one. The field keeps its own height: a frame taller than that draws a second box inside.
+    var isProminent = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -27,8 +28,8 @@ struct SearchField: NSViewRepresentable {
         let field = AutoFocusSearchField()
         field.placeholderString = placeholder
         field.controlSize = .large
-        field.font = .systemFont(ofSize: height == nil ? NSFont.systemFontSize(for: .large) : 17)
-        field.height = height
+        field.font = .systemFont(ofSize: isProminent ? 17 : NSFont.systemFontSize(for: .large))
+        if isProminent, #available(macOS 26, *) { field.controlSize = .extraLarge }
         field.delegate = context.coordinator
         field.stringValue = text
         return field
@@ -85,17 +86,6 @@ struct SearchField: NSViewRepresentable {
 
 /// Takes the keyboard focus when it appears in a window.
 private final class AutoFocusSearchField: NSSearchField {
-    /// Overrides the control's own height; the bezel stretches and the text stays centred.
-    var height: CGFloat? {
-        didSet { invalidateIntrinsicContentSize() }
-    }
-
-    override var intrinsicContentSize: NSSize {
-        var size = super.intrinsicContentSize
-        if let height { size.height = height }
-        return size
-    }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
