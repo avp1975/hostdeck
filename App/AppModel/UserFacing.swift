@@ -17,8 +17,8 @@ enum UserFacing {
             error.userMessage
         case let error as ServerTreeError:
             switch error {
-            case .moveIntoOwnDescendant: String(localized: "A folder cannot be moved into itself or into one of its subfolders.")
-            case .notFound: String(localized: "The server or folder was not found — it may already be deleted.")
+            case .moveIntoOwnDescendant: String(localized: "A group cannot be moved into itself or into one of its subgroups.")
+            case .notFound: String(localized: "The server or group was not found — it may already be deleted.")
             }
         case let error as CredentialStoreError:
             String(localized: "Keychain error (code \(error.status)).")

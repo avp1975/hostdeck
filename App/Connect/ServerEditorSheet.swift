@@ -263,7 +263,8 @@ struct ServerEditorSheet: View {
 
     /// An address in "Host" that carries more than a host fills the fields it names: user, host,
     /// port (by the scheme when it has none), protocol, start folder, password (hidden field only).
-    /// An empty "Name" becomes the host. An address that does not parse loses its password
+    /// An address pasted into "Name" is moved the same way and "Name" is cleared; an empty "Name"
+    /// stays empty (the list shows `user@host`). An address that does not parse loses its password
     /// (`ftp://u:pa/ss@h` → `ftp://u@h`, then recognised); anything else leaves the field as it is.
     private func recognizeAddress(in text: String, fromName: Bool = false) {
         guard let address = ServerAddress.parse(text) else {
@@ -287,8 +288,9 @@ struct ServerEditorSheet: View {
             password = secret
             usesKey = false
         }
-        // The name that held the address itself becomes the host as well as an empty one.
-        if fromName || trimmed(name).isEmpty { name = address.host }
+        // The address pasted into Name has moved to the other fields; an empty Name stays empty
+        // (the list then shows `user@host`).
+        if fromName { name = "" }
     }
 
     /// An address pasted into "Name" is recognised as one pasted into "Host"; one that does not parse but
@@ -306,6 +308,8 @@ struct ServerEditorSheet: View {
     }
 
     private func save() {
+        // Commit the field being edited, so what was typed just before Return is saved.
+        NSApp.keyWindow?.makeFirstResponder(nil)
         // Return in "Host" may reach the default button before the field's own submit.
         recognizeAddress(in: host)
         guard canSave else { return }

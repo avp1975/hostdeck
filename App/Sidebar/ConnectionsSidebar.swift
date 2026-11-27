@@ -3,8 +3,20 @@ import SwiftUI
 /// "Connections": only open sessions (they are the tabs); "＋ Connect… ⌘T" is pinned below them.
 struct ConnectionsSidebar: View {
     @Environment(AppModel.self) private var model
+    /// Height of the Connect row's content; follows the sidebar icon size (System Settings ▸
+    /// Appearance), which sets the size of the row's text and symbol.
+    @State private var contentHeight: CGFloat = 17
+    /// The sidebar list's own margins and the row's padding around its content.
+    private static let listPadding: CGFloat = 26
 
     var body: some View {
+        VStack(spacing: 0) {
+            sessionList
+            connectRow
+        }
+    }
+
+    private var sessionList: some View {
         List(selection: sessionSelection) {
             Section("Connections") {
                 ForEach(model.manager.sessions) { session in
@@ -15,7 +27,6 @@ struct ConnectionsSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom, spacing: 0) { connectRow }
     }
 
     /// Only a session can be selected in the list; the Connect row has its own one-row list.
@@ -37,16 +48,19 @@ struct ConnectionsSidebar: View {
                 Text("⌘T")
                     .foregroundStyle(.secondary)
             }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
             .tag(AppModel.SidebarItem.connect)
         }
         .listStyle(.sidebar)
         .scrollDisabled(true)
-        .frame(height: 52)
+        .scrollContentBackground(.hidden)
+        .frame(height: contentHeight + Self.listPadding)
+        .accessibilityLabel(Text("Connect"))
     }
 
     private var connectSelection: Binding<AppModel.SidebarItem?> {
         Binding(
-            get: { model.showingConnect ? .connect : nil },
+            get: { model.shownSession == nil ? .connect : nil },
             set: { if $0 == .connect { model.showConnect() } })
     }
 }

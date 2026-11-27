@@ -16,7 +16,7 @@ private struct QuickPassword {
     let host: String?
 }
 
-/// "Connect": search over saved servers, the folder tree, quick connect by an address
+/// The servers screen: search over saved servers, the group tree, quick connect by an address
 /// (`user@host[:port]`, `ftps://user@host/path`).
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
@@ -91,9 +91,9 @@ struct ConnectView: View {
                 Button {
                     model.newFolder(parent: contextFolder)
                 } label: {
-                    Label("New Folder", systemImage: "folder.badge.plus")
+                    Label("New Group", systemImage: "folder.badge.plus")
                 }
-                .help("New Folder")
+                .help("New Group")
                 .disabled(!model.canEditCatalog)
 
                 Button {
@@ -121,7 +121,7 @@ struct ConnectView: View {
             Button("Cancel", role: .cancel) {}
         } message: { node in
             if case .folder = node {
-                Text("Servers in the folder will move up one level.")
+                Text("Servers in the group will move up one level.")
             } else {
                 Text("The saved password or passphrase will also be removed from Keychain.")
             }
@@ -197,7 +197,7 @@ struct ConnectView: View {
         case nil:
             Button("New Server…") { model.newServer(parent: nil) }
                 .disabled(!model.canEditCatalog)
-            Button("New Folder") { model.newFolder(parent: nil) }
+            Button("New Group") { model.newFolder(parent: nil) }
                 .disabled(!model.canEditCatalog)
         }
     }
@@ -224,7 +224,7 @@ struct ConnectView: View {
         Divider()
         Group {
             Button("New Server…") { model.newServer(parent: folder.id) }
-            Button("New Folder") { model.newFolder(parent: folder.id) }
+            Button("New Group") { model.newFolder(parent: folder.id) }
             Button("Rename") { model.renameFolder(folder) }
             Divider()
             Button("Delete", role: .destructive) {
@@ -275,7 +275,7 @@ struct ConnectView: View {
         }
     }
 
-    /// Where "New Server" / "New Folder" put the new item: the selected folder, or the
+    /// Where "New Server" / "New Group" put the new item: the selected folder, or the
     /// selected server's folder; the root otherwise.
     private var contextFolder: UUID? {
         guard !isSearching, case .node(let id)? = selection else { return nil }
@@ -285,7 +285,7 @@ struct ConnectView: View {
 
     private var deleteTitle: String {
         switch pendingDelete {
-        case .folder(let folder, _)?: String(localized: "Delete the folder “\(folder.name)”?")
+        case .folder(let folder, _)?: String(localized: "Delete the group “\(folder.name)”?")
         case .server(let server)?: String(localized: "Delete the server “\(server.displayName)”?")
         case nil: ""
         }

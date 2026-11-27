@@ -21,6 +21,9 @@ struct TerminalSplitView: View {
 
     static let minFilesHeight: CGFloat = 120
     static let minTerminalHeight: CGFloat = 80
+    /// The least the terminal pane can be: the header, its divider line and the output.
+    /// The remembered `terminalHeight` is a pane height, so it is never below this.
+    static let minPaneHeight: CGFloat = TerminalHeader.height + 1 + minTerminalHeight
 
     var body: some View {
         // An FTP tab never shows the panel (`ServerProtocol.supportsTerminal`).
@@ -42,7 +45,9 @@ struct TerminalSplitView: View {
                             session: session, controller: controller,
                             onDrag: { translation in
                                 guard !maximized else { return }
-                                let start = dragStartHeight ?? terminalHeight
+                                // From the height the pane has now, so a remembered height that
+                                // did not fit leaves no dead zone.
+                                let start = dragStartHeight ?? divider.currentHeight() ?? terminalHeight
                                 dragStartHeight = start
                                 divider.setHeight(start - Double(translation))
                             },
@@ -63,6 +68,10 @@ struct TerminalSplitView: View {
 /// registers itself here, so a header drag and a divider drag share one remembered height.
 @MainActor final class DividerHandle {
     fileprivate var move: ((Double) -> Void)?
+    fileprivate var current: (() -> Double?)?
+
+    /// The terminal pane's height as shown now (nil while it is not in the split).
+    func currentHeight() -> Double? { current?() }
 
     /// Puts the divider where the terminal pane gets `height` points (kept within the minimums).
     func setHeight(_ height: Double) { move?(height) }
@@ -91,8 +100,9 @@ private struct SplitDividerControl: NSViewRepresentable {
         let coordinator = context.coordinator
         let binding = $height
         coordinator.storeHeight = { binding.wrappedValue = $0 }
-        coordinator.storedHeight = max(height, TerminalSplitView.minTerminalHeight)
+        coordinator.storedHeight = max(height, Double(TerminalSplitView.minPaneHeight))
         handle.move = { [weak coordinator] in coordinator?.move(toHeight: $0) }
+        handle.current = { [weak coordinator] in coordinator?.paneHeight }
         coordinator.update(visible: visible, maximized: maximized)
         if coordinator.split == nil, view.window != nil {
             DispatchQueue.main.async { [weak coordinator, weak view] in coordinator?.attach(near: view) }
@@ -157,6 +167,12 @@ private struct SplitDividerControl: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.apply() }
         }
 
+        /// The terminal pane's height as laid out now.
+        var paneHeight: Double? {
+            guard visible, !maximized, let pane = terminalPane else { return nil }
+            return Double(pane.frame.height)
+        }
+
         private var terminalPane: NSView? {
             guard let panes = split?.arrangedSubviews, panes.count == 2 else { return nil }
             return panes[1]
@@ -182,8 +198,8 @@ private struct SplitDividerControl: NSViewRepresentable {
         func move(toHeight requested: Double) {
             guard visible, !maximized, let split, split.arrangedSubviews.count == 2 else { return }
             let room = split.bounds.height - split.dividerThickness - TerminalSplitView.minFilesHeight
-            let height = min(max(requested, TerminalSplitView.minTerminalHeight),
-                             max(Double(room), TerminalSplitView.minTerminalHeight)).rounded()
+            let least = Double(TerminalSplitView.minPaneHeight)
+            let height = min(max(requested, least), max(Double(room), least)).rounded()
             applying = true
             split.setPosition(max(split.bounds.height - split.dividerThickness - CGFloat(height), 0), ofDividerAt: 0)
             applying = false
@@ -196,7 +212,7 @@ private struct SplitDividerControl: NSViewRepresentable {
             guard !applying, visible, !maximized, let split, let pane = terminalPane else { return }
             if byUser {
                 let height = Double(pane.frame.height.rounded())
-                guard height >= TerminalSplitView.minTerminalHeight else { return }
+                guard height >= Double(TerminalSplitView.minPaneHeight) else { return }
                 storedHeight = height
                 storeHeight?(height)
             } else if split.bounds.height != lastSplitHeight, abs(Double(pane.frame.height) - storedHeight) > 1 {

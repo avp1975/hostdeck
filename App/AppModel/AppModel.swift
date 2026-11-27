@@ -500,7 +500,7 @@ final class AppModel {
     }
 
     func setExpanded(_ id: UUID, _ expanded: Bool) {
-        mutateCatalog(String(localized: "Could not save the folder state")) { $0.setExpanded(id, expanded) }
+        mutateCatalog(String(localized: "Could not save the group state")) { $0.setExpanded(id, expanded) }
     }
 
     func newServer(parent: UUID?) {
@@ -589,11 +589,11 @@ final class AppModel {
 
     /// The folder's contents move one level up.
     func deleteFolder(_ id: UUID) {
-        guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the folder"), message: Self.catalogLockedMessage); return }
+        guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the group"), message: Self.catalogLockedMessage); return }
         do {
             try catalog.deleteFolder(id)
         } catch {
-            alert = AppAlert(title: String(localized: "Could not delete the folder"), message: UserFacing.message(error))
+            alert = AppAlert(title: String(localized: "Could not delete the group"), message: UserFacing.message(error))
         }
     }
 

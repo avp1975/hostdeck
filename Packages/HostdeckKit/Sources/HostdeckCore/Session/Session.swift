@@ -51,6 +51,11 @@ public final class Session: Identifiable {
     public internal(set) var shell: RemoteShell?
     /// Why there is no shell (refused, exited, connection lost); nil while one is open.
     public internal(set) var terminalNotice: String?
+    /// Opening the shell failed (refused, or a command that cannot run): the notice then
+    /// explains why, unlike the notice of a shell that simply ended.
+    public var terminalOpenFailed: Bool {
+        shell == nil && terminalNotice != nil && terminalNotice != Self.shellExitedNotice
+    }
     /// A shell is being opened (`openTerminal` ignores further calls until it finishes).
     public private(set) var isOpeningTerminal = false
     /// The terminal panel is shown under the files.

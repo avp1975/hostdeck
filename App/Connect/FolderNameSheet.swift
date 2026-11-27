@@ -1,7 +1,7 @@
 import HostdeckCore
 import SwiftUI
 
-/// "New Folder" / "Rename" for a folder of saved servers.
+/// "New Group" / "Rename" for a group of saved servers.
 struct FolderNameSheet: View {
     let request: FolderNameRequest
     @Environment(AppModel.self) private var model
@@ -11,7 +11,7 @@ struct FolderNameSheet: View {
     init(request: FolderNameRequest) {
         self.request = request
         switch request.mode {
-        case .create: _name = State(initialValue: String(localized: "New Folder"))
+        case .create: _name = State(initialValue: String(localized: "New Group"))
         case .rename(_, let currentName): _name = State(initialValue: currentName)
         }
     }
@@ -24,7 +24,7 @@ struct FolderNameSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(isCreate ? String(localized: "New Folder") : String(localized: "Rename Folder"))
+            Text(isCreate ? String(localized: "New Group") : String(localized: "Rename Group"))
                 .font(.headline)
             TextField("Name", text: $name)
                 .textFieldStyle(.roundedBorder)
@@ -41,7 +41,7 @@ struct FolderNameSheet: View {
         .padding(20)
         .frame(width: 340)
         .alert(
-            "Could not save the folder",
+            "Could not save the group",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } }),
             presenting: error
         ) { _ in

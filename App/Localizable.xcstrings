@@ -307,12 +307,12 @@
         }
       }
     },
-    "A folder cannot be moved into itself or into one of its subfolders." : {
+    "A group cannot be moved into itself or into one of its subgroups." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Папку не можна перемістити в неї саму або в одну з її підпапок."
+            "value" : "Групу не можна перемістити в неї саму або в одну з її підгруп."
           }
         }
       }
@@ -799,12 +799,12 @@
         }
       }
     },
-    "Could not delete the folder" : {
+    "Could not delete the group" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не вдалося видалити папку"
+            "value" : "Не вдалося видалити групу"
           }
         }
       }
@@ -899,22 +899,22 @@
         }
       }
     },
-    "Could not save the folder" : {
+    "Could not save the group" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не вдалося зберегти папку"
+            "value" : "Не вдалося зберегти групу"
           }
         }
       }
     },
-    "Could not save the folder state" : {
+    "Could not save the group state" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не вдалося зберегти стан папки"
+            "value" : "Не вдалося зберегти стан групи"
           }
         }
       }
@@ -1041,12 +1041,12 @@
         }
       }
     },
-    "Delete the folder “%@”?" : {
+    "Delete the group “%@”?" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Видалити папку «%@»?"
+            "value" : "Видалити групу «%@»?"
           }
         }
       }
@@ -1741,6 +1741,16 @@
         }
       }
     },
+    "New Group" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нова група"
+          }
+        }
+      }
+    },
     "New Server" : {
       "localizations" : {
         "uk" : {
@@ -2221,12 +2231,12 @@
         }
       }
     },
-    "Rename Folder" : {
+    "Rename Group" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Перейменувати папку"
+            "value" : "Перейменувати групу"
           }
         }
       }
@@ -2341,12 +2351,12 @@
         }
       }
     },
-    "Servers in the folder will move up one level." : {
+    "Servers in the group will move up one level." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Сервери з папки буде переміщено на рівень вище."
+            "value" : "Сервери з групи перемістяться на рівень вище."
           }
         }
       }
@@ -2721,12 +2731,12 @@
         }
       }
     },
-    "The server or folder was not found — it may already be deleted." : {
+    "The server or group was not found — it may already be deleted." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Сервер або папку не знайдено — можливо, їх уже видалено."
+            "value" : "Сервер або групу не знайдено — можливо, їх уже видалено."
           }
         }
       }
@@ -3481,12 +3491,12 @@
         }
       }
     },
-    "Import servers from ~/.ssh/config into the folder “SSH Config”." : {
+    "Import servers from ~/.ssh/config into the group “SSH Config”." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Імпортувати сервери з ~/.ssh/config до папки «SSH Config»."
+            "value" : "Імпортувати сервери з ~/.ssh/config до групи «SSH Config»."
           }
         }
       }

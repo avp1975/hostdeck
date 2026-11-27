@@ -8,7 +8,7 @@ struct SSHConfigSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Text("Import servers from ~/.ssh/config into the folder “SSH Config”.")
+                Text("Import servers from ~/.ssh/config into the group “SSH Config”.")
                     .foregroundStyle(.secondary)
                 Button("Import Now") { outcome = model.importSSHConfig() }
                     .disabled(!model.canEditCatalog)

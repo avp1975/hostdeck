@@ -66,7 +66,11 @@ final class StubConnection: RemoteConnection {
         gate.append(continuation)
     }
     func releaseOpen() { gate.value.last?.finish() }
+    /// When set, `openShell` fails with it.
+    private let failure = Mutex2<RemoteError>([])
+    func failOpen(with error: RemoteError) { failure.append(error) }
     func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell {
+        if let error = failure.value.last { throw error }
         if let stream = gateStream.value.last { for await _ in stream {} }
         return shell
     }

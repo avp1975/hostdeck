@@ -248,8 +248,14 @@ public final class HostdeckTerminalView: TerminalView {
 
     /// The text background with a little of the text colour mixed in, so the output is told
     /// apart from the file list in both themes (dynamic: follows the appearance).
-    public static let backgroundColor = NSColor(name: nil) { _ in
-        NSColor.textBackgroundColor.blended(withFraction: 0.05, of: .labelColor) ?? .textBackgroundColor
+    public static let backgroundColor = NSColor(name: nil) { appearance in
+        var result = NSColor.textBackgroundColor
+        // Resolved in the asking appearance, so SwiftUI's padding and SwiftTerm agree.
+        appearance.performAsCurrentDrawingAppearance {
+            result = NSColor.textBackgroundColor.blended(withFraction: 0.05, of: .textColor)
+                ?? .textBackgroundColor
+        }
+        return result
     }
 
     private static func resolved(_ color: NSColor) -> NSColor {

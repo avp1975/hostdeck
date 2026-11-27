@@ -15,27 +15,25 @@ struct TerminalHeader: View {
     let onDrag: (CGFloat) -> Void
     let onDragEnd: () -> Void
     @Environment(AppModel.self) private var model
-    @State private var cursorPushed = false
 
     var body: some View {
         let focused = session.terminalFocused
         let status = TerminalStatus(session: session, hasOpened: controller.hasOpened)
         HStack(spacing: 6) {
             Image(systemName: "apple.terminal")
+                .accessibilityHidden(true)
             Text("Terminal")
                 .fontWeight(.medium)
             if let text = status.text {
                 Text(text)
                     .foregroundStyle(.secondary)
             }
-            // The free area: the drag handle, with the vertical resize cursor.
+            // The free area: the drag handle, with the vertical resize cursor (not while
+            // maximized: there is nothing to resize then).
             Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onHover { inside in
-                    if inside, !cursorPushed { NSCursor.resizeUpDown.push(); cursorPushed = true }
-                    if !inside, cursorPushed { NSCursor.pop(); cursorPushed = false }
-                }
-                .onDisappear { if cursorPushed { NSCursor.pop(); cursorPushed = false } }
+                .contentShape(Rectangle())
+                .pointerStyle(session.terminalMaximized ? nil : .rowResize)
             Button {
                 model.toggleTerminalMaximized()
             } label: {
@@ -58,13 +56,12 @@ struct TerminalHeader: View {
         .foregroundStyle(focused ? .primary : .secondary)
         .padding(.horizontal, 8)
         .frame(height: Self.height)
-        .background(focused ? Color.primary.opacity(0.10) : Color.primary.opacity(0.04))
+        .background(focused ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.quinary))
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { onDrag($0.translation.height) }
                 .onEnded { _ in onDragEnd() })
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Terminal"))
     }
 }

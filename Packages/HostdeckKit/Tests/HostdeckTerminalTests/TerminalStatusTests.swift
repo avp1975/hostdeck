@@ -73,4 +73,15 @@ import Testing
         factory.connection.releaseOpen()
         await task.value
     }
+
+    @Test func failedOpenHasNoStatus() async throws {
+        let (factory, session) = try await connected()
+        factory.connection.failOpen(with: .shellUnavailable(reason: "PTY allocation disabled"))
+        await session.openTerminal(cols: 80, rows: 24)
+        try #require(session.shell == nil)
+        try #require(session.state == .connected)
+        try #require(session.terminalNotice != nil)
+        // The panel already explains the refusal.
+        #expect(TerminalStatus(session: session, hasOpened: true) == .none)
+    }
 }
