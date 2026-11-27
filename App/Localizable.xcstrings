@@ -3656,6 +3656,36 @@
           }
         }
       }
+    },
+    "Maximize Terminal (⇧⌘↩)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Розгорнути термінал (⇧⌘↩)"
+          }
+        }
+      }
+    },
+    "Restore Terminal (⇧⌘↩)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відновити термінал (⇧⌘↩)"
+          }
+        }
+      }
+    },
+    "Hide Terminal (⌃`)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сховати термінал (⌃`)"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

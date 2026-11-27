@@ -239,11 +239,17 @@ public final class HostdeckTerminalView: TerminalView {
     private func applySystemColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             nativeForegroundColor = Self.resolved(.textColor)
-            nativeBackgroundColor = Self.resolved(.textBackgroundColor)
+            nativeBackgroundColor = Self.resolved(Self.backgroundColor)
             selectedTextBackgroundColor = Self.resolved(.selectedTextBackgroundColor)
             selectedTextForegroundColor = Self.resolved(.selectedTextColor)
             caretColor = Self.resolved(.controlAccentColor)
         }
+    }
+
+    /// The text background with a little of the text colour mixed in, so the output is told
+    /// apart from the file list in both themes (dynamic: follows the appearance).
+    public static let backgroundColor = NSColor(name: nil) { _ in
+        NSColor.textBackgroundColor.blended(withFraction: 0.05, of: .labelColor) ?? .textBackgroundColor
     }
 
     private static func resolved(_ color: NSColor) -> NSColor {
@@ -266,9 +272,9 @@ public struct TerminalPanel: View {
 
     public var body: some View {
         TerminalHost(controller: controller)
-            .padding(.leading, 6)
-            .padding(.top, 2)
-            .background(Color(nsColor: .textBackgroundColor))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: HostdeckTerminalView.backgroundColor))
             .overlay {
                 if session.shell == nil {
                     NoShellOverlay(session: session, controller: controller)

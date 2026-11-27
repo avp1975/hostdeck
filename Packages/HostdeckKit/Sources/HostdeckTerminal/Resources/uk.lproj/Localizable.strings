@@ -6,3 +6,5 @@
 "Opening terminal…" = "Відкриття термінала…";
 "or ↩ in the terminal panel" = "або ↩ на панелі термінала";
 "— connection restored —" = "— з’єднання відновлено —";
+"no connection" = "немає з’єднання";
+"session ended" = "сеанс завершено";

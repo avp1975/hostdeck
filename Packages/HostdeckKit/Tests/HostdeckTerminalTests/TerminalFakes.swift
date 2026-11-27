@@ -7,7 +7,16 @@ final class RecordingShell: RemoteShell {
     let output: AsyncStream<[UInt8]>
     private let state = Mutex2<(cols: Int, rows: Int)>([])
 
-    init() { output = AsyncStream { _ in } }
+    private let continuation: AsyncStream<[UInt8]>.Continuation
+
+    init() {
+        let (stream, continuation) = AsyncStream.makeStream(of: [UInt8].self)
+        output = stream
+        self.continuation = continuation
+    }
+
+    /// The shell ends (the user typed `exit`).
+    func finish() { continuation.finish() }
 
     var resizes: [(cols: Int, rows: Int)] { state.value }
     func write(_ bytes: [UInt8]) async throws(RemoteError) {}
@@ -51,7 +60,10 @@ final class StubConnection: RemoteConnection {
     func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell { shell }
     func keepAlive() async throws(RemoteError) {}
     var lastActivity: ContinuousClock.Instant? { nil }
-    func setOnDisconnect(_ handler: @escaping @Sendable () -> Void) {}
+    private let dropHandler = Mutex2<@Sendable () -> Void>([])
+    func setOnDisconnect(_ handler: @escaping @Sendable () -> Void) { dropHandler.append(handler) }
+    /// The connection drops by itself.
+    func drop() { dropHandler.value.last?() }
     func close() async {}
 }
 

@@ -15,6 +15,9 @@ struct TerminalSplitView: View {
     let session: Session
     @Environment(AppModel.self) private var model
     @AppStorage("terminalHeight") private var terminalHeight = 220.0
+    @State private var divider = DividerHandle()
+    /// The pane's height when the current header drag began.
+    @State private var dragStartHeight: Double?
 
     static let minFilesHeight: CGFloat = 120
     static let minTerminalHeight: CGFloat = 80
@@ -29,17 +32,40 @@ struct TerminalSplitView: View {
                     minHeight: maximized ? 0 : Self.minFilesHeight,
                     maxHeight: maximized ? 0 : .infinity)
                 .accessibilityHidden(maximized)
-                .background(SplitDividerControl(visible: visible, maximized: maximized, height: $terminalHeight))
+                .background(SplitDividerControl(
+                    visible: visible, maximized: maximized, height: $terminalHeight, handle: divider))
             Group {
                 if visible {
-                    TerminalPanel(session: session, controller: model.terminal(for: session))
-                        .frame(minHeight: Self.minTerminalHeight, maxHeight: .infinity)
+                    let controller = model.terminal(for: session)
+                    VStack(spacing: 0) {
+                        TerminalHeader(
+                            session: session, controller: controller,
+                            onDrag: { translation in
+                                guard !maximized else { return }
+                                let start = dragStartHeight ?? terminalHeight
+                                dragStartHeight = start
+                                divider.setHeight(start - Double(translation))
+                            },
+                            onDragEnd: { dragStartHeight = nil })
+                        Divider()
+                        TerminalPanel(session: session, controller: controller)
+                            .frame(minHeight: Self.minTerminalHeight, maxHeight: .infinity)
+                    }
                 } else {
                     Color.clear.frame(height: 0)
                 }
             }
         }
     }
+}
+
+/// How the terminal header moves the divider: the coordinator of `SplitDividerControl`
+/// registers itself here, so a header drag and a divider drag share one remembered height.
+@MainActor final class DividerHandle {
+    fileprivate var move: ((Double) -> Void)?
+
+    /// Puts the divider where the terminal pane gets `height` points (kept within the minimums).
+    func setHeight(_ height: Double) { move?(height) }
 }
 
 /// Drives the `NSSplitView` behind the enclosing `VSplitView`, which SwiftUI gives no API for:
@@ -50,6 +76,7 @@ private struct SplitDividerControl: NSViewRepresentable {
     let visible: Bool
     let maximized: Bool
     @Binding var height: Double
+    let handle: DividerHandle
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -65,6 +92,7 @@ private struct SplitDividerControl: NSViewRepresentable {
         let binding = $height
         coordinator.storeHeight = { binding.wrappedValue = $0 }
         coordinator.storedHeight = max(height, TerminalSplitView.minTerminalHeight)
+        handle.move = { [weak coordinator] in coordinator?.move(toHeight: $0) }
         coordinator.update(visible: visible, maximized: maximized)
         if coordinator.split == nil, view.window != nil {
             DispatchQueue.main.async { [weak coordinator, weak view] in coordinator?.attach(near: view) }
@@ -148,6 +176,20 @@ private struct SplitDividerControl: NSViewRepresentable {
             let position = split.bounds.height - split.dividerThickness - CGFloat(storedHeight)
             split.setPosition(max(position, 0), ofDividerAt: 0)
             lastSplitHeight = split.bounds.height
+        }
+
+        /// A drag of the terminal header: the same effect as dragging the divider.
+        func move(toHeight requested: Double) {
+            guard visible, !maximized, let split, split.arrangedSubviews.count == 2 else { return }
+            let room = split.bounds.height - split.dividerThickness - TerminalSplitView.minFilesHeight
+            let height = min(max(requested, TerminalSplitView.minTerminalHeight),
+                             max(Double(room), TerminalSplitView.minTerminalHeight)).rounded()
+            applying = true
+            split.setPosition(max(split.bounds.height - split.dividerThickness - CGFloat(height), 0), ofDividerAt: 0)
+            applying = false
+            lastSplitHeight = split.bounds.height
+            storedHeight = height
+            storeHeight?(height)
         }
 
         private func subviewsResized(byUser: Bool) {
