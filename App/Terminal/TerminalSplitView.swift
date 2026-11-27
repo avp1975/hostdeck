@@ -166,6 +166,7 @@ private struct SplitDividerControl: NSViewRepresentable {
         }
 
         func detach() {
+            terminalPane?.alphaValue = 1
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
             split = nil
@@ -176,8 +177,21 @@ private struct SplitDividerControl: NSViewRepresentable {
             self.visible = visible
             self.maximized = maximized
             settling = visible && !maximized
-            // After SwiftUI has put the new pane contents and sizes in place.
-            DispatchQueue.main.async { [weak self] in self?.apply() }
+            if settling {
+                // The pane must not be seen at the size SwiftUI's layout gives it first: keep it
+                // transparent until the divider is where it belongs, and place it right now, in
+                // the same pass, as far as the new contents allow.
+                terminalPane?.alphaValue = 0
+                apply()
+            } else {
+                terminalPane?.alphaValue = 1
+            }
+            // Again after SwiftUI has put the new pane contents and sizes in place; this one
+            // always shows the pane.
+            DispatchQueue.main.async { [weak self] in
+                self?.apply()
+                self?.terminalPane?.alphaValue = 1
+            }
         }
 
         /// The terminal pane's height as laid out now.
@@ -211,6 +225,12 @@ private struct SplitDividerControl: NSViewRepresentable {
             }
         }
 
+        /// The remembered height, as far as the split has room for it.
+        private func expectedHeight(in split: NSSplitView) -> Double {
+            let room = Double(split.bounds.height - split.dividerThickness - TerminalSplitView.minFilesHeight)
+            return min(storedHeight, max(room, Double(TerminalSplitView.minPaneHeight)))
+        }
+
         /// A drag of the terminal header: the same effect as dragging the divider.
         func move(toHeight requested: Double) {
             guard visible, !maximized, let split, split.arrangedSubviews.count == 2 else { return }
@@ -229,7 +249,7 @@ private struct SplitDividerControl: NSViewRepresentable {
             guard !applying, visible, !maximized, let split, let pane = terminalPane else { return }
             if settling {
                 // The pane came back at a size of the layout's choosing: put it at the remembered one.
-                if abs(Double(pane.frame.height) - storedHeight) > 1 {
+                if abs(Double(pane.frame.height) - expectedHeight(in: split)) > 1 {
                     DispatchQueue.main.async { [weak self] in self?.apply() }
                 }
             } else if byUser {
@@ -237,8 +257,9 @@ private struct SplitDividerControl: NSViewRepresentable {
                 guard height >= Double(TerminalSplitView.minPaneHeight) else { return }
                 storedHeight = height
                 storeHeight?(height)
-            } else if split.bounds.height != lastSplitHeight, abs(Double(pane.frame.height) - storedHeight) > 1 {
-                // The window was resized: the files take the change, the terminal keeps its height.
+            } else if abs(Double(pane.frame.height) - expectedHeight(in: split)) > 1 {
+                // A layout pass (the window was resized, the files changed) moved the divider
+                // without the user: the files take the change, the terminal keeps its height.
                 lastSplitHeight = split.bounds.height
                 DispatchQueue.main.async { [weak self] in self?.apply() }
             }
