@@ -88,3 +88,5 @@
 "Today, %@" = "Сьогодні, %@";
 "Yesterday" = "Учора";
 "—" = "—";
+"%lld of %lld selected" = "Вибрано %lld з %lld";
+"hidden files shown" = "показано приховані файли";

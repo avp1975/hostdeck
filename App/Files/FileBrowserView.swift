@@ -10,20 +10,39 @@ struct FileBrowserView: View {
 
     var body: some View {
         let browser = model.browser(for: session)
-        FileTableView(
-            browser: browser,
-            token: FileListToken(browser),
-            selection: browser.selectedIDs,
-            pendingEdit: browser.pendingEdit)
-            .overlay {
-                if isEmpty {
-                    Text("Folder is empty")
-                        .foregroundStyle(.secondary)
-                        .allowsHitTesting(false)
+        VStack(spacing: 0) {
+            FileTableView(
+                browser: browser,
+                token: FileListToken(browser),
+                selection: browser.selectedIDs,
+                pendingEdit: browser.pendingEdit)
+                .overlay {
+                    if isEmpty {
+                        Text("Folder is empty")
+                            .foregroundStyle(.secondary)
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
+            Divider()
+            statusLine(browser)
+        }
             .toolbar { toolbar(browser) }
             .background(DeleteConfirmation(browser: browser, isPending: browser.pendingDelete != nil))
+    }
+
+    /// "12 items", or "2 of 12 selected · 3 MB"; " · hidden files shown" while they are shown.
+    private func statusLine(_ browser: FileBrowserController) -> some View {
+        let summary = FolderSummary(
+            visible: session.items.filter { session.showHidden || !$0.isHidden },
+            selected: browser.selectedItems,
+            showHidden: session.showHidden)
+        return Text(summary.text { FileTableView.Style.sizeText($0) })
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
     }
 
     /// Cheap: stops at the first visible item.

@@ -88,3 +88,5 @@
 "Today, %@" = "Today, %@";
 "Yesterday" = "Yesterday";
 "—" = "—";
+"%lld of %lld selected" = "%lld of %lld selected";
+"hidden files shown" = "hidden files shown";

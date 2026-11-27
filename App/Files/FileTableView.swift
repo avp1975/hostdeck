@@ -207,6 +207,13 @@ extension FileTableView {
         /// A drag of rows started during the current mouse-down (then the click is no rename).
         var startedDrag = false
 
+        /// Plain background below the last row: the rows' own views draw the alternating colours,
+        /// so the stripes end with the rows instead of filling the empty area.
+        override func drawBackground(inClipRect clipRect: NSRect) {
+            backgroundColor.setFill()
+            clipRect.fill()
+        }
+
         override func keyDown(with event: NSEvent) {
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if (event.keyCode == 36 || event.keyCode == 76), flags.isEmpty {
@@ -293,9 +300,9 @@ extension FileTableView {
                 tableColumn.minWidth = column.minWidth
                 tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: true)
                 if column == .size { tableColumn.headerCell.alignment = .right }
-                // "Permissions" and "Owner" are off until shown from the header menu. Set before
-                // `autosaveName`, which then applies what the user saved.
-                tableColumn.isHidden = column.isHideable
+                // "Owner" is off until shown from the header menu. Set before `autosaveName`,
+                // which then applies what the user saved.
+                tableColumn.isHidden = column == .owner
                 table.addTableColumn(tableColumn)
             }
             table.style = .fullWidth
@@ -322,8 +329,9 @@ extension FileTableView {
             headerMenu.autoenablesItems = false
             table.headerView?.menu = headerMenu
             // Widths, order and hidden columns are remembered between launches.
-            // ".v2": column state saved before the extra columns became hidden by default is ignored.
-            table.autosaveName = "HostdeckFileTable.v2"
+            // ".v3": column state saved while "Permissions" was hidden by default is ignored, so
+            // it shows once for everyone (widths and order reset).
+            table.autosaveName = "HostdeckFileTable.v3"
             table.autosaveTableColumns = true
             table.sortDescriptors = [NSSortDescriptor(key: browser.sort.key.rawValue, ascending: browser.sort.ascending)]
             self.table = table
