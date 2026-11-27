@@ -141,7 +141,8 @@ private struct SplitDividerControl: NSViewRepresentable {
         /// True from showing the panel until its first placement has settled: the layout
         /// passes of the pane coming back are not the user's doing and never change the height.
         private var settling = false
-        private var lastSplitHeight: CGFloat = 0
+        /// The pane currently faded out, so it is restored even if the split's subviews change.
+        private weak var fadedPane: NSView?
         private var observer: NSObjectProtocol?
 
         /// The nearest horizontal-divider split view above `view` (the sidebar's split is vertical).
@@ -166,7 +167,7 @@ private struct SplitDividerControl: NSViewRepresentable {
         }
 
         func detach() {
-            terminalPane?.alphaValue = 1
+            restoreFadedPane()
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
             split = nil
@@ -181,16 +182,17 @@ private struct SplitDividerControl: NSViewRepresentable {
                 // The pane must not be seen at the size SwiftUI's layout gives it first: keep it
                 // transparent until the divider is where it belongs, and place it right now, in
                 // the same pass, as far as the new contents allow.
-                terminalPane?.alphaValue = 0
+                fadedPane = terminalPane
+                fadedPane?.alphaValue = 0
                 apply()
             } else {
-                terminalPane?.alphaValue = 1
+                restoreFadedPane()
             }
             // Again after SwiftUI has put the new pane contents and sizes in place; this one
             // always shows the pane.
             DispatchQueue.main.async { [weak self] in
                 self?.apply()
-                self?.terminalPane?.alphaValue = 1
+                self?.restoreFadedPane()
             }
         }
 
@@ -198,6 +200,12 @@ private struct SplitDividerControl: NSViewRepresentable {
         var paneHeight: Double? {
             guard visible, !maximized, let pane = terminalPane else { return nil }
             return Double(pane.frame.height)
+        }
+
+        private func restoreFadedPane() {
+            fadedPane?.alphaValue = 1
+            terminalPane?.alphaValue = 1
+            fadedPane = nil
         }
 
         private var terminalPane: NSView? {
@@ -218,7 +226,6 @@ private struct SplitDividerControl: NSViewRepresentable {
             split.layoutSubtreeIfNeeded()
             let position = split.bounds.height - split.dividerThickness - CGFloat(storedHeight)
             split.setPosition(max(position, 0), ofDividerAt: 0)
-            lastSplitHeight = split.bounds.height
             if settling {
                 // Layout passes caused by this placement are delivered before the next turn.
                 DispatchQueue.main.async { [weak self] in self?.settling = false }
@@ -240,7 +247,6 @@ private struct SplitDividerControl: NSViewRepresentable {
             applying = true
             split.setPosition(max(split.bounds.height - split.dividerThickness - CGFloat(height), 0), ofDividerAt: 0)
             applying = false
-            lastSplitHeight = split.bounds.height
             storedHeight = height
             storeHeight?(height)
         }
@@ -260,7 +266,6 @@ private struct SplitDividerControl: NSViewRepresentable {
             } else if abs(Double(pane.frame.height) - expectedHeight(in: split)) > 1 {
                 // A layout pass (the window was resized, the files changed) moved the divider
                 // without the user: the files take the change, the terminal keeps its height.
-                lastSplitHeight = split.bounds.height
                 DispatchQueue.main.async { [weak self] in self?.apply() }
             }
         }

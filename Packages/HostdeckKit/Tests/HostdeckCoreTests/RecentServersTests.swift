@@ -82,4 +82,11 @@ import Testing
     @Test func textNil() {
         #expect(text(nil, now: date(2026, 11, 27)) == "—")
     }
+    @Test func textThisYearUkrainian() {
+        let uk = LastUsedText.text(date(2026, 11, 12, 9), now: date(2026, 11, 27), calendar: calendar, locale: Locale(identifier: "uk_UA"))
+        #expect(uk == "12 \u{43B}\u{438}\u{441}\u{442}.")
+    }
+    @Test func textYesterdayAcrossNewYear() {
+        #expect(text(date(2025, 12, 31, 23), now: date(2026, 1, 1, 8)) == "Yesterday")
+    }
 }

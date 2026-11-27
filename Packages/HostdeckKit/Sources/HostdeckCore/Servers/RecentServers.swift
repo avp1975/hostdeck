@@ -51,12 +51,7 @@ public enum LastUsedText {
             return loc("Yesterday")
         }
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        let template = sameYear ? "MMMd" : "yMMMd"
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.setLocalizedDateFormatFromTemplate(template)
-        return formatter.string(from: date)
+        let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        return date.formatted(sameYear ? style.month(.abbreviated).day() : style.year().month(.abbreviated).day())
     }
 }
