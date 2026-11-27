@@ -1371,16 +1371,6 @@
         }
       }
     },
-    "Folder" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Папка"
-          }
-        }
-      }
-    },
     "Folder is empty" : {
       "localizations" : {
         "uk" : {
@@ -1407,16 +1397,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Для швидкого під’єднання введіть user@host або user@host:port."
-          }
-        }
-      }
-    },
-    "For example, prod-web" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Наприклад, prod-web"
           }
         }
       }
@@ -1831,12 +1811,12 @@
         }
       }
     },
-    "No folder" : {
+    "No group" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Без папки"
+            "value" : "Без групи"
           }
         }
       }
@@ -1957,6 +1937,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відкрити в терміналі"
+          }
+        }
+      }
+    },
+    "Optional" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Необов’язково"
           }
         }
       }

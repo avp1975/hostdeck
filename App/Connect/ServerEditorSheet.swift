@@ -65,35 +65,36 @@ struct ServerEditorSheet: View {
                     }
                 }
                 Section {
-                    TextField("Name", text: $name, prompt: Text("For example, prod-web"))
-                        .onChange(of: name) { old, new in
-                            // Names are free text: only a paste (more than one character at once) is
-                            // taken for an address, typed text never is.
-                            if TextInsertion.inserted(from: old, to: new).count > 1 { recognizePastedName(new) }
+                    LabeledContent("Host") {
+                        HStack {
+                            TextField("Host", text: $host, prompt: Text("example.com"))
+                                .labelsHidden()
+                                .accessibilityLabel("Host")
+                                .focused($hostFocused)
+                                .onSubmit { recognizeAddress(in: host) }
+                                .onChange(of: host) { old, new in
+                                    // More than one character put in at once is a paste (also over a
+                                    // selection): recognised at once. Typed text waits for Return or leaving
+                                    // the field (a half-typed `u@h`).
+                                    if TextInsertion.inserted(from: old, to: new).count > 1 { recognizeAddress(in: new) }
+                                }
+                                .onChange(of: hostFocused) {
+                                    if !hostFocused { recognizeAddress(in: host) }
+                                }
+                            Text(verbatim: ":")
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            TextField("Port", value: $port, format: .number.grouping(.never))
+                                .labelsHidden()
+                                .accessibilityLabel("Port")
+                                .frame(width: 70)
                         }
-                    if nameNeedsHint {
-                        Text("Remove the password from the name.")
-                            .font(.caption)
-                            .foregroundStyle(.red)
                     }
-                    TextField("Host", text: $host, prompt: Text("example.com"))
-                        .focused($hostFocused)
-                        .onSubmit { recognizeAddress(in: host) }
-                        .onChange(of: host) { old, new in
-                            // More than one character put in at once is a paste (also over a
-                            // selection): recognised at once. Typed text waits for Return or leaving
-                            // the field (a half-typed `u@h`).
-                            if TextInsertion.inserted(from: old, to: new).count > 1 { recognizeAddress(in: new) }
-                        }
-                        .onChange(of: hostFocused) {
-                            if !hostFocused { recognizeAddress(in: host) }
-                        }
                     if hostNeedsHint {
                         Text("Enter only a host name or an IP address.")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
-                    TextField("Port", value: $port, format: .number.grouping(.never))
                     TextField("User", text: $user)
                 }
                 Section {
@@ -121,7 +122,24 @@ struct ServerEditorSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Section {
+                    TextField("Name", text: $name, prompt: Text(namePrompt))
+                        .onChange(of: name) { old, new in
+                            // Names are free text: only a paste (more than one character at once) is
+                            // taken for an address, typed text never is.
+                            if TextInsertion.inserted(from: old, to: new).count > 1 { recognizePastedName(new) }
+                        }
+                    if nameNeedsHint {
+                        Text("Remove the password from the name.")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     TextField("Start folder", text: $initialPath, prompt: Text("Home folder"))
+                    Picker("Group", selection: $parent) {
+                        Text("No group").tag(UUID?.none)
+                        ForEach(model.tree.allFolders(), id: \.folder.id) { item in
+                            Text(item.path.joined(separator: " ▸ ")).tag(Optional(item.folder.id))
+                        }
+                    }
                     if proto != .sftp {
                         Picker("Name encoding", selection: $nameEncoding) {
                             ForEach(NameEncoding.allCases, id: \.self) { encoding in
@@ -129,15 +147,9 @@ struct ServerEditorSheet: View {
                             }
                         }
                     }
-                    Picker("Folder", selection: $parent) {
-                        Text("No folder").tag(UUID?.none)
-                        ForEach(model.tree.allFolders(), id: \.folder.id) { item in
-                            Text(item.path.joined(separator: " ▸ ")).tag(Optional(item.folder.id))
-                        }
-                    }
                 }
             }
-            .formStyle(.grouped)
+            .formStyle(.columns)
             HStack {
                 Spacer()
                 Button("Cancel") { model.sheet = nil }
@@ -149,6 +161,7 @@ struct ServerEditorSheet: View {
             .padding([.horizontal, .bottom], 20)
         }
         .frame(width: 480)
+        .onAppear { hostFocused = true }
         .alert(
             "Could not save the server",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } }),
@@ -193,6 +206,11 @@ struct ServerEditorSheet: View {
 
     /// "Name" holds an address with a password (typed in, say): it would be saved to servers.json.
     private var nameNeedsHint: Bool { ServerAddress.nameHoldsPassword(name) }
+
+    /// What an empty "Name" is shown as: `user@host` from the current fields, else a plain hint.
+    private var namePrompt: String {
+        trimmed(user).isEmpty || trimmed(host).isEmpty ? String(localized: "Optional") : "\(trimmed(user))@\(trimmed(host))"
+    }
 
     private var canSave: Bool {
         !nameNeedsHint && ServerAddress.isPlainHost(trimmed(host)) && !trimmed(user).isEmpty && (1...65535).contains(port)
