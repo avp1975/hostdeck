@@ -56,10 +56,10 @@ struct FileBrowserView: View {
                 .controlSize(.small)
                 .opacity(session.loadingPath == nil ? 0 : 1)
                 .help(session.loadingPath.map { String(localized: "Loading \($0)") } ?? "")
-            Button { browser.chooseAndUpload() } label: { Label("Upload…", systemImage: "square.and.arrow.up") }
+            Button { browser.chooseAndUpload() } label: { Label("Upload…", systemImage: "arrow.up.doc") }
                 .help("Upload files and folders to this folder (⇧⌘U)")
                 .disabled(!browser.canUpload)
-            Button { browser.chooseFolderAndDownload() } label: { Label("Download To…", systemImage: "square.and.arrow.down") }
+            Button { browser.chooseFolderAndDownload() } label: { Label("Download To…", systemImage: "arrow.down.doc") }
                 .help("Download the selection to a folder on this Mac (⇧⌘D)")
                 .disabled(!browser.canDownload)
             Button { browser.newFolder() } label: { Label("New Folder", systemImage: "folder.badge.plus") }

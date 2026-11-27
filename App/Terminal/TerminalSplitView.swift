@@ -4,8 +4,8 @@ import HostdeckTerminal
 import SwiftUI
 
 /// One tab's files with the terminal panel under them, in a split the user can
-/// drag. The panel's height is remembered (`terminalHeight`, 220 pt by default) and kept when
-/// the window is resized; ⇧⌘↩ gives the terminal the whole tab.
+/// drag. The panel's height is remembered per saved server (`TerminalHeightStore`; 220 pt
+/// until the first change) and kept when the window is resized; ⇧⌘↩ gives the terminal the whole tab.
 ///
 /// The files stay in the view tree in every state (hidden panel, maximized terminal), so the
 /// table, its toolbar and its delete dialog are never rebuilt by a terminal command. A hidden
@@ -14,10 +14,17 @@ import SwiftUI
 struct TerminalSplitView: View {
     let session: Session
     @Environment(AppModel.self) private var model
-    @AppStorage("terminalHeight") private var terminalHeight = 220.0
     @State private var divider = DividerHandle()
     /// The pane's height when the current header drag began.
     @State private var dragStartHeight: Double?
+
+    /// The remembered height: read when the split appears, written on every change.
+    private var terminalHeight: Binding<Double> {
+        // Only saved servers have their own height; a quick-connect id is new every time.
+        let id = model.catalog?.tree.server(session.server.id) != nil ? session.server.id : nil
+        let store = TerminalHeightStore(minimum: Double(Self.minPaneHeight))
+        return Binding(get: { store.height(for: id) }, set: { store.save($0, for: id) })
+    }
 
     static let minFilesHeight: CGFloat = 120
     static let minTerminalHeight: CGFloat = 80
@@ -36,7 +43,7 @@ struct TerminalSplitView: View {
                     maxHeight: maximized ? 0 : .infinity)
                 .accessibilityHidden(maximized)
                 .background(SplitDividerControl(
-                    visible: visible, maximized: maximized, height: $terminalHeight, handle: divider))
+                    visible: visible, maximized: maximized, height: terminalHeight, handle: divider))
             Group {
                 if visible {
                     let controller = model.terminal(for: session)
@@ -47,7 +54,7 @@ struct TerminalSplitView: View {
                                 guard !maximized else { return }
                                 // From the height the pane has now, so a remembered height that
                                 // did not fit leaves no dead zone.
-                                let start = dragStartHeight ?? divider.currentHeight() ?? terminalHeight
+                                let start = dragStartHeight ?? divider.currentHeight() ?? terminalHeight.wrappedValue
                                 dragStartHeight = start
                                 divider.setHeight(start - Double(translation))
                             },
@@ -131,6 +138,9 @@ private struct SplitDividerControl: NSViewRepresentable {
         private var visible = false
         private var maximized = false
         private var applying = false
+        /// True from showing the panel until its first placement has settled: the layout
+        /// passes of the pane coming back are not the user's doing and never change the height.
+        private var settling = false
         private var lastSplitHeight: CGFloat = 0
         private var observer: NSObjectProtocol?
 
@@ -146,8 +156,10 @@ private struct SplitDividerControl: NSViewRepresentable {
             observer = NotificationCenter.default.addObserver(
                 forName: NSSplitView.didResizeSubviewsNotification, object: found, queue: .main
             ) { [weak self] note in
-                // Present only when the user dragged the divider.
+                // A divider drag: the divider index is given and the mouse button is down. Layout
+                // passes (a pane appearing or collapsing) must never overwrite the remembered height.
                 let byUser = note.userInfo?["NSSplitViewDividerIndex"] != nil
+                    && NSEvent.pressedMouseButtons & 1 != 0
                 MainActor.assumeIsolated { self?.subviewsResized(byUser: byUser) }
             }
             apply()
@@ -163,6 +175,7 @@ private struct SplitDividerControl: NSViewRepresentable {
             guard visible != self.visible || maximized != self.maximized else { return }
             self.visible = visible
             self.maximized = maximized
+            settling = visible && !maximized
             // After SwiftUI has put the new pane contents and sizes in place.
             DispatchQueue.main.async { [weak self] in self?.apply() }
         }
@@ -192,6 +205,10 @@ private struct SplitDividerControl: NSViewRepresentable {
             let position = split.bounds.height - split.dividerThickness - CGFloat(storedHeight)
             split.setPosition(max(position, 0), ofDividerAt: 0)
             lastSplitHeight = split.bounds.height
+            if settling {
+                // Layout passes caused by this placement are delivered before the next turn.
+                DispatchQueue.main.async { [weak self] in self?.settling = false }
+            }
         }
 
         /// A drag of the terminal header: the same effect as dragging the divider.
@@ -210,7 +227,12 @@ private struct SplitDividerControl: NSViewRepresentable {
 
         private func subviewsResized(byUser: Bool) {
             guard !applying, visible, !maximized, let split, let pane = terminalPane else { return }
-            if byUser {
+            if settling {
+                // The pane came back at a size of the layout's choosing: put it at the remembered one.
+                if abs(Double(pane.frame.height) - storedHeight) > 1 {
+                    DispatchQueue.main.async { [weak self] in self?.apply() }
+                }
+            } else if byUser {
                 let height = Double(pane.frame.height.rounded())
                 guard height >= Double(TerminalSplitView.minPaneHeight) else { return }
                 storedHeight = height

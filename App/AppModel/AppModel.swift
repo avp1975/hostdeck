@@ -581,6 +581,7 @@ final class AppModel {
         guard let catalog else { alert = AppAlert(title: String(localized: "Could not delete the server"), message: Self.catalogLockedMessage); return }
         do {
             try catalog.deleteServer(id)
+            TerminalHeightStore(minimum: Double(TerminalSplitView.minPaneHeight)).forget(id)
             syncAutoReconnect()
         } catch {
             alert = AppAlert(title: String(localized: "Could not delete the server"), message: UserFacing.message(error))
