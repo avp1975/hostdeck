@@ -86,14 +86,14 @@ extension ServersTable {
         }
     }
 
-    /// One row of the outline; rebuilt whenever the rows change (`ServersTableContent.items`).
+    /// One row of the outline. A row that is still shown after the rows change keeps its
+    /// object, so the outline view keeps its expansion and the scroll position stays put.
     final class Node: NSObject {
-        let item: ServersTableContent.Item
-        let children: [Node]
+        var item: ServersTableContent.Item
+        var children: [Node] = []
 
         init(_ item: ServersTableContent.Item) {
             self.item = item
-            children = item.children.map(Node.init)
         }
 
         var row: ServersRow { item.row }
@@ -117,6 +117,7 @@ extension ServersTable {
     final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
         var parent: ServersTable
         private weak var outline: OutlineView?
+        private weak var scrollView: NSScrollView?
         private var shown: ServersTableContent?
         private var roots: [Node] = []
         private var nodes: [ServersRow: Node] = [:]
@@ -180,6 +181,7 @@ extension ServersTable {
             scroll.hasHorizontalScroller = true
             scroll.autohidesScrollers = true
             scroll.borderType = .noBorder
+            scrollView = scroll
             update()
             return scroll
         }
@@ -203,20 +205,35 @@ extension ServersTable {
 
         private func reload(_ content: ServersTableContent) {
             shown = content
-            roots = content.items.map(Node.init)
+            let old = nodes
             nodes = [:]
-            func index(_ nodes: [Node]) {
-                for node in nodes {
-                    self.nodes[node.row] = node
-                    index(node.children)
+            func makeNodes(_ items: [ServersTableContent.Item]) -> [Node] {
+                items.map { item in
+                    let node = old[item.row] ?? Node(item)
+                    node.item = item
+                    node.children = makeNodes(item.children)
+                    nodes[item.row] = node
+                    return node
                 }
             }
-            index(roots)
+            roots = makeNodes(content.items)
+            guard let outline else { return }
+            // The scroll position and whether the selected row was in sight, to restore after the
+            // reload (rows above may have come or gone while groups were briefly collapsed).
+            let clip = scrollView?.contentView
+            let origin = clip?.bounds.origin
+            let selectedWasVisible = outline.selectedRow >= 0
+                && outline.rows(in: outline.visibleRect).contains(outline.selectedRow)
             isApplying = true
-            outline?.reloadData()
+            outline.reloadData()
             applyExpansion(roots)
             isApplying = false
+            if let clip, let origin, let scrollView {
+                clip.setBoundsOrigin(clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+                scrollView.reflectScrolledClipView(clip)
+            }
             select(parent.selection, scroll: false)
+            if selectedWasVisible, outline.selectedRow >= 0 { outline.scrollRowToVisible(outline.selectedRow) }
         }
 
         /// Expands and collapses groups as the catalog says; children of a collapsed group get
@@ -325,6 +342,7 @@ extension ServersTable {
             case .quick(_, _, let help):
                 cell.configure(icon: Style.quick, tint: .controlAccentColor, name: String(localized: "Quick Connect"))
                 cell.toolTip = help
+                cell.textField?.setAccessibilityLabel(help)
             case .quickNeedsUser:
                 let text = String(localized: "Specify a user: user@host")
                 cell.configure(icon: Style.needsUser, tint: .secondaryLabelColor, name: text, nameColor: .secondaryLabelColor)
@@ -392,7 +410,13 @@ extension ServersTable {
         }
 
         @objc func doubleClicked(_ sender: NSOutlineView) {
-            guard let node = sender.item(atRow: sender.clickedRow) as? Node, node.row.isSelectable else { return }
+            let row = sender.clickedRow
+            guard let node = sender.item(atRow: row) as? Node, node.row.isSelectable else { return }
+            // A double click on a group's disclosure triangle already opened and closed it.
+            if let event = NSApp.currentEvent,
+               sender.frameOfOutlineCell(atRow: row).contains(sender.convert(event.locationInWindow, from: nil)) {
+                return
+            }
             parent.activate(node.row, NSEvent.modifierFlags.contains(.option))
         }
 
@@ -413,24 +437,20 @@ extension ServersTable {
         }
 
         /// Onto a group: into it. Onto a server: just before it. Between rows of the tree: there.
-        /// Below the last row or onto the Recent section: to the end of the root.
+        /// Below the last row: to the end of the root. The Recent section takes no drops.
         func outlineView(
             _ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo,
             proposedItem item: Any?, proposedChildIndex index: Int
         ) -> NSDragOperation {
             guard let dragged = draggedNode(info) else { return [] }
             guard let target = item as? Node else {
+                // Between the Recent rows: nowhere. The empty area: the end of the root.
                 let firstTreeRow = roots.firstIndex { if case .node = $0.row { true } else { false } } ?? roots.count
-                if index == NSOutlineViewDropOnItemIndex || index < firstTreeRow {
-                    outlineView.setDropItem(nil, dropChildIndex: NSOutlineViewDropOnItemIndex)
-                }
+                if index != NSOutlineViewDropOnItemIndex, index < firstTreeRow { return [] }
                 return .move
             }
-            guard case .node = target.row else {
-                // A header or a Recent row: the root.
-                outlineView.setDropItem(nil, dropChildIndex: NSOutlineViewDropOnItemIndex)
-                return .move
-            }
+            // A header or a Recent row is no place for a server.
+            guard case .node = target.row else { return [] }
             if target.folderID != nil {
                 return dragged.contains(target) ? [] : .move
             }

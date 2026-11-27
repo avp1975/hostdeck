@@ -30,6 +30,8 @@ import AppKit
             super.init(frame: .zero)
             let icon = NSImageView()
             icon.imageScaling = .scaleProportionallyDown
+            // Decoration: the row's text says what it is.
+            icon.setAccessibilityElement(false)
             let field = ServersTableCells.label()
             // The name keeps its width; a group path after it is cut first.
             field.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -78,6 +80,7 @@ import AppKit
             self.detail.isHidden = detail == nil
             dot.isHidden = !isConnected
             toolTip = nil
+            textField?.setAccessibilityLabel(nil)
         }
 
         /// A tinted icon turns white on a selected (blue) row, like the text next to it.

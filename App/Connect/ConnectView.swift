@@ -1,3 +1,4 @@
+import AppKit
 import HostdeckCore
 import SwiftUI
 
@@ -17,6 +18,8 @@ struct ConnectView: View {
     @State private var selection: ServersRow?
     @State private var pendingDelete: ServerNode?
     @State private var quickPassword: QuickPassword?
+    /// Bumped when the day or the clock changes, so "Today" / "Yesterday" in Last used move on.
+    @State private var clockChanges = 0
 
     private var query: String { model.connectQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isSearching: Bool { !query.isEmpty }
@@ -29,10 +32,14 @@ struct ConnectView: View {
         return address
     }
 
-    /// Saved servers with an open tab (a green dot).
-    private var connectedIDs: Set<UUID> { Set(model.manager.sessions.map(\.server.id)) }
+    /// Saved servers with a connected tab (a green dot); a tab still connecting or showing an
+    /// error does not count.
+    private var connectedIDs: Set<UUID> {
+        Set(model.manager.sessions.filter { $0.state == .connected }.map(\.server.id))
+    }
 
     private var content: ServersTableContent {
+        _ = clockChanges
         let now = Date(), recent = model.recentServers, locale = FileTableView.Style.locale
         let lastUsed = { (id: UUID) in
             LastUsedText.text(recent.lastUsed(id), now: now, calendar: .current, locale: locale)
@@ -114,6 +121,12 @@ struct ConnectView: View {
             }
         }
         .onAppear { resetSelection(in: content) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
+            clockChanges += 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange).receive(on: RunLoop.main)) { _ in
+            clockChanges += 1
+        }
         .onChange(of: model.connectQuery) {
             dropPasswordIfTargetChanged()
             resetSelection(in: self.content)
