@@ -41,16 +41,6 @@
         }
       }
     },
-    "%@ · %@" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · %@"
-          }
-        }
-      }
-    },
     "%@ — %@" : {
       "localizations" : {
         "uk" : {
@@ -198,6 +188,110 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld уже в списку"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld connected" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld connected"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld connected"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "під’єднано %lld"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "під’єднано %lld"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "під’єднано %lld"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "під’єднано %lld"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld servers" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld server"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld servers"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld сервер"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld сервери"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld серверів"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld сервера"
                 }
               }
             }
@@ -353,6 +447,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Перервати й вийти"
+          }
+        }
+      }
+    },
+    "Address" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Адреса"
+          }
+        }
+      }
+    },
+    "All Servers" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усі сервери"
           }
         }
       }
@@ -1621,6 +1735,16 @@
         }
       }
     },
+    "Last used" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Востаннє"
+          }
+        }
+      }
+    },
     "Leave empty to keep the saved password." : {
       "localizations" : {
         "uk" : {
@@ -2171,6 +2295,16 @@
         }
       }
     },
+    "Quick Connect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Швидке під’єднання"
+          }
+        }
+      }
+    },
     "Quick Look" : {
       "localizations" : {
         "uk" : {
@@ -2197,6 +2331,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Отриманий:"
+          }
+        }
+      }
+    },
+    "Recent" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Недавні"
           }
         }
       }
@@ -2361,12 +2505,12 @@
         }
       }
     },
-    "Server name, host or user@host[:port]" : {
+    "Server name, host or user@host" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Назва сервера, хост або user@host[:port]"
+            "value" : "Назва сервера, хост або user@host"
           }
         }
       }
@@ -3291,6 +3435,16 @@
         }
       }
     },
+    "↩ connect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "↩ під’єднатися"
+          }
+        }
+      }
+    },
     "⌘T" : {
       "localizations" : {
         "uk" : {
@@ -3733,6 +3887,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сховати термінал (⌃`)"
+          }
+        }
+      }
+    },
+    "⌥↩ new tab" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⌥↩ нова вкладка"
           }
         }
       }

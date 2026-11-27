@@ -617,24 +617,11 @@ final class AppModel {
         sheet = .folderName(FolderNameRequest(mode: .rename(folderID: folder.id, currentName: folder.name)))
     }
 
-    /// Drag & drop: onto a folder → into it (last); onto a server → just before it.
-    func move(_ id: UUID, onto target: ServerNode) {
-        guard id != target.id, tree.node(id) != nil else { return }
-        mutateCatalog(String(localized: "Could not move")) { tree in
-            switch target {
-            case .folder(let folder, _):
-                try tree.move(id, toParent: folder.id, index: .max)
-            case .server(let server):
-                let parent = tree.parentID(of: server.id)
-                let siblings = tree.children(of: parent).map(\.id).filter { $0 != id }
-                try tree.move(id, toParent: parent, index: siblings.firstIndex(of: server.id) ?? siblings.count)
-            }
-        }
-    }
-
-    func moveToRoot(_ id: UUID) {
+    /// Drag & drop: moves the server or group into `parent` (nil = the root) at `index` among
+    /// its other children (`.max` = last).
+    func move(_ id: UUID, toParent parent: UUID?, index: Int) {
         guard tree.node(id) != nil else { return }
-        mutateCatalog(String(localized: "Could not move")) { try $0.move(id, toParent: nil, index: .max) }
+        mutateCatalog(String(localized: "Could not move")) { try $0.move(id, toParent: parent, index: index) }
     }
 }
 
