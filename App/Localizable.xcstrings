@@ -1355,6 +1355,16 @@
         }
       }
     },
+    "Enclosing Folder (⌘↑)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Батьківська папка (⌘↑)"
+          }
+        }
+      }
+    },
     "Enter 3 or 4 octal digits (0–7)." : {
       "localizations" : {
         "uk" : {

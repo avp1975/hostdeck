@@ -59,6 +59,9 @@ struct FileBrowserView: View {
             Button { browser.goForward() } label: { Label("Forward", systemImage: "chevron.right") }
                 .help("Forward (⌘])")
                 .disabled(!browser.canGoForward)
+            Button { browser.goUp() } label: { Label("Enclosing Folder", systemImage: "chevron.up") }
+                .help("Enclosing Folder (⌘↑)")
+                .disabled(!browser.canGoUp)
         }
         ToolbarItem(placement: .principal) {
             PathCrumbs(path: session.path, loadingPath: session.loadingPath) { path in
