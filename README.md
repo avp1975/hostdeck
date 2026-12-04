@@ -9,8 +9,10 @@ Requires macOS 15 or later. Universal binary (Apple silicon and Intel).
 ## Features
 
 - SFTP, FTP and FTPS (explicit TLS) in one app.
-- SSH terminal in the same window as the file browser.
-- File browser with a transfers queue.
+- SSH terminal in the same window as the file browser; show or hide it from the toolbar, its height is remembered per server.
+- Servers screen with groups, recently used servers and search by name, host or `user@host`.
+- Import of hosts from `~/.ssh/config`.
+- File browser with a transfers queue; up to 10 files of one connection transfer at once.
 - Built-in text editor and Quick Look preview.
 - "Open With" to edit a remote file in an external app; changes are uploaded when you save.
 - FTPS certificate trust: you decide whether to trust a self-signed or mismatched certificate.
@@ -18,6 +20,7 @@ Requires macOS 15 or later. Universal binary (Apple silicon and Intel).
 - Passwords are stored in the macOS Keychain.
 - Windows-1251 file name encoding for old hosting servers.
 - Address recognition: paste `user@host:port` or `sftp://…` and the connection form fills itself in.
+- Settings for conflicts (ask, replace, keep both, skip), hidden files, the default external editor and the editor and terminal fonts.
 - English and Ukrainian interface.
 
 ## Screenshots
@@ -89,7 +92,7 @@ The stand defaults (host `127.0.0.1`, user `tester`, keys in `docker/sshd/keys`,
 
 ## Privacy
 
-Hostdeck talks only to the servers you connect to, plus one more request: once a day it asks `api.github.com` whether a newer release exists. The request is a plain `GET` of the latest-release endpoint of this repository and sends nothing about you or your Mac, only the app name and version in the `User-Agent` header. To turn it off, clear Hostdeck menu > Check for Updates Automatically.
+Hostdeck talks only to the servers you connect to, plus one more request: once a day it asks `api.github.com` whether a newer release exists. The request is a plain `GET` of the latest-release endpoint of this repository and sends nothing about you or your Mac, only the app name and version in the `User-Agent` header. To turn it off, clear "Check for updates automatically" in Hostdeck > Settings > General.
 
 There is no analytics and no telemetry.
 
