@@ -24,7 +24,7 @@ struct HostdeckApp: App {
         Window("Acknowledgements", id: AcknowledgementsWindow.windowID) {
             AcknowledgementsWindow()
         }
-        .defaultSize(width: 640, height: 480)
+        .defaultSize(width: 880, height: 600)
         .windowResizability(.contentMinSize)
         Settings {
             SettingsView(updates: delegate.updates)

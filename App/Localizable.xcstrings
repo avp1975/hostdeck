@@ -3275,6 +3275,16 @@
         }
       }
     },
+    "Version %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Версія %@"
+          }
+        }
+      }
+    },
     "When opened: %@." : {
       "localizations" : {
         "uk" : {
