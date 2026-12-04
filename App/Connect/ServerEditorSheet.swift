@@ -60,42 +60,29 @@ struct ServerEditorSheet: View {
                 } footer: {
                     if proto == .ftp {
                         Text("The password and files are sent unencrypted. If your host supports FTPS, choose it.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .formFooter()
                     }
                 }
                 Section {
-                    LabeledContent("Host") {
-                        HStack {
-                            TextField("Host", text: $host, prompt: Text("example.com"))
-                                .labelsHidden()
-                                .accessibilityLabel("Host")
-                                .focused($hostFocused)
-                                .onSubmit { recognizeAddress(in: host) }
-                                .onChange(of: host) { old, new in
-                                    // More than one character put in at once is a paste (also over a
-                                    // selection): recognised at once. Typed text waits for Return or leaving
-                                    // the field (a half-typed `u@h`).
-                                    if TextInsertion.inserted(from: old, to: new).count > 1 { recognizeAddress(in: new) }
-                                }
-                                .onChange(of: hostFocused) {
-                                    if !hostFocused { recognizeAddress(in: host) }
-                                }
-                            Text(verbatim: ":")
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                            TextField("Port", value: $port, format: .number.grouping(.never))
-                                .labelsHidden()
-                                .accessibilityLabel("Port")
-                                .frame(width: 70)
+                    TextField("Host", text: $host, prompt: Text("example.com"))
+                        .focused($hostFocused)
+                        .onSubmit { recognizeAddress(in: host) }
+                        .onChange(of: host) { old, new in
+                            // More than one character put in at once is a paste (also over a
+                            // selection): recognised at once. Typed text waits for Return or leaving
+                            // the field (a half-typed `u@h`).
+                            if TextInsertion.inserted(from: old, to: new).count > 1 { recognizeAddress(in: new) }
                         }
-                    }
+                        .onChange(of: hostFocused) {
+                            if !hostFocused { recognizeAddress(in: host) }
+                        }
+                    TextField("Port", value: $port, format: .number.grouping(.never))
+                    TextField("User", text: $user)
+                } footer: {
                     if hostNeedsHint {
                         Text("Enter only a host name or an IP address.")
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                            .formFooter(warning: true)
                     }
-                    TextField("User", text: $user)
                 }
                 Section {
                     if proto.supportsKeyAuth {
@@ -118,8 +105,7 @@ struct ServerEditorSheet: View {
                     }
                 } footer: {
                     Text(authFooter)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .formFooter()
                 }
                 Section {
                     TextField("Name", text: $name, prompt: Text(namePrompt))
@@ -128,11 +114,6 @@ struct ServerEditorSheet: View {
                             // taken for an address, typed text never is.
                             if TextInsertion.inserted(from: old, to: new).count > 1 { recognizePastedName(new) }
                         }
-                    if nameNeedsHint {
-                        Text("Remove the password from the name.")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
                     TextField("Start folder", text: $initialPath, prompt: Text("Home folder"))
                     Picker("Group", selection: $parent) {
                         Text("No group").tag(UUID?.none)
@@ -147,9 +128,18 @@ struct ServerEditorSheet: View {
                             }
                         }
                     }
+                } footer: {
+                    if nameNeedsHint {
+                        Text("Remove the password from the name.")
+                            .formFooter(warning: true)
+                    }
                 }
             }
-            .formStyle(.columns)
+            // The look of the Settings window; the sheet's own background shows through, so the
+            // title and the buttons sit on the same surface as the sections.
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .scrollContentBackground(.hidden)
             HStack {
                 Spacer()
                 Button("Cancel") { model.sheet = nil }
@@ -160,7 +150,8 @@ struct ServerEditorSheet: View {
             }
             .padding([.horizontal, .bottom], 20)
         }
-        .frame(width: 480)
+        // A grouped form needs 500 points: narrower, it is clipped at both sides.
+        .frame(width: 500)
         .onAppear { hostFocused = true }
         .alert(
             "Could not save the server",
@@ -336,5 +327,14 @@ struct ServerEditorSheet: View {
         panel.prompt = String(localized: "Choose")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         keyPath = (url.path as NSString).abbreviatingWithTildeInPath
+    }
+}
+
+private extension Text {
+    /// A section footer of the grouped form: small, aligned with the sections' leading edge.
+    func formFooter(warning: Bool = false) -> some View {
+        font(.caption)
+            .foregroundStyle(warning ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
