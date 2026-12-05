@@ -3,6 +3,7 @@
 "Could not connect to the server." = "Не вдалося під’єднатися до сервера.";
 "Could not establish a secure connection to the server." = "Не вдалося встановити захищене з’єднання із сервером.";
 "Could not parse the server's file listing." = "Не вдалося розібрати список файлів сервера.";
+"FTP connections cannot go through a jump server." = "З’єднання FTP не можуть іти через проміжний сервер.";
 "Internal FTP error: two pending replies." = "Внутрішня помилка FTP: дві відповіді в очікуванні.";
 "Invalid port %@." = "Неправильний порт %@.";
 "The file %@ is already closed." = "Файл %@ уже закрито.";

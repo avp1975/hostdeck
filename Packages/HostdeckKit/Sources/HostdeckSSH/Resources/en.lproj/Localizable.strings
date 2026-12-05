@@ -15,6 +15,7 @@
 "The key encryption “%@” is not supported. Re-encrypt the key: ssh-keygen -p -f <file>." = "The key encryption “%@” is not supported. Re-encrypt the key: ssh-keygen -p -f <file>.";
 "The path “%@” is not absolute — the operation was not performed." = "The path “%@” is not absolute — the operation was not performed.";
 "The server did not open an SFTP session." = "The server did not open an SFTP session.";
+"The server does not allow connections through it (AllowTcpForwarding)." = "The server does not allow connections through it (AllowTcpForwarding).";
 "The terminal session has ended." = "The terminal session has ended.";
 "pseudo-terminal (PTY) allocation is not allowed" = "pseudo-terminal (PTY) allocation is not allowed";
 "starting a shell is not allowed" = "starting a shell is not allowed";

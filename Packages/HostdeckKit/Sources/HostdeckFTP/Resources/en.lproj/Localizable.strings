@@ -3,6 +3,7 @@
 "Could not connect to the server." = "Could not connect to the server.";
 "Could not establish a secure connection to the server." = "Could not establish a secure connection to the server.";
 "Could not parse the server's file listing." = "Could not parse the server's file listing.";
+"FTP connections cannot go through a jump server." = "FTP connections cannot go through a jump server.";
 "Internal FTP error: two pending replies." = "Internal FTP error: two pending replies.";
 "Invalid port %@." = "Invalid port %@.";
 "The file %@ is already closed." = "The file %@ is already closed.";

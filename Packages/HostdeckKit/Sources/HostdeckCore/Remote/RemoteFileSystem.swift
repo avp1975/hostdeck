@@ -56,6 +56,16 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     case hostKeyRejected
     case hostKeyRevoked(fingerprint: String)
     case shellUnavailable(reason: String)
+    /// A jump server of the chain (`name`: its display name) failed with `reason`.
+    case jumpFailed(name: String, serverID: UUID, reason: RemoteError)
+    /// The jump server saved for `server` (a display name) is no longer in the catalog.
+    case jumpServerMissing(server: String)
+    /// Following the jump servers leads back to the server `name`.
+    case jumpLoop(name: String)
+    /// More jump servers in a row than `JumpChain.maxLinks`.
+    case jumpChainTooLong
+    /// The jump server `name` is an FTP or FTPS server.
+    case jumpServerNotSFTP(name: String)
     case stoppedAt(path: String, reason: RemoteError)
     case cancelled
     case other(String)
@@ -95,6 +105,15 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
         case .hostKeyRejected: loc("Connection cancelled: the server key was not trusted.")
         case let .hostKeyRevoked(fp): loc("The server key was revoked (\(fp)). Connection blocked.")
         case let .shellUnavailable(reason): loc("The server did not allow opening a terminal: \(reason). Files remain available.")
+        case let .jumpFailed(name, _, reason): loc("Couldn't connect to the jump server “\(name)”: \(reason.userMessage)")
+        case let .jumpServerMissing(server):
+            loc("The jump server of “\(server)” no longer exists. Choose another one in the server settings.")
+        case let .jumpLoop(name):
+            loc("The jump servers of “\(name)” lead back to it. Choose another jump server in the server settings.")
+        case .jumpChainTooLong:
+            loc("Too many jump servers in a row (at most \(String(JumpChain.maxLinks))). Choose another jump server in the server settings.")
+        case let .jumpServerNotSFTP(name):
+            loc("The jump server “\(name)” is not an SFTP server. Choose another one in the server settings.")
         case let .stoppedAt(path, reason): loc("Deletion stopped at \(path).") + " " + reason.userMessage
         case .cancelled: loc("Cancelled.")
         case let .other(text): text

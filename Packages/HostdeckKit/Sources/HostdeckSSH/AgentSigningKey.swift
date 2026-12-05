@@ -57,6 +57,25 @@ struct AgentLogin {
         self.algorithm = algorithm
     }
 
+    /// `init` run on `eventLoop`, the connection's own loop: the agent is asked over a blocking
+    /// socket, which must not hold up a thread of Swift's shared pool.
+    static func lookUp(socketPath: String?, publicKey: Data?, on eventLoop: EventLoop) async throws(RemoteError) -> AgentLogin {
+        let lookup = eventLoop.submit { () -> Result<UncheckedSendable<AgentLogin>, RemoteError> in
+            do throws(RemoteError) {
+                return .success(UncheckedSendable(try AgentLogin(socketPath: socketPath, publicKey: publicKey)))
+            } catch {
+                return .failure(error)
+            }
+        }
+        let result: Result<UncheckedSendable<AgentLogin>, RemoteError>
+        do {
+            result = try await lookup.get()
+        } catch {
+            throw .other(loc("Could not connect to the server."))  // the loop is gone (never while it is held)
+        }
+        return try result.get().value
+    }
+
     /// The key NIOSSH signs the login with; waiting for the agent pauses `attempt`'s clock.
     func privateKey(attempt: ConnectAttempt) -> NIOSSHPrivateKey {
         func make<Algorithm: AgentAlgorithm>(_: Algorithm.Type) -> NIOSSHPrivateKey {

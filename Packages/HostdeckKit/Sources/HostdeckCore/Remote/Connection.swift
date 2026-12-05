@@ -45,7 +45,31 @@ extension RemoteConnection {
     }
 }
 
+/// One jump server on the way to the target: the server, how it signs in and who decides about
+/// its host key.
+public struct ConnectionHop: Sendable {
+    public var server: Server
+    public var credentials: Credentials
+    public var decide: HostKeyDecision
+
+    public init(server: Server, credentials: Credentials, decide: @escaping HostKeyDecision) {
+        self.server = server
+        self.credentials = credentials
+        self.decide = decide
+    }
+}
+
 public protocol ConnectionFactory: Sendable {
-    func connect(_ server: Server, credentials: Credentials, knownHosts: KnownHostsStore,
-                 decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection
+    /// Connects to `server` through `jumps` (outermost first; empty = directly). A failure of a
+    /// jump server is `.jumpFailed` naming it; the target's own failures come as they are.
+    func connect(_ server: Server, credentials: Credentials, via jumps: [ConnectionHop],
+                 knownHosts: KnownHostsStore, decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection
+}
+
+extension ConnectionFactory {
+    /// Connects directly, without jump servers.
+    public func connect(_ server: Server, credentials: Credentials, knownHosts: KnownHostsStore,
+                        decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection {
+        try await connect(server, credentials: credentials, via: [], knownHosts: knownHosts, decide: decide)
+    }
 }

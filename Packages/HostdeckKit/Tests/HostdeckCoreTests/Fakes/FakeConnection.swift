@@ -67,7 +67,7 @@ final class FakeConnectionFactory: ConnectionFactory {
     var connections: [FakeConnection] { state.withLock { $0.connections } }
     var lastConnection: FakeConnection? { connections.last }
 
-    func connect(_ server: Server, credentials: Credentials, knownHosts: KnownHostsStore,
+    func connect(_ server: Server, credentials: Credentials, via jumps: [ConnectionHop], knownHosts: KnownHostsStore,
                  decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection {
         let (delay, prompt) = state.withLock { s in
             s.received.append(credentials)

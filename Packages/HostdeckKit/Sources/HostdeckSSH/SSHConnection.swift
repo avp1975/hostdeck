@@ -6,7 +6,8 @@ import NIOPosix
 import NIOSSH
 import Synchronization
 
-/// An authenticated SSH connection (Citadel `SSHClient`) to one server.
+/// An authenticated SSH connection (Citadel `SSHClient`) to one server, directly or through jump
+/// servers (`ProxyJump`).
 ///
 /// `open` checks the host key before authentication (`HostKeyValidator`), loads key files and
 /// looks the key up in the SSH agent before touching the network, and maps every failure to
@@ -14,16 +15,24 @@ import Synchronization
 /// are opened lazily and shared; PTY shells (`openShell`) run in their own channels on the same
 /// connection.
 ///
-/// A connection that signs in with the agent runs on its own `DedicatedEventLoop` (see there);
-/// every other one on `MultiThreadedEventLoopGroup.singleton`.
+/// Through jump servers, the first one is reached over TCP and every next server over a
+/// `direct-tcpip` channel of the previous connection, with the same handshake (host key check,
+/// sign-in, timeouts) on that channel. The target owns the jump servers' connections: it closes
+/// them when it is closed, and it is lost when any of them is.
+///
+/// A chain in which any server signs in with the agent runs on its own `DedicatedEventLoop` (see
+/// there; channels over a connection share its event loop); every other one on
+/// `MultiThreadedEventLoopGroup.singleton`.
 public final class SSHConnection: RemoteConnection {
     let server: Server
-    private let channel: Channel
+    let channel: Channel
     private let clientBox: UncheckedSendable<SSHClient>
     private let activity: ServerActivity
     private let state = Mutex(State())
-    /// The connection's own event loop when it signs in with the agent; nil on the shared one.
+    /// The chain's own event loop when a server of it signs in with the agent; nil on the shared one.
     let dedicatedLoop: DedicatedEventLoop?
+    /// The jump servers' connections this one runs through, outermost first.
+    let jumps: [SSHConnection]
 
     private struct State {
         var closedByUs = false
@@ -41,13 +50,18 @@ public final class SSHConnection: RemoteConnection {
     var eventLoop: EventLoop { channel.eventLoop }
 
     private init(server: Server, channel: Channel, client: SSHClient, activity: ServerActivity,
-                 dedicatedLoop: DedicatedEventLoop?) {
+                 dedicatedLoop: DedicatedEventLoop?, jumps: [SSHConnection]) {
         self.activity = activity
         self.server = server
         self.channel = channel
         self.clientBox = UncheckedSendable(client)
         self.dedicatedLoop = dedicatedLoop
+        self.jumps = jumps
         channel.closeFuture.whenComplete { [weak self] _ in self?.channelClosed() }
+        // A jump server's connection lost: this one is lost with it.
+        for jump in jumps {
+            jump.setOnDisconnect { [channel] in channel.close(promise: nil) }
+        }
     }
 
     deinit {
@@ -56,79 +70,117 @@ public final class SSHConnection: RemoteConnection {
 
     // MARK: Opening
 
-    /// Connects and authenticates. `timeout` covers TCP connect, key exchange, host key check and
-    /// authentication, but not the time `decide` spends waiting for the user, nor the SSH agent's
-    /// wait for the user to confirm the signature (bounded by `AgentLogin.signTimeout`).
+    /// Connects and authenticates, through `jumps` (outermost first) when there are any. For each
+    /// server `timeout` covers connecting, key exchange, host key check and authentication, but
+    /// not the time its `decide` spends waiting for the user, nor the SSH agent's wait for the
+    /// user to confirm the signature (bounded by `AgentLogin.signTimeout`). A jump server's
+    /// failure is `.jumpFailed` naming it.
     public static func open(
         server: Server,
         credentials: Credentials,
+        via jumps: [ConnectionHop] = [],
         knownHosts: KnownHostsStore,
         decide: @escaping HostKeyDecision,
         timeout: Duration = .seconds(15)
     ) async throws(RemoteError) -> SSHConnection {
-        try await open(server: server, credentials: credentials, knownHosts: knownHosts,
+        try await open(server: server, credentials: credentials, via: jumps, knownHosts: knownHosts,
                        decide: decide, timeout: timeout, authAttempted: nil)
     }
 
-    /// `authAttempted` is called once, at the first authentication attempt (tests use it to
-    /// check that nothing is authenticated before the host key decision).
+    /// `authAttempted` is called once, at the target's first authentication attempt (tests use it
+    /// to check that nothing is authenticated before the host key decision).
     static func open(
         server: Server,
         credentials: Credentials,
+        via jumps: [ConnectionHop] = [],
         knownHosts: KnownHostsStore,
         decide: @escaping HostKeyDecision,
         timeout: Duration = .seconds(15),
         authAttempted: (@Sendable () -> Void)? = nil
     ) async throws(RemoteError) -> SSHConnection {
-        // Key files are read and decrypted, and the agent's key looked up, before any network
-        // activity.
-        let inner: (ConnectAttempt) -> SSHAuthenticationMethod
-        let login: DeferredAuthentication.Login
-        var dedicatedLoop: DedicatedEventLoop?
-        let user = server.user
-        switch server.auth {
-        case .password:
-            let password = credentials.password ?? ""
-            inner = { _ in .passwordBased(username: user, password: password) }
-            login = .password
-        case .keyFile(let path):
-            let method = try KeyLoader.authMethod(user: user, keyPath: path, passphrase: credentials.passphrase)
-            inner = { _ in method }
-            login = .key(path: path, user: user)
-        case .agent(let publicKey):
-            let agentLogin = try AgentLogin(socketPath: credentials.agentSocketPath, publicKey: publicKey)
-            inner = { attempt in .custom(SingleKeyOffer(user: user, key: agentLogin.privateKey(attempt: attempt))) }
-            login = .agent(keyName: agentLogin.key.displayName, user: user)
-            // Signing blocks the event loop while the agent waits for the user.
-            dedicatedLoop = DedicatedEventLoop()
+        let links = jumps + [ConnectionHop(server: server, credentials: credentials, decide: decide)]
+        // Signing with the agent blocks the event loop while the agent waits for the user, and
+        // every channel through a connection shares its event loop: one agent link puts the whole
+        // chain on its own loop.
+        let usesAgent = links.contains { if case .agent = $0.server.auth { true } else { false } }
+        let dedicatedLoop = usesAgent ? DedicatedEventLoop() : nil
+
+        // Key files are read and decrypted, and agent keys looked up, for every server before any
+        // network activity.
+        var logins: [LinkLogin] = []
+        for (index, link) in links.enumerated() {
+            do throws(RemoteError) {
+                logins.append(try await LinkLogin.prepare(link.server, link.credentials, loop: dedicatedLoop))
+            } catch {
+                throw blame(error, on: links, at: index)
+            }
         }
 
+        var opened: [SSHConnection] = []
+        for (index, link) in links.enumerated() {
+            let isTarget = index == links.count - 1
+            do throws(RemoteError) {
+                opened.append(try await openLink(
+                    link, login: logins[index], over: opened.last, knownHosts: knownHosts, timeout: timeout,
+                    dedicatedLoop: dedicatedLoop, authAttempted: isTarget ? authAttempted : nil,
+                    jumps: isTarget ? opened : []))
+            } catch {
+                for connection in opened.reversed() { await connection.close() }
+                throw blame(error, on: links, at: index)
+            }
+        }
+        return opened[opened.count - 1]
+    }
+
+    /// A failure of a jump server (any link but the last) names it; the target's own failures,
+    /// cancellation and failures already attributed to a jump server stay as they are.
+    private static func blame(_ error: RemoteError, on links: [ConnectionHop], at index: Int) -> RemoteError {
+        switch error {
+        case .cancelled, .jumpFailed: return error
+        default:
+            guard index < links.count - 1 else { return error }
+            let server = links[index].server
+            return .jumpFailed(name: server.displayName, serverID: server.id, reason: error)
+        }
+    }
+
+    /// One server of the chain: over TCP when `parent` is nil, else over a `direct-tcpip`
+    /// channel of `parent`'s connection.
+    private static func openLink(
+        _ link: ConnectionHop, login: LinkLogin, over parent: SSHConnection?, knownHosts: KnownHostsStore,
+        timeout: Duration, dedicatedLoop: DedicatedEventLoop?, authAttempted: (@Sendable () -> Void)?,
+        jumps: [SSHConnection]
+    ) async throws(RemoteError) -> SSHConnection {
+        let server = link.server
         let attempt = ConnectAttempt(timeout: timeout, dedicatedLoop: dedicatedLoop)
         let validator = HostKeyValidator(host: server.host, port: server.port, knownHosts: knownHosts,
-                                         decide: decide, attempt: attempt)
-        let auth = DeferredAuthentication(login: login, makeMethod: { inner(attempt) }, attempt: attempt,
-                                          authAttempted: authAttempted)
+                                         decide: link.decide, attempt: attempt)
+        let auth = DeferredAuthentication(login: login.login, makeMethod: { login.method(attempt) },
+                                          attempt: attempt, authAttempted: authAttempted)
 
         let watchdog = Task { await attempt.runWatchdog() }
         defer { watchdog.cancel() }
 
         do {
             return try await withTaskCancellationHandler {
-                try await connect(server: server, timeout: timeout, auth: auth, validator: validator, attempt: attempt)
+                let channel = if let parent {
+                    try await forwardedChannel(to: server, over: parent, attempt: attempt)
+                } else {
+                    try await tcpChannel(to: server, timeout: timeout, attempt: attempt)
+                }
+                return try await handshake(server: server, on: channel, auth: auth, validator: validator,
+                                           attempt: attempt, jumps: jumps)
             } onCancel: {
                 attempt.record(.cancelled)
             }
         } catch {
             attempt.abort()  // closes the channel if it is still open
             if let reason = attempt.failure { throw reason }
-            throw map(error, host: server.host, attempt: attempt, login: login)
+            throw map(error, host: server.host, attempt: attempt, login: login.login)
         }
     }
 
-    private static func connect(
-        server: Server, timeout: Duration, auth: DeferredAuthentication,
-        validator: HostKeyValidator, attempt: ConnectAttempt
-    ) async throws -> SSHConnection {
+    private static func tcpChannel(to server: Server, timeout: Duration, attempt: ConnectAttempt) async throws -> Channel {
         let eventLoop = attempt.dedicatedLoop?.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
         let connecting = ClientBootstrap(group: eventLoop)
             .connectTimeout(TimeAmount(timeout))
@@ -144,11 +196,65 @@ public final class SSHConnection: RemoteConnection {
         attempt.setPendingConnect(connected)
         let channel = try await connected.futureResult.get()
         guard attempt.setChannel(channel) else { throw ChannelError.alreadyClosed }
-        // Nothing has been read yet (autoRead is off), so the sniffer sees the first byte.
-        try await channel.pipeline.addHandler(GreetingSniffer(attempt: attempt), position: .first).get()
+        return channel
+    }
+
+    /// A `direct-tcpip` channel of `parent` to `server`: the jump server resolves the name and
+    /// connects. Refused forwarding is the jump server's failure; any other refusal means the
+    /// jump server could not reach `server`.
+    private static func forwardedChannel(
+        to server: Server, over parent: SSHConnection, attempt: ConnectAttempt
+    ) async throws -> Channel {
+        let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
+        let target = SSHChannelType.DirectTCPIP(targetHost: server.host, targetPort: server.port,
+                                                originatorAddress: originator)
+        // As for TCP: wait on a promise the attempt can fail at once; a late channel is closed.
+        let connected = parent.eventLoop.makePromise(of: Channel.self)
+        attempt.setPendingConnect(connected)
+        let client = parent.clientBox
+        Task {
+            do {
+                let channel = try await client.value.createDirectTCPIPChannel(using: target) { channel in
+                    // Nothing is read until our observer sits in the pipeline.
+                    channel.setOption(ChannelOptions.autoRead, value: false)
+                }
+                _ = attempt.setChannel(channel)
+                connected.succeed(channel)
+            } catch {
+                connected.fail(error)
+            }
+        }
+        let channel: Channel
+        do {
+            channel = try await connected.futureResult.get()
+        } catch let error as NIOSSHError where error.type == .channelSetupRejected {
+            // OpenSSH answers SSH_OPEN_ADMINISTRATIVELY_PROHIBITED (1) when forwarding is off; the
+            // code is only in the error's description.
+            if String(describing: error).contains("Reason: 1 ") {
+                let jump = parent.server
+                attempt.record(.jumpFailed(
+                    name: jump.displayName, serverID: jump.id,
+                    reason: .other(loc("The server does not allow connections through it (AllowTcpForwarding)."))))
+            } else {
+                attempt.record(.hostUnreachable(server.host))
+            }
+            throw error
+        }
+        guard attempt.setChannel(channel) else { throw ChannelError.alreadyClosed }
+        return channel
+    }
+
+    /// The SSH handshake on a connected `channel` (TCP, or a channel of a jump server) whose
+    /// reads are off: host key check, sign-in, then reads on.
+    private static func handshake(
+        server: Server, on channel: Channel, auth: DeferredAuthentication, validator: HostKeyValidator,
+        attempt: ConnectAttempt, jumps: [SSHConnection]
+    ) async throws -> SSHConnection {
         // Raw bytes from the server, before decryption: any of them shows the link is alive.
         let activity = ServerActivity()
-        try await channel.pipeline.addHandler(ActivityRecorder(activity), position: .first).get()
+        try await channel.pipeline.addHandler(ActivityRecorder(activity)).get()
+        // Nothing has been read yet (autoRead is off), so the sniffer sees the first byte.
+        try await channel.pipeline.addHandler(GreetingSniffer(attempt: attempt)).get()
 
         let authenticated = channel.eventLoop.makePromise(of: Void.self)
         channel.closeFuture.whenComplete { _ in authenticated.fail(ConnectionClosedEarly()) }
@@ -169,11 +275,13 @@ public final class SSHConnection: RemoteConnection {
                 ConnectionObserver(authenticated: authenticated), position: .after(sshHandler))
         }.get()
         try await channel.setOption(ChannelOptions.autoRead, value: true).get()
+        // A jump server's channel does not start reading when autoRead is turned on.
+        channel.read()
 
         try await authenticated.futureResult.get()
         guard attempt.finish() else { throw ChannelError.alreadyClosed }  // e.g. timed out just now
         return SSHConnection(server: server, channel: channel, client: client, activity: activity,
-                             dedicatedLoop: attempt.dedicatedLoop)
+                             dedicatedLoop: attempt.dedicatedLoop, jumps: jumps)
     }
 
     /// Never puts a Swift type name into the message.
@@ -311,7 +419,8 @@ public final class SSHConnection: RemoteConnection {
         if fireNow { handler() }
     }
 
-    /// Idempotent. Closing the SSH channel also ends the SFTP and PTY child channels.
+    /// Idempotent. Closing the SSH channel also ends the SFTP and PTY child channels; then the
+    /// jump servers' connections are closed, innermost first.
     public func close() async {
         let first = state.withLock { state -> Bool in
             defer { state.closedByUs = true }
@@ -319,31 +428,68 @@ public final class SSHConnection: RemoteConnection {
         }
         guard first else { return }
         try? await channel.close()
+        for jump in jumps.reversed() { await jump.close() }
     }
 
     private func channelClosed() {
-        let handler = state.withLock { state -> (@Sendable () -> Void)? in
-            guard !state.closedByUs else { return nil }
+        let (lost, handler) = state.withLock { state -> (Bool, (@Sendable () -> Void)?) in
+            guard !state.closedByUs else { return (false, nil) }
             state.lostUnexpectedly = true
-            guard let handler = state.onDisconnect, !state.disconnectReported else { return nil }
+            guard let handler = state.onDisconnect, !state.disconnectReported else { return (true, nil) }
             state.disconnectReported = true
-            return handler
+            return (true, handler)
         }
         handler?()
+        // The jump servers' connections carried only this one.
+        if lost, !jumps.isEmpty {
+            let jumps = jumps
+            Task { for jump in jumps.reversed() { await jump.close() } }
+        }
     }
 }
 
 struct ConnectionClosedEarly: Error {}
 
-/// A single-thread event loop of its own, for a connection that signs in with the SSH agent:
-/// NIOSSH waits for the signature on the event loop (see `AgentSigningKey`), and while the agent
-/// waits for the user's confirmation this blocks only this connection, never the shared loops.
+/// How one server of a chain signs in: key files read and decrypted, the agent's key looked up.
+struct LinkLogin {
+    let login: DeferredAuthentication.Login
+    /// The method offered, made when NIOSSH asks (after the host key was accepted).
+    let method: (ConnectAttempt) -> SSHAuthenticationMethod
+
+    /// `loop` is the chain's own event loop; there is one whenever a server signs in with the agent.
+    static func prepare(_ server: Server, _ credentials: Credentials,
+                        loop: DedicatedEventLoop?) async throws(RemoteError) -> LinkLogin {
+        let user = server.user
+        switch server.auth {
+        case .password:
+            let password = credentials.password ?? ""
+            return LinkLogin(login: .password, method: { _ in .passwordBased(username: user, password: password) })
+        case .keyFile(let path):
+            let method = try KeyLoader.authMethod(user: user, keyPath: path, passphrase: credentials.passphrase)
+            return LinkLogin(login: .key(path: path, user: user), method: { _ in method })
+        case .agent(let publicKey):
+            guard let loop else { preconditionFailure("a chain with an agent sign-in has its own event loop") }
+            let agentLogin = try await AgentLogin.lookUp(
+                socketPath: credentials.agentSocketPath, publicKey: publicKey, on: loop.eventLoop)
+            return LinkLogin(
+                login: .agent(keyName: agentLogin.key.displayName, user: user),
+                method: { attempt in .custom(SingleKeyOffer(user: user, key: agentLogin.privateKey(attempt: attempt))) })
+        }
+    }
+}
+
+/// A single-thread event loop of its own, for a connection chain in which a server signs in with
+/// the SSH agent: NIOSSH waits for the signature on the event loop (see `AgentSigningKey`), and
+/// while the agent waits for the user's confirmation this blocks only this chain, never the
+/// shared loops. A jump server's channels run on its connection's loop, so the whole chain — the
+/// first TCP connection and every connection over it — shares this one.
 ///
-/// Created by `SSHConnection.open` before the TCP connect. Held by everything that may still
-/// schedule work on the loop — the connect attempt (and through it the connection's pipeline),
-/// the connection, its file systems and shells — and shut down when the last of them lets go:
-/// after the channel has closed (the connection closes it at the latest when released), and
-/// never while a late call could still need the loop to fail cleanly.
+/// Created by `SSHConnection.open` before any network activity (the agent's keys are looked up
+/// on it). Held by everything that may still schedule work on the loop — each link's connect
+/// attempt (and through it its pipeline), each connection of the chain, the target's file
+/// systems and shells — and shut down when the last of them lets go: after the channels have
+/// closed (each connection closes its own at the latest when released), and never while a late
+/// call could still need the loop to fail cleanly.
 final class DedicatedEventLoop: Sendable {
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 

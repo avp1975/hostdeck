@@ -85,7 +85,7 @@ final class StubConnection: RemoteConnection {
 
 final class StubConnectionFactory: ConnectionFactory {
     let connection = StubConnection()
-    func connect(_ server: Server, credentials: Credentials, knownHosts: KnownHostsStore,
+    func connect(_ server: Server, credentials: Credentials, via jumps: [ConnectionHop], knownHosts: KnownHostsStore,
                  decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection {
         connection
     }

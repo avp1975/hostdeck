@@ -40,6 +40,55 @@ import Testing
                 == #"{"agent":{}}"#)
     }
 
+    /// A `servers.json` written by 0.5.0 (password, key file, FTP with an encoding, in a group)
+    /// loads without jump servers and is written back with exactly the same keys.
+    @Test func legacyCatalogRoundTrips() throws {
+        let legacy = #"""
+        {
+          "roots" : [
+            { "folder" : {
+                "_0" : { "id" : "0C6B1E7A-3F1D-4C55-9B8E-0A4E2D9C1F01", "isExpanded" : true, "name" : "Work" },
+                "children" : [
+                  { "server" : { "_0" : {
+                      "auth" : { "password" : {} }, "host" : "web.example", "id" : "0C6B1E7A-3F1D-4C55-9B8E-0A4E2D9C1F02",
+                      "initialPath" : "/srv", "name" : "web", "port" : 22, "proto" : "sftp", "user" : "deploy" } } }
+                ] } },
+            { "server" : { "_0" : {
+                "auth" : { "keyFile" : { "path" : "/Users/me/.ssh/id_ed25519" } }, "host" : "db.example",
+                "id" : "0C6B1E7A-3F1D-4C55-9B8E-0A4E2D9C1F03", "name" : "", "port" : 2222, "proto" : "sftp", "user" : "root" } } },
+            { "server" : { "_0" : {
+                "auth" : { "password" : {} }, "host" : "ftp.example", "id" : "0C6B1E7A-3F1D-4C55-9B8E-0A4E2D9C1F04",
+                "name" : "files", "nameEncoding" : "windows1251", "port" : 21, "proto" : "ftp", "user" : "u" } } }
+          ],
+          "version" : 1
+        }
+        """#
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(legacy.utf8).write(to: url)
+        let store = ServerStore(fileURL: url)
+        let tree = try store.load()
+        let servers = tree.allServers().map(\.server)
+        #expect(servers.map(\.name) == ["web", "", "files"])
+        #expect(servers.allSatisfy { $0.jumpServerID == nil })
+        #expect(servers[2].nameEncoding == .windows1251)
+
+        try store.save(tree)
+        let written = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? NSDictionary
+        let original = try JSONSerialization.jsonObject(with: Data(legacy.utf8)) as? NSDictionary
+        #expect(written != nil && written == original)
+        #expect(try !String(contentsOf: url, encoding: .utf8).contains("jumpServerID"))
+    }
+
+    @Test func jumpServerRoundTrips() throws {
+        let jump = UUID()
+        let server = Server(name: "db", host: "db.internal", user: "u", jumpServerID: jump)
+        let decoded = try JSONDecoder().decode(Server.self, from: JSONEncoder().encode(server))
+        #expect(decoded.jumpServerID == jump)
+        #expect(decoded == server)
+    }
+
     @Test func missingFileLoadsEmptyTree() throws {
         let store = ServerStore(fileURL: tempURL())
         let t = try store.load()
@@ -52,7 +101,8 @@ import Testing
         let server = Server(name: "n", host: "h", port: 22, user: "u")
         #expect(!server.name.contains(secret) && !server.host.contains(secret))
         let fields = Mirror(reflecting: server).children.compactMap(\.label)
-        #expect(Set(fields) == ["id", "name", "proto", "host", "port", "user", "auth", "initialPath", "nameEncoding"])
+        #expect(Set(fields) == ["id", "name", "proto", "host", "port", "user", "auth", "initialPath", "nameEncoding",
+                                "jumpServerID"])
         var t = ServerTree(roots: [])
         t.addServer(server, parent: nil)
         let json = String(decoding: try JSONEncoder().encode(t), as: UTF8.self)

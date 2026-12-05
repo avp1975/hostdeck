@@ -30,6 +30,10 @@ struct Stand {
     /// Password user with `PermitTTY no` (set up by docker/sshd/custom-cont-init.d/10-hostdeck.sh).
     let sftpOnlyUser = itEnv["HOSTDECK_IT_SFTPONLY_USER"] ?? "sftponly"
     let sftpOnlyPassword = "secret"
+    /// The second sshd, reachable only from inside the stand's network (a jump server's target);
+    /// same users and keys. Its host name is also its container's `hostname`.
+    let innerHost = itEnv["HOSTDECK_IT_INNER_HOST"] ?? "hostdeck-it-sshd-inner"
+    let innerPort = Int(itEnv["HOSTDECK_IT_INNER_PORT"] ?? "2222") ?? 2222
 
     func keyData(_ path: String) throws -> Data { try Data(contentsOf: resolvePath(path)) }
 

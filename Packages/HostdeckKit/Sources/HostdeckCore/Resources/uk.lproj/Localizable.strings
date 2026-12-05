@@ -16,6 +16,7 @@
 "Could not connect to %@: the server is unreachable." = "Не вдалося під’єднатися до %@: сервер недоступний.";
 "Could not create a temporary file in %@." = "Не вдалося створити тимчасовий файл у %@.";
 "Could not read the key file %@." = "Не вдалося прочитати файл ключа %@.";
+"Couldn't connect to the jump server “%@”: %@" = "Не вдалося під’єднатися до проміжного сервера «%@»: %@";
 "Deletion stopped at %@." = "Видалення зупинено на %@.";
 "Downloading “%@”" = "Завантаження «%@»";
 "FTP does not support a terminal" = "FTP не підтримує термінал";
@@ -53,6 +54,9 @@
 "The file keeps changing — save it in the editor again." = "Файл постійно змінюється — збережіть його в редакторі ще раз.";
 "The file on the server was written partially: %@" = "Файл на сервері записано частково: %@";
 "The folder name contains control characters — open it manually." = "Назва папки містить керівні символи — відкрийте її вручну.";
+"The jump server of “%@” no longer exists. Choose another one in the server settings." = "Проміжного сервера для «%@» більше немає. Виберіть інший у параметрах сервера.";
+"The jump server “%@” is not an SFTP server. Choose another one in the server settings." = "Проміжний сервер «%@» не є сервером SFTP. Виберіть інший у параметрах сервера.";
+"The jump servers of “%@” lead back to it. Choose another jump server in the server settings." = "Проміжні сервери «%@» ведуть назад до нього самого. Виберіть інший проміжний сервер у параметрах сервера.";
 "The key %@ is not in the SSH agent." = "Ключа %@ немає в SSH-агенті.";
 "The key is encrypted — a passphrase is required." = "Ключ зашифровано — потрібна парольна фраза.";
 "The server certificate has changed since the last connection" = "Сертифікат сервера змінився після останнього під’єднання";
@@ -79,6 +83,7 @@
 "The terminal session has ended." = "Сеанс термінала завершено.";
 "This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f %@" = "Цей файл ключа має старий зашифрований формат. Перетворіть його командою: ssh-keygen -p -f %@";
 "Too many connections from your address. Close other connections and try again." = "Забагато з’єднань із вашої адреси. Закрийте інші з’єднання і спробуйте ще раз.";
+"Too many jump servers in a row (at most %@). Choose another jump server in the server settings." = "Забагато проміжних серверів поспіль (не більше %@). Виберіть інший проміжний сервер у параметрах сервера.";
 "Trust the server certificate?" = "Довіряти сертифікату сервера?";
 "Uploading “%@”" = "Вивантаження «%@»";
 "Valid" = "Термін дії";

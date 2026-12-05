@@ -12,6 +12,8 @@ import HostdeckFTP
 ///
 /// FTP and FTPS go to an `FTPConnectionFactory` made for this connect, whose certificate question
 /// is bound to `server` the same way.
+///
+/// Jump servers (`via`) are passed on as they come, each with the decision its hop carries.
 struct ServerAwareConnectionFactory: ConnectionFactory {
     let ssh: any ConnectionFactory
     let certificates: CertificateTrustStore
@@ -21,6 +23,7 @@ struct ServerAwareConnectionFactory: ConnectionFactory {
     func connect(
         _ server: Server,
         credentials: Credentials,
+        via jumps: [ConnectionHop],
         knownHosts: KnownHostsStore,
         decide _: @escaping HostKeyDecision
     ) async throws(RemoteError) -> RemoteConnection {
@@ -28,7 +31,7 @@ struct ServerAwareConnectionFactory: ConnectionFactory {
         case .sftp:
             let decide = decideHostKey
             return try await ssh.connect(
-                server, credentials: credentials, knownHosts: knownHosts,
+                server, credentials: credentials, via: jumps, knownHosts: knownHosts,
                 decide: { check, key in await decide(server, check, key) })
         case .ftp, .ftps:
             let decide = decideCertificate
@@ -37,7 +40,7 @@ struct ServerAwareConnectionFactory: ConnectionFactory {
             }
             // FTP has no host keys: nothing for the decision to answer.
             return try await ftp.connect(
-                server, credentials: credentials, knownHosts: knownHosts, decide: { _, _ in false })
+                server, credentials: credentials, via: jumps, knownHosts: knownHosts, decide: { _, _ in false })
         }
     }
 }

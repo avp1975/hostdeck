@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Brings up the integration-test stand (sshd, vsftpd, Pure-FTPd) and (re)creates fixtures. Idempotent.
+# Brings up the integration-test stand (sshd, a second sshd reachable only through the first,
+# vsftpd, Pure-FTPd) and (re)creates fixtures. Idempotent.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 KEYS=docker/sshd/keys
@@ -122,4 +123,4 @@ chmod 755 /config/ftp /config/ftp/cp1251
 chown tester /config/ftp/rw
 chmod 755 /config/ftp/rw
 EOS
-echo "sshd ready on 127.0.0.1:2222, vsftpd on 127.0.0.1:2121, Pure-FTPd on 127.0.0.1:2122"
+echo "sshd ready on 127.0.0.1:2222 (jump target inside: hostdeck-it-sshd-inner:2222), vsftpd on 127.0.0.1:2121, Pure-FTPd on 127.0.0.1:2122"

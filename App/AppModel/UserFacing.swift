@@ -29,9 +29,6 @@ enum UserFacing {
 }
 
 extension Server {
-    /// The name, or `user@host` for an unnamed server.
-    var displayName: String { name.isEmpty ? "\(user)@\(host)" : name }
-
     /// `user@host`, with `:port` only when it is not the protocol's default.
     var address: String { port == proto.defaultPort ? "\(user)@\(host)" : "\(user)@\(host):\(port)" }
 }

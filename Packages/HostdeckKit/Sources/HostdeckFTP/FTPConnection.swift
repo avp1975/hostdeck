@@ -222,9 +222,10 @@ public struct FTPConnectionFactory: ConnectionFactory {
     }
 
     public func connect(
-        _ server: Server, credentials: Credentials, knownHosts: KnownHostsStore,
+        _ server: Server, credentials: Credentials, via jumps: [ConnectionHop], knownHosts: KnownHostsStore,
         decide: @escaping HostKeyDecision
     ) async throws(RemoteError) -> RemoteConnection {
+        guard jumps.isEmpty else { throw .other(loc("FTP connections cannot go through a jump server.")) }
         guard let password = credentials.password else { throw .authFailed }
         return try await FTPConnection.open(server: server, password: password, certificates: certificates,
                                             decide: decideCertificate)

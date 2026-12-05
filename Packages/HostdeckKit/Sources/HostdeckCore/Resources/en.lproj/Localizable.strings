@@ -16,6 +16,7 @@
 "Could not connect to %@: the server is unreachable." = "Could not connect to %@: the server is unreachable.";
 "Could not create a temporary file in %@." = "Could not create a temporary file in %@.";
 "Could not read the key file %@." = "Could not read the key file %@.";
+"Couldn't connect to the jump server “%@”: %@" = "Couldn't connect to the jump server “%@”: %@";
 "Deletion stopped at %@." = "Deletion stopped at %@.";
 "Downloading “%@”" = "Downloading “%@”";
 "FTP does not support a terminal" = "FTP does not support a terminal";
@@ -53,6 +54,9 @@
 "The file keeps changing — save it in the editor again." = "The file keeps changing — save it in the editor again.";
 "The file on the server was written partially: %@" = "The file on the server was written partially: %@";
 "The folder name contains control characters — open it manually." = "The folder name contains control characters — open it manually.";
+"The jump server of “%@” no longer exists. Choose another one in the server settings." = "The jump server of “%@” no longer exists. Choose another one in the server settings.";
+"The jump server “%@” is not an SFTP server. Choose another one in the server settings." = "The jump server “%@” is not an SFTP server. Choose another one in the server settings.";
+"The jump servers of “%@” lead back to it. Choose another jump server in the server settings." = "The jump servers of “%@” lead back to it. Choose another jump server in the server settings.";
 "The key %@ is not in the SSH agent." = "The key %@ is not in the SSH agent.";
 "The key is encrypted — a passphrase is required." = "The key is encrypted — a passphrase is required.";
 "The server certificate has changed since the last connection" = "The server certificate has changed since the last connection";
@@ -79,6 +83,7 @@
 "The terminal session has ended." = "The terminal session has ended.";
 "This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f %@" = "This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f %@";
 "Too many connections from your address. Close other connections and try again." = "Too many connections from your address. Close other connections and try again.";
+"Too many jump servers in a row (at most %@). Choose another jump server in the server settings." = "Too many jump servers in a row (at most %@). Choose another jump server in the server settings.";
 "Trust the server certificate?" = "Trust the server certificate?";
 "Uploading “%@”" = "Uploading “%@”";
 "Valid" = "Valid";

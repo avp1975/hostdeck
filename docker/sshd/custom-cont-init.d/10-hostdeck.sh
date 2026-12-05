@@ -10,9 +10,17 @@ echo "sftponly:secret" | chpasswd
 CONF=/config/sshd/sshd_config
 mkdir -p /config/sshd
 touch "$CONF"
+# Jump-server tests open direct-tcpip channels through this server: the image turns forwarding
+# off (sshd's own default is yes).
+sed -i 's/^AllowTcpForwarding no$/AllowTcpForwarding yes/' "$CONF"
+
 if ! grep -q '^Match User sftponly' "$CONF"; then
     # Match blocks must come last in sshd_config.
     printf '\nMatch User sftponly\n    PermitTTY no\n' >> "$CONF"
+fi
+# sftponly may not forward either (a jump server that refuses forwarding).
+if ! grep -q '^    AllowTcpForwarding no$' "$CONF"; then
+    sed -i '/^Match User sftponly$/a\    AllowTcpForwarding no' "$CONF"
 fi
 
 # The image runs sshd as the unprivileged USER_NAME, which cannot switch to other

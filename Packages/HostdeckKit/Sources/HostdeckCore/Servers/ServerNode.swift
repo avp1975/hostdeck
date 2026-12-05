@@ -58,6 +58,9 @@ public struct Server: Codable, Identifiable, Hashable, Sendable {
     public var initialPath: String?
     /// nil for SFTP and for records saved before FTP existed; FTP without a value means `.auto`.
     public var nameEncoding: NameEncoding?
+    /// The saved SFTP server this one is reached through (`ProxyJump`); nil = directly. Left out
+    /// of the JSON when nil, so catalogs read by earlier versions stay as they were.
+    public var jumpServerID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -68,7 +71,8 @@ public struct Server: Codable, Identifiable, Hashable, Sendable {
         user: String,
         auth: AuthKind = .password,
         initialPath: String? = nil,
-        nameEncoding: NameEncoding? = nil
+        nameEncoding: NameEncoding? = nil,
+        jumpServerID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -79,10 +83,14 @@ public struct Server: Codable, Identifiable, Hashable, Sendable {
         self.auth = auth
         self.initialPath = initialPath
         self.nameEncoding = nameEncoding
+        self.jumpServerID = jumpServerID
     }
 
     /// `user@host:port`; computed, never encoded.
     public var identity: String { "\(user)@\(host):\(port)" }
+
+    /// The name, or `user@host` for an unnamed server.
+    public var displayName: String { name.isEmpty ? "\(user)@\(host)" : name }
 }
 
 public struct Folder: Codable, Identifiable, Hashable, Sendable {
