@@ -3,8 +3,8 @@ import HostdeckCore
 import HostdeckTerminal
 import SwiftUI
 
-/// The strip over a terminal's output: what it is (icon and title), why it cannot be typed
-/// into (status), and the maximize and hide buttons. Its free area is a handle: dragging it
+/// The strip over a terminal's output: what it is (icon and title), the shell's folder or why it
+/// cannot be typed into (status), and the "Show in Files", maximize and hide buttons. Its free area is a handle: dragging it
 /// moves the divider above the panel.
 struct TerminalHeader: View {
     let session: Session
@@ -24,6 +24,16 @@ struct TerminalHeader: View {
                 .accessibilityHidden(true)
             Text("Terminal")
                 .fontWeight(.medium)
+                .fixedSize()
+            if let folder = session.terminalFolder {
+                // Shortened only as far as the strip needs (before the drag area shrinks).
+                Text(verbatim: folder)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(1)
+                    .help(folder)
+            }
             if let text = status.text {
                 Text(text)
                     .foregroundStyle(.secondary)
@@ -31,9 +41,20 @@ struct TerminalHeader: View {
             // The free area: the drag handle, with the vertical resize cursor (not while
             // maximized: there is nothing to resize then).
             Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 24, maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .pointerStyle(session.terminalMaximized ? nil : .rowResize)
+            Button {
+                model.showTerminalFolderInFiles(session)
+            } label: {
+                // The strip's colour is set for all its parts, so the disabled look is explicit.
+                Image(systemName: "folder")
+                    .foregroundStyle(session.terminalFolder == nil ? AnyShapeStyle(.tertiary)
+                        : focused ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            }
+            .disabled(session.terminalFolder == nil)
+            .help(session.terminalFolderUnavailableReason ?? String(localized: "Show in Files"))
+            .accessibilityLabel(Text("Show in Files"))
             Button {
                 model.toggleTerminalMaximized()
             } label: {

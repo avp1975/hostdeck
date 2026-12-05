@@ -12,10 +12,19 @@ import SwiftUI
 /// Output: `Session` is the only reader of `shell.output` and hands every chunk to
 /// `onTerminalOutput` on the main actor, even while the panel is hidden or another tab is
 /// shown. Input and resizes go back through `Session`, which sends them in order.
+///
+/// Folder tracking: the shell's reports in its output (OSC 133 prompt marks, OSC 1337
+/// `CurrentDir=`, OSC 7) go to the session as the view parses them; what the user types or
+/// pastes counts as typing (`Session.noteTerminalInput`), the terminal's own answers to the
+/// program's queries do not (`HostdeckTerminalView.onTerminalAnswer`).
 @MainActor
 public final class TerminalController: NSObject {
     public let session: Session
     public let view: HostdeckTerminalView
+    /// «Show in Files» from the terminal's context menu; set by the app.
+    public var onShowFolderInFiles: (() -> Void)?
+    /// Keeps the OSC 1337 (and OSC 133, see `trackShellReports`) observation alive.
+    private var oscObservation: TerminalOscObservation?
 
     /// The size the shell was last told about (opened with, or resized to).
     private var shellSize: TerminalDimensions?
@@ -46,6 +55,57 @@ public final class TerminalController: NSObject {
         session.onTerminalReopenNeeded = { [weak self] in
             self?.reopenAfterReconnect()
         }
+        view.onTerminalAnswer = { [weak session] bytes in
+            session?.sendToTerminal(bytes)
+        }
+        view.contextMenu = { [weak self] in self?.contextMenu() }
+        trackShellReports()
+    }
+
+    /// Hands the shell's folder and prompt reports to the session.
+    ///
+    /// OSC 133 (prompt marks) replaces SwiftTerm's own handling and runs while the output is
+    /// parsed, so a mark is known before any keystroke handled after it: the only safe order for
+    /// typing a `cd` at the prompt. (SwiftTerm's own handling would start a new line before each
+    /// prompt and let clicks move the cursor in it; neither is kept.) The view parses on the main
+    /// thread: `onTerminalOutput` feeds it there.
+    ///
+    /// OSC 1337 is only observed (after the fact, in order), so SwiftTerm still draws inline
+    /// images and answers capability queries; OSC 7 comes as `hostCurrentDirectoryUpdate`.
+    private func trackShellReports() {
+        let terminal = view.parsingTerminal
+        terminal?.registerOscHandler(code: 133) { [weak session] payload in
+            let bytes = Array(payload)
+            MainActor.assumeIsolated { session?.noteTerminalOSC(code: 133, payload: bytes[...]) }
+        }
+        // Without the terminal (never with the pinned SwiftTerm, tested) marks are still
+        // tracked, only later.
+        let observed: Set<Int> = terminal == nil ? [1337, 133] : [1337]
+        oscObservation = view.observeOscEvents { [weak session] event in
+            guard observed.contains(event.code) else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { session?.noteTerminalOSC(code: event.code, payload: event.payload[...]) }
+            }
+        }
+    }
+
+    /// The terminal's context menu: Copy, Paste and «Show in Files».
+    private func contextMenu() -> NSMenu {
+        let menu = NSMenu()
+        let copy = menu.addItem(withTitle: loc("Copy"), action: #selector(TerminalView.copy(_:)), keyEquivalent: "")
+        copy.target = view
+        let paste = menu.addItem(withTitle: loc("Paste"), action: #selector(TerminalView.paste(_:)), keyEquivalent: "")
+        paste.target = view
+        menu.addItem(.separator())
+        let show = menu.addItem(withTitle: loc("Show in Files"), action: #selector(showFolderInFiles(_:)), keyEquivalent: "")
+        show.target = self
+        show.toolTip = session.terminalFolderUnavailableReason
+        return menu
+    }
+
+    @objc private func showFolderInFiles(_ sender: Any?) {
+        guard session.terminalFolder != nil else { return }
+        onShowFolderInFiles?()
     }
 
     /// The terminal font for a saved PostScript name and size. A missing, unknown or
@@ -133,9 +193,17 @@ public final class TerminalController: NSObject {
     }
 }
 
+extension TerminalController: NSMenuItemValidation {
+    public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(showFolderInFiles(_:)) ? session.terminalFolder != nil : true
+    }
+}
+
 extension TerminalController: TerminalViewDelegate {
+    /// What the user typed or pasted (the view's answers to queries come as `onTerminalAnswer`).
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
         if session.shell != nil {
+            session.noteTerminalInput()
             session.sendToTerminal(Array(data))
         } else if data.elementsEqual([13]) || data.elementsEqual([10]) {
             // ↩ in the focused panel while it offers «New Terminal».
@@ -149,7 +217,9 @@ extension TerminalController: TerminalViewDelegate {
 
     public func setTerminalTitle(source: TerminalView, title: String) {}
 
-    public func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    public func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        if let directory { session.noteTerminalDirectory(directory) }
+    }
 
     public func scrolled(source: TerminalView, position: Double) {}
 
@@ -178,6 +248,13 @@ public final class HostdeckTerminalView: TerminalView {
     var onFocusChange: ((Bool) -> Void)?
     private var firstResponderObservation: NSKeyValueObservation?
 
+    /// The terminal's own answers to the program's queries (device attributes, cursor position,
+    /// colours, focus reports, mouse reports), to be sent to the shell like typing but not counted
+    /// as typing. Everything the user types or pastes still goes to the delegate's `send`.
+    var onTerminalAnswer: (([UInt8]) -> Void)?
+    /// Builds the context menu for a right click (unless the program takes mouse clicks).
+    var contextMenu: (() -> NSMenu?)?
+
     /// One character cell of the font (an estimate of SwiftTerm's own, which is internal).
     private(set) var cellSize: NSSize
 
@@ -200,6 +277,34 @@ public final class HostdeckTerminalView: TerminalView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// SwiftTerm sends both what the user types and its own answers through the delegate's
+    /// `send`; the answers alone come through here first (on the parser's thread), so they are
+    /// handed to `onTerminalAnswer` instead, in order, on the main thread as SwiftTerm does.
+    public nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        let bytes = Array(data)
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.onTerminalAnswer?(bytes) }
+        }
+    }
+
+    /// The `Terminal` this view parses with. SwiftTerm keeps it internal; its OSC handler
+    /// registration (`registerOscHandler`) is public. nil if a SwiftTerm update renamed it.
+    var parsingTerminal: Terminal? {
+        var mirror: Mirror? = Mirror(reflecting: self)
+        while let current = mirror {
+            if let child = current.children.first(where: { $0.label == "terminal" }),
+               let terminal = child.value as? Terminal {
+                return terminal
+            }
+            mirror = current.superclassMirror
+        }
+        return nil
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        contextMenu?() ?? super.menu(for: event)
+    }
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

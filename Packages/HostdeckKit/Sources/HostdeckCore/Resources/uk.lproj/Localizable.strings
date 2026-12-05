@@ -79,12 +79,14 @@
 "The server refused to view %@: %@" = "Сервер відмовився показати %@: %@";
 "The server refused to write to %@: %@" = "Сервер відмовився записати в %@: %@";
 "The server requires encryption — choose FTPS." = "Сервер вимагає шифрування — виберіть FTPS.";
+"The shell hasn't reported its folder yet." = "Оболонка ще не повідомила свою папку.";
 "The start folder %@ is not available — showing the home folder." = "Початкова папка %@ недоступна — показано домашню папку.";
 "The terminal session has ended." = "Сеанс термінала завершено.";
 "This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f %@" = "Цей файл ключа має старий зашифрований формат. Перетворіть його командою: ssh-keygen -p -f %@";
 "Too many connections from your address. Close other connections and try again." = "Забагато з’єднань із вашої адреси. Закрийте інші з’єднання і спробуйте ще раз.";
 "Too many jump servers in a row (at most %@). Choose another jump server in the server settings." = "Забагато проміжних серверів поспіль (не більше %@). Виберіть інший проміжний сервер у параметрах сервера.";
 "Trust the server certificate?" = "Довіряти сертифікату сервера?";
+"Turn on “Track the terminal's folder” in Settings → Terminal." = "Увімкніть «Стежити за папкою термінала» в розділі Параметри → Термінал.";
 "Uploading “%@”" = "Вивантаження «%@»";
 "Valid" = "Термін дії";
 "Yesterday, %@" = "Учора, %@";

@@ -79,12 +79,14 @@
 "The server refused to view %@: %@" = "The server refused to view %@: %@";
 "The server refused to write to %@: %@" = "The server refused to write to %@: %@";
 "The server requires encryption — choose FTPS." = "The server requires encryption — choose FTPS.";
+"The shell hasn't reported its folder yet." = "The shell hasn't reported its folder yet.";
 "The start folder %@ is not available — showing the home folder." = "The start folder %@ is not available — showing the home folder.";
 "The terminal session has ended." = "The terminal session has ended.";
 "This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f %@" = "This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f %@";
 "Too many connections from your address. Close other connections and try again." = "Too many connections from your address. Close other connections and try again.";
 "Too many jump servers in a row (at most %@). Choose another jump server in the server settings." = "Too many jump servers in a row (at most %@). Choose another jump server in the server settings.";
 "Trust the server certificate?" = "Trust the server certificate?";
+"Turn on “Track the terminal's folder” in Settings → Terminal." = "Turn on “Track the terminal's folder” in Settings → Terminal.";
 "Uploading “%@”" = "Uploading “%@”";
 "Valid" = "Valid";
 "Yesterday, %@" = "Yesterday, %@";

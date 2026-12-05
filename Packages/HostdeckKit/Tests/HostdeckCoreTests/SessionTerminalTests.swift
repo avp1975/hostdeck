@@ -317,6 +317,250 @@ import Testing
         #expect(session.shell == nil)
     }
 
+    // MARK: Terminal folder
+
+    /// The session token in the prompt setup written into `shell`.
+    private static func token(in shell: FakeShell) throws -> String {
+        let text = shell.writtenText
+        let range = try #require(text.range(of: "hostdeck=[0-9a-f]+", options: .regularExpression))
+        return String(text[range].dropFirst("hostdeck=".count))
+    }
+
+    private static func payload(_ text: String) -> ArraySlice<UInt8> { Array(text.utf8)[...] }
+
+    /// A prompt mark carrying `token`, as the prompt setup prints it.
+    private static func mark(_ token: String) -> ArraySlice<UInt8> { payload("A;hostdeck=\(token)") }
+
+    static let noReportReason = "The shell hasn't reported its folder yet."
+    static let trackingOffReason = "Turn on “Track the terminal's folder” in Settings → Terminal."
+
+    @Test(arguments: [("/bin/bash", ShellKind.bash), ("/usr/bin/zsh", .zsh), ("/opt/homebrew/bin/fish", .fish)])
+    func setupLineWrittenForBash(_ loginShell: String, _ kind: ShellKind) async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = loginShell
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let token = try Self.token(in: shell)
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: "/a", setup: ShellIntegration.setupLine(kind, token: token)))
+        #expect(shell.writes == [Array(line.utf8)])
+        #expect(factory.lastConnection?.commands == [ShellIntegration.detectCommand])
+        #expect(session.terminalFolder == nil)
+        #expect(session.terminalFolderUnavailableReason == Self.noReportReason)
+        #expect(!session.canTypeIntoTerminal)
+
+        // The tracker uses the token that was typed.
+        session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/a"))
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(session.terminalFolder == "/a")
+        #expect(session.terminalFolderUnavailableReason == nil)
+        #expect(session.canTypeIntoTerminal)
+    }
+
+    @Test func setupWithoutFolderWhenPathIsUnsafe() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        await session.openTerminal(at: "/a/x\u{3}y", cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let token = try Self.token(in: shell)
+        #expect(shell.writtenText == " \(ShellIntegration.setupLine(.bash, token: token)); clear\n")
+        #expect(session.terminalNotice == Self.controlNotice)
+    }
+
+    @Test func noSetupWhenTrackingOff() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        manager.trackTerminalFolder = { false }
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        #expect(shell.writes == [Array(RemoteShellCommand.cd("/a")!.utf8)])
+        #expect(factory.lastConnection?.commands == [])
+        #expect(session.terminalFolderUnavailableReason == Self.trackingOffReason)
+
+        // Passive mode: the server's own reports still give the folder, but never a prompt.
+        session.noteTerminalOSC(code: 133, payload: Self.payload("A;hostdeck=0123456789abcdef"))
+        #expect(!session.canTypeIntoTerminal)
+        session.noteTerminalDirectory("file://host/srv/a%20b")
+        #expect(session.terminalFolder == "/srv/a b")
+        #expect(session.terminalFolderUnavailableReason == nil)
+    }
+
+    @Test(arguments: ["/bin/sh", "/usr/local/bin/tcsh", nil])
+    func noSetupForUnknownShell(_ loginShell: String?) async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = loginShell // nil: the command is refused
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        #expect(shell.writes == [Array(RemoteShellCommand.cd("/a")!.utf8)])
+        #expect(factory.lastConnection?.commands == [ShellIntegration.detectCommand])
+        #expect(session.terminalFolderUnavailableReason == Self.noReportReason)
+        session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/srv"))
+        #expect(session.terminalFolder == "/srv")
+        #expect(!session.canTypeIntoTerminal)
+    }
+
+    @Test func shellDetectedOncePerConnection() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/zsh"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        await session.openTerminal(cols: 80, rows: 24)
+        let first = try fakeShell(session)
+        let firstToken = try Self.token(in: first)
+        first.finish() // `exit`
+        #expect(await waitUntil { session.shell == nil })
+
+        await session.openTerminal(cols: 80, rows: 24)
+        let second = try fakeShell(session)
+        let secondToken = try Self.token(in: second)
+        #expect(secondToken != firstToken)
+        #expect(second.writtenText == RemoteShellCommand.openingLine(
+            cd: "/a", setup: ShellIntegration.setupLine(.zsh, token: secondToken)))
+        #expect(factory.lastConnection?.commands == [ShellIntegration.detectCommand])
+        #expect(factory.connections.count == 1)
+    }
+
+    @Test func failedDetectionIsNotRepeatedOnTheSameConnection() async throws {
+        let factory = FakeConnectionFactory()
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        let connection = try #require(factory.lastConnection)
+        connection.commandOutput = .failure(.timeout)
+        await session.openTerminal(cols: 80, rows: 24)
+        try fakeShell(session).finish()
+        #expect(await waitUntil { session.shell == nil })
+        connection.commandOutput = .success("/bin/bash")
+        await session.openTerminal(cols: 80, rows: 24)
+        #expect(try fakeShell(session).writes == [Array(RemoteShellCommand.cd("/a")!.utf8)])
+        #expect(connection.commands.count == 1)
+    }
+
+    @Test func detectionRunsWhileTheShellOpens() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        let connection = try #require(factory.lastConnection)
+        connection.openShellDelay = .milliseconds(300)
+        connection.commandDelay = .milliseconds(300)
+        let opening = Task { await session.openTerminal(cols: 80, rows: 24) }
+        #expect(await waitUntil { connection.commands.count == 1 })
+        #expect(connection.openShellCalls == 0) // the shell is still opening
+        await opening.value
+        #expect(try fakeShell(session).writtenText.contains("hostdeck="))
+    }
+
+    @Test func canTypeOnlyAtKeyedPrompt() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let token = try Self.token(in: shell)
+        #expect(!session.canTypeIntoTerminal)
+
+        session.noteTerminalOSC(code: 133, payload: Self.payload("A"))
+        #expect(!session.canTypeIntoTerminal)
+        session.noteTerminalOSC(code: 133, payload: Self.mark("0123456789abcdef"))
+        #expect(!session.canTypeIntoTerminal)
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(session.canTypeIntoTerminal)
+        session.noteTerminalInput()
+        #expect(!session.canTypeIntoTerminal)
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        session.noteTerminalOSC(code: 133, payload: Self.payload("C"))
+        #expect(!session.canTypeIntoTerminal)
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(session.canTypeIntoTerminal)
+    }
+
+    @Test func typeCdAtPromptTypesOnce() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let token = try Self.token(in: shell)
+        let opening = shell.writtenText
+
+        // Not at the prompt: nothing is typed.
+        #expect(!session.typeCdIntoTerminal("/srv"))
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        // A path that is not safe for the terminal is never typed.
+        #expect(!session.typeCdIntoTerminal("/srv/x\u{3}y"))
+        #expect(session.canTypeIntoTerminal)
+
+        #expect(session.typeCdIntoTerminal("/srv/it's"))
+        #expect(await waitUntil { shell.writes.count == 2 })
+        #expect(shell.writtenText == opening + " cd -- '/srv/it'\\''s'\r")
+        // Typed: no second `cd` until the next prompt.
+        #expect(!session.canTypeIntoTerminal)
+        #expect(!session.typeCdIntoTerminal("/other"))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(shell.writes.count == 2)
+    }
+
+    @Test func folderTrackingEndsWithTheShell() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/srv"))
+        session.noteTerminalOSC(code: 133, payload: Self.mark(try Self.token(in: shell)))
+        shell.finish() // `exit`
+        #expect(await waitUntil { session.shell == nil })
+        #expect(session.terminalFolder == nil)
+        #expect(!session.canTypeIntoTerminal)
+        // Reports without a shell change nothing.
+        session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/srv"))
+        #expect(session.terminalFolder == nil)
+    }
+
+    @Test func reconnectResetsFolderTracking() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        await session.openTerminal(cols: 80, rows: 24)
+        let firstToken = try Self.token(in: try fakeShell(session))
+        session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/srv"))
+        session.noteTerminalOSC(code: 133, payload: Self.mark(firstToken))
+        try #require(session.canTypeIntoTerminal)
+
+        factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        factory.connectDelay = .milliseconds(200)
+        let reconnecting = Task { await session.reconnect() }
+        #expect(await waitUntil { session.state == .connecting })
+        #expect(!session.canTypeIntoTerminal)
+        #expect(session.terminalFolder == nil)
+        await reconnecting.value
+        try #require(session.state == .connected)
+
+        await session.openTerminal(cols: 80, rows: 24)
+        let secondToken = try Self.token(in: try fakeShell(session))
+        #expect(secondToken != firstToken)
+        // A new connection: the login shell is asked again.
+        #expect(factory.connections.count == 2)
+        #expect(factory.lastConnection?.commands == [ShellIntegration.detectCommand])
+        #expect(session.terminalFolder == nil)
+        session.noteTerminalOSC(code: 133, payload: Self.mark(firstToken))
+        #expect(!session.canTypeIntoTerminal)
+        session.noteTerminalOSC(code: 133, payload: Self.mark(secondToken))
+        #expect(session.canTypeIntoTerminal)
+        withExtendedLifetime(manager) {}
+    }
+
     @Test func terminalVisibilityAndMaximizeArePerSession() async throws {
         let (_, session) = try await connected()
         #expect(!session.terminalVisible)

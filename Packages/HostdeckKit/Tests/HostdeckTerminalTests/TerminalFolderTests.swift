@@ -1,0 +1,136 @@
+import AppKit
+import Foundation
+import HostdeckCore
+import Testing
+@testable import HostdeckTerminal
+
+/// The terminal view's part of folder tracking: the shell's reports in its output reach the
+/// session, and only what the user types counts as typing.
+@MainActor @Suite(.english) struct TerminalFolderTests {
+    /// A connected session (bash login shell) with its terminal controller and an open shell.
+    private func openShell() async throws -> (SessionManager, TerminalController, RecordingShell, String) {
+        let factory = StubConnectionFactory()
+        factory.connection.answerLoginShell("/bin/bash")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hostdeck-kh-\(UUID().uuidString)")
+        let manager = SessionManager(
+            factory: factory, credentials: InMemoryCredentialStore(),
+            knownHosts: KnownHostsStore(appFile: dir.appendingPathComponent("known_hosts"), userFile: nil))
+        let server = Server(name: "k", host: "k.example", port: 22, user: "u",
+                            auth: .keyFile(path: "/keys/id_ed25519"), initialPath: "/")
+        await manager.connect(server, forceNew: false)
+        let session = try #require(manager.sessions.first)
+        try #require(session.state == .connected)
+        let controller = TerminalController(session: session)
+        controller.open()
+        #expect(await waitUntil { session.shell != nil })
+        let shell = factory.connection.shell
+        let text = shell.writtenText
+        let range = try #require(text.range(of: "hostdeck=[0-9a-f]+", options: .regularExpression))
+        return (manager, controller, shell, String(text[range].dropFirst("hostdeck=".count)))
+    }
+
+    private static func mark(_ token: String) -> String { "\u{1B}]133;A;hostdeck=\(token)\u{7}" }
+
+    @Test func promptMarkIsHandledWhileTheOutputIsParsed() async throws {
+        let (manager, controller, _, token) = try await openShell()
+        let session = controller.session
+        controller.view.feed(text: "abc" + Self.mark(token))
+        // At once: the mark is handled during parsing, not later on another queue.
+        #expect(session.canTypeIntoTerminal)
+        // Hostdeck's handling replaces SwiftTerm's own (which starts a new line before a prompt).
+        #expect(controller.view.terminalStateSnapshot().cursor.col == 3)
+        controller.view.feed(text: "\u{1B}]133;C\u{7}")
+        #expect(!session.canTypeIntoTerminal)
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func folderReportsReachTheSession() async throws {
+        let (manager, controller, _, _) = try await openShell()
+        let session = controller.session
+        controller.view.feed(text: "\u{1B}]1337;CurrentDir=/srv/it's dir\u{7}")
+        #expect(await waitUntil { session.terminalFolder == "/srv/it's dir" })
+        controller.view.feed(text: "\u{1B}]7;file://host/var/www/a%20b\u{1B}\\")
+        #expect(await waitUntil { session.terminalFolder == "/var/www/a b" })
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func otherITermSequencesKeepWorking() async throws {
+        let (manager, controller, _, _) = try await openShell()
+        let session = controller.session
+        // An inline image (`imgcat`) is still drawn by SwiftTerm, not taken for a folder report.
+        let png = NSImage(size: NSSize(width: 2, height: 2), flipped: false) { _ in
+            NSColor.red.setFill()
+            NSRect(x: 0, y: 0, width: 2, height: 2).fill()
+            return true
+        }
+        let data = try #require(png.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?
+            .representation(using: .png, properties: [:]))
+        let before = controller.view.terminalStateSnapshot().cursor
+        controller.view.feed(text: "\u{1B}]1337;File=inline=1;width=3;height=2:\(data.base64EncodedString())\u{7}")
+        try await Task.sleep(for: .milliseconds(50))
+        // The image took its cells: the cursor moved past it.
+        #expect(controller.view.terminalStateSnapshot().cursor != before)
+        #expect(session.terminalFolder == nil)
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func terminalAnswersAreNotTyping() async throws {
+        let (manager, controller, shell, token) = try await openShell()
+        let session = controller.session
+        controller.view.feed(text: Self.mark(token))
+        let before = shell.writes.count
+        // Queries a shell like fish sends at every prompt: device attributes, cursor position.
+        controller.view.feed(text: "\u{1B}[c\u{1B}[6n")
+        #expect(await waitUntil { shell.writes.count >= before + 2 })
+        #expect(shell.writes.dropFirst(before).allSatisfy { $0.first == 0x1B })
+        #expect(session.canTypeIntoTerminal)
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func userInputIsTyping() async throws {
+        let (manager, controller, shell, token) = try await openShell()
+        let session = controller.session
+        controller.view.feed(text: Self.mark(token))
+        try #require(session.canTypeIntoTerminal)
+        controller.view.send(txt: "l")
+        #expect(!session.canTypeIntoTerminal)
+        #expect(await waitUntil { shell.writes.last == Array("l".utf8) })
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func contextMenuOffersShowInFiles() async throws {
+        let (manager, controller, _, _) = try await openShell()
+        let session = controller.session
+        var shown = 0
+        controller.onShowFolderInFiles = { shown += 1 }
+        let event = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+
+        var menu = try #require(controller.view.menu(for: event))
+        #expect(menu.items.map(\.title) == ["Copy", "Paste", "", "Show in Files"])
+        var item = try #require(menu.items.last)
+        #expect(!controller.validateMenuItem(item))
+        #expect(item.toolTip == "The shell hasn't reported its folder yet.")
+
+        controller.view.feed(text: "\u{1B}]1337;CurrentDir=/srv\u{7}")
+        #expect(await waitUntil { session.terminalFolder == "/srv" })
+        menu = try #require(controller.view.menu(for: event))
+        item = try #require(menu.items.last)
+        #expect(controller.validateMenuItem(item))
+        #expect(item.toolTip == nil)
+        _ = (item.target as? NSObject)?.perform(item.action, with: item)
+        #expect(shown == 1)
+        withExtendedLifetime(manager) {}
+    }
+}
+
+@MainActor
+private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        if ContinuousClock.now > deadline { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+}

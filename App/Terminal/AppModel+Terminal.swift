@@ -10,6 +10,9 @@ extension AppModel {
         if let terminal = terminalControllers[session.id] { return terminal }
         terminalControllers = terminalControllers.filter { id, _ in manager.session(id) != nil }
         let terminal = TerminalController(session: session, font: preferredTerminalFont)
+        terminal.onShowFolderInFiles = { [weak self, weak session] in
+            if let session { self?.showTerminalFolderInFiles(session) }
+        }
         terminalControllers[session.id] = terminal
         return terminal
     }
@@ -84,16 +87,37 @@ extension AppModel {
         terminal.focus()
     }
 
+    /// "Show in Files" in the Terminal menu: for the shown tab's terminal.
+    func showTerminalFolderInFiles() {
+        guard let session = terminalSession else { return }
+        showTerminalFolderInFiles(session)
+    }
+
+    /// "Show in Files": the tab's file panel goes to the folder its shell reported last, the way
+    /// "Go to Folder" goes (with its errors if the folder is gone or not readable). A maximized
+    /// terminal makes room for the files.
+    func showTerminalFolderInFiles(_ session: Session) {
+        guard let folder = session.terminalFolder else { return }
+        let browser = browser(for: session)
+        guard browser.canOperate else { return }
+        session.terminalMaximized = false
+        browser.open(folder)
+        browser.focusTable()
+    }
+
     /// "Open in Terminal" on a folder. Without a shell, one opens right in `folder`. With a
-    /// shell, nothing is typed into it (it may be running `vi`): the `cd` command is copied
-    /// for the user to paste — unless the path has control characters: then nothing is copied
-    /// and the hint says to go there by hand.
+    /// shell waiting at Hostdeck's prompt with nothing typed since, the `cd` is typed into it.
+    /// Otherwise nothing is typed (it may be running `vi`): the `cd` command is copied for the
+    /// user to paste — unless the path has control characters: then nothing is copied and the
+    /// hint says to go there by hand.
     func openInTerminal(_ folder: String, in session: Session) {
         guard session.state == .connected, session.server.proto.supportsTerminal else { return }
         let terminal = terminal(for: session)
         session.terminalVisible = true
         if session.shell == nil, !session.isOpeningTerminal {
             terminal.open(at: folder)
+        } else if session.typeCdIntoTerminal(folder) {
+            // Typed at the prompt; the terminal gets the focus below.
         } else if let command = session.cdCommand(for: folder) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(command, forType: .string)

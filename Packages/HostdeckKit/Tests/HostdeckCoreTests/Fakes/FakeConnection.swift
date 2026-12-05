@@ -27,6 +27,7 @@ final class FakeConnectionFactory: ConnectionFactory {
         var connectDelay: Duration?
         var hostKeyPrompt: (HostKeyCheck, HostKey)?
         var shellFailure: RemoteError?
+        var loginShell: String?
     }
 
     let fileSystem: FakeFileSystem
@@ -63,6 +64,12 @@ final class FakeConnectionFactory: ConnectionFactory {
         set { state.withLock { $0.shellFailure = newValue } }
     }
 
+    /// What `runCommand` answers on connections created after it is set (nil: it refuses).
+    var loginShell: String? {
+        get { state.withLock { $0.loginShell } }
+        set { state.withLock { $0.loginShell = newValue } }
+    }
+
     var connectCount: Int { state.withLock { $0.received.count } }
     var receivedCredentials: [Credentials] { state.withLock { $0.received } }
     /// The jump servers (`via`) of every `connect` call, in order.
@@ -89,6 +96,7 @@ final class FakeConnectionFactory: ConnectionFactory {
         case .succeed:
             let connection = FakeConnection(fileSystem: fileSystem)
             connection.shellFailure = state.withLock { $0.shellFailure }
+            connection.commandOutput = state.withLock { $0.loginShell.map { .success($0) } }
             state.withLock { $0.connections.append(connection) }
             return connection
         }
@@ -106,6 +114,9 @@ final class FakeConnection: RemoteConnection {
         var shellFailure: RemoteError?
         var openShellCalls = 0
         var openShellDelay: Duration?
+        var commands: [String] = []
+        var commandOutput: Result<String, RemoteError>?
+        var commandDelay: Duration?
         var transferFS: FakeFileSystem?
         var editingFS: FakeFileSystem?
         var keepAliveScript: [RemoteError?] = []
@@ -186,6 +197,36 @@ final class FakeConnection: RemoteConnection {
 
     func setOnDisconnect(_ handler: @escaping @Sendable () -> Void) {
         state.withLock { $0.onDisconnect = handler }
+    }
+
+    // Commands
+
+    /// Every `runCommand` call so far, in order.
+    var commands: [String] { state.withLock { $0.commands } }
+
+    /// What `runCommand` returns or throws; nil: it refuses like a connection without commands.
+    var commandOutput: Result<String, RemoteError>? {
+        get { state.withLock { $0.commandOutput } }
+        set { state.withLock { $0.commandOutput = newValue } }
+    }
+
+    /// `runCommand` waits this long first (a slow server).
+    var commandDelay: Duration? {
+        get { state.withLock { $0.commandDelay } }
+        set { state.withLock { $0.commandDelay = newValue } }
+    }
+
+    func runCommand(_ command: String) async throws(RemoteError) -> String {
+        let delay = state.withLock { s in
+            s.commands.append(command)
+            return s.commandDelay
+        }
+        try await fakeDelay(delay)
+        let result = state.withLock { s -> Result<String, RemoteError> in
+            if s.closed { return .failure(.connectionLost) }
+            return s.commandOutput ?? .failure(.shellUnavailable(reason: "no commands"))
+        }
+        return try result.get()
     }
 
     // Keepalive

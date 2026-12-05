@@ -1695,6 +1695,16 @@
         }
       }
     },
+    "Hostdeck adds a prompt hook to each new shell for this session only. Nothing is written on the server." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hostdeck додає до кожної нової оболонки хук запрошення (prompt hook) лише на цей сеанс. На сервері нічого не записується."
+          }
+        }
+      }
+    },
     "Hostdeck connects to this server through the jump server." : {
       "localizations" : {
         "uk" : {
@@ -2655,6 +2665,16 @@
         }
       }
     },
+    "Show in Files" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показати у файлах"
+          }
+        }
+      }
+    },
     "Show or hide the terminal (⌃`)" : {
       "localizations" : {
         "uk" : {
@@ -3181,6 +3201,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ця вкладка не під’єднується знову зі старими даними. Відкрийте з’єднання ще раз через «Під’єднатися» (⌘T) або закрийте вкладку."
+          }
+        }
+      }
+    },
+    "Track the terminal's folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Стежити за папкою термінала"
           }
         }
       }

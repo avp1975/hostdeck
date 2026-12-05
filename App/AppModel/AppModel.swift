@@ -132,6 +132,7 @@ final class AppModel {
                 home: NSHomeDirectory(), environment: ProcessInfo.processInfo.environment,
                 launchctlSocket: Self.launchdAgentSocket)
         }
+        manager.trackTerminalFolder = { [preferences] in preferences.trackTerminalFolder }
         setUpExternalEditing()
         quickLooks.preferredEditor = { [weak self] in self?.preferences.openWithAppURL }
         syncShowHiddenByDefault()

@@ -121,6 +121,9 @@ struct HostdeckCommands: Commands {
             Button("New Terminal") { model.newTerminal() }
                 .disabled(!model.canOpenNewTerminal)
                 .optionalHelp(unavailable)
+            Button("Show in Files") { model.showTerminalFolderInFiles() }
+                .disabled(session?.terminalFolder == nil)
+                .optionalHelp(unavailable ?? session?.terminalFolderUnavailableReason)
         }
     }
 

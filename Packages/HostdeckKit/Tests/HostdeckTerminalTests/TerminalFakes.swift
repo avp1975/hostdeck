@@ -1,11 +1,12 @@
 import Foundation
 import HostdeckCore
 
-// A minimal connection whose shell records resizes. No network.
+// A minimal connection whose shell records writes and resizes. No network.
 
 final class RecordingShell: RemoteShell {
     let output: AsyncStream<[UInt8]>
     private let state = Mutex2<(cols: Int, rows: Int)>([])
+    private let written = Mutex2<[UInt8]>([])
 
     private let continuation: AsyncStream<[UInt8]>.Continuation
 
@@ -19,7 +20,10 @@ final class RecordingShell: RemoteShell {
     func finish() { continuation.finish() }
 
     var resizes: [(cols: Int, rows: Int)] { state.value }
-    func write(_ bytes: [UInt8]) async throws(RemoteError) {}
+    /// Every write so far, in order.
+    var writes: [[UInt8]] { written.value }
+    var writtenText: String { String(decoding: writes.joined(), as: UTF8.self) }
+    func write(_ bytes: [UInt8]) async throws(RemoteError) { written.append(bytes) }
     func resize(cols: Int, rows: Int) async throws(RemoteError) { state.append((cols, rows)) }
     func close() async {}
 }
@@ -73,6 +77,13 @@ final class StubConnection: RemoteConnection {
         if let error = failure.value.last { throw error }
         if let stream = gateStream.value.last { for await _ in stream {} }
         return shell
+    }
+    /// What `runCommand` answers (the login shell); unset: it refuses.
+    private let loginShell = Mutex2<String>([])
+    func answerLoginShell(_ path: String) { loginShell.append(path) }
+    func runCommand(_ command: String) async throws(RemoteError) -> String {
+        guard let path = loginShell.value.last else { throw .shellUnavailable(reason: "no commands") }
+        return path
     }
     func keepAlive() async throws(RemoteError) {}
     var lastActivity: ContinuousClock.Instant? { nil }

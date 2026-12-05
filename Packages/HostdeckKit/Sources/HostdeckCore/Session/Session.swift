@@ -64,6 +64,21 @@ public final class Session: Identifiable {
     public var terminalMaximized = false
     /// The terminal view is the window's first responder (set by the app's terminal view).
     public var terminalFocused = false
+    /// The folder the running shell reported last («Show in Files»): from Hostdeck's prompt hook
+    /// or the server's own OSC 7 / OSC 1337 reports. nil until the first report and without a
+    /// shell. After `sudo -i`, `ssh` or `vim` it is still the folder of the last prompt.
+    public private(set) var terminalFolder: String?
+    /// The running shell waits at Hostdeck's prompt (a prompt mark with this shell's token was
+    /// the last event) and nothing was typed since: «Open in Terminal» may type a `cd` into it.
+    public var canTypeIntoTerminal: Bool { shell != nil && terminalAtPrompt }
+    /// Why «Show in Files» is off: nil once the folder is known.
+    public var terminalFolderUnavailableReason: String? {
+        guard terminalFolder == nil else { return nil }
+        if manager?.trackTerminalFolder() == false {
+            return loc("Turn on “Track the terminal's folder” in Settings → Terminal.")
+        }
+        return loc("The shell hasn't reported its folder yet.")
+    }
     /// Receives every chunk of shell output on the main actor, in order. `Session` is the
     /// only reader of `shell.output`; output that arrives while this is nil is kept
     /// (up to `pendingOutputLimit` bytes) and delivered as soon as it is set.
@@ -133,6 +148,13 @@ public final class Session: Identifiable {
     @ObservationIgnored private var shellInput: AsyncStream<TerminalInput>.Continuation?
     @ObservationIgnored private var shellWriter: Task<Void, Never>?
     @ObservationIgnored private var shellReader: Task<Void, Never>?
+    /// What the running shell reported about its folder and prompt; nil without a shell.
+    @ObservationIgnored private var folderTracker: TerminalFolderTracker?
+    /// `folderTracker.isAtPrompt`, observable (changed only when it changes).
+    private var terminalAtPrompt = false
+    /// The question for the login shell of a connection (`connectionID`); its answer is nil when
+    /// the shell is not one Hostdeck can set up or the question failed.
+    @ObservationIgnored private var loginShellQuestion: (connectionID: Int, answer: Task<ShellKind?, Never>)?
     /// Output is fed to `onTerminalOutput` in batches of at most this many bytes, one batch per
     /// main-actor turn, so keystrokes (Ctrl-C) are not queued behind a burst like `cat big.log`.
     static let outputBatchLimit = 256 * 1024
@@ -482,6 +504,7 @@ public final class Session: Identifiable {
         keepAliveTask = nil
         connection = nil
         fileSystem = nil
+        loginShellQuestion = nil
         connectionID += 1
         return old
     }
@@ -701,15 +724,20 @@ public final class Session: Identifiable {
     /// stay connected. A folder with control characters in its path is never typed into the
     /// PTY: the shell stays in its default folder and `terminalNotice` says why. An FTP tab
     /// never has a shell (`ServerProtocol.supportsTerminal`), so it is never reopened either.
+    ///
+    /// With «Track the terminal's folder» on, the login shell is asked for once per connection
+    /// (while the shell opens; at most `runCommand`'s timeout); for bash, zsh and fish the
+    /// prompt hook with a new session token is typed in the same write as the `cd`.
     public func openTerminal(at path: String? = nil, cols: Int, rows: Int) async {
         guard server.proto.supportsTerminal, shell == nil, !isOpeningTerminal, !isClosed, state == .connected,
               let connection else { return }
         let target = path ?? self.path
-        let cd = target.isEmpty ? nil : RemoteShellCommand.cd(target)
-        let unsafeTarget = !target.isEmpty && cd == nil
+        let unsafeTarget = !target.isEmpty && !RemoteShellCommand.isSafeForTerminal(target)
+        let cdTarget = target.isEmpty || unsafeTarget ? nil : target
         let id = connectionID
         isOpeningTerminal = true
         defer { isOpeningTerminal = false }
+        let detection = manager?.trackTerminalFolder() == true ? loginShell(of: connection, connectionID: id) : nil
 
         let opened: RemoteShell
         do {
@@ -718,10 +746,13 @@ public final class Session: Identifiable {
             reportTerminalFailure(error, connectionID: id)
             return
         }
+        let token = ShellIntegration.makeToken()
+        let setup = await detection?.value.map { ShellIntegration.setupLine($0, token: token) }
         do {
-            // The `cd` goes first, before any keystroke can be queued (none can: no shell yet).
-            if let cd {
-                try await opened.write(Array(cd.utf8))
+            // The opening line goes first, before any keystroke can be queued (none can: no
+            // shell yet).
+            if let line = RemoteShellCommand.openingLine(cd: cdTarget, setup: setup) {
+                try await opened.write(Array(line.utf8))
             }
         } catch {
             await opened.close()
@@ -732,8 +763,24 @@ public final class Session: Identifiable {
             await opened.close()
             return
         }
-        install(opened)
+        install(opened, token: setup == nil ? nil : token)
         if unsafeTarget { terminalNotice = RemoteShellCommand.unsafeFolderNotice }
+    }
+
+    /// The login shell of connection `id`, asked at most once per connection: every shell of the
+    /// connection waits for the same answer, and a failed question (a restricted server, a
+    /// timeout) is not repeated.
+    private func loginShell(of connection: RemoteConnection, connectionID id: Int) -> Task<ShellKind?, Never> {
+        if let asked = loginShellQuestion, asked.connectionID == id { return asked.answer }
+        let answer = Task { () -> ShellKind? in
+            do {
+                return ShellKind(loginShellPath: try await connection.runCommand(ShellIntegration.detectCommand))
+            } catch {
+                return nil
+            }
+        }
+        loginShellQuestion = (id, answer)
+        return answer
     }
 
     /// A drop sets its own notice; a cancelled attempt says nothing.
@@ -749,18 +796,57 @@ public final class Session: Identifiable {
         shellInput?.yield(.bytes(bytes))
     }
 
+    /// An OSC sequence in the shell's output (7, 1337 or 133; `payload`: the bytes after
+    /// `code;`), as the terminal view parses it. Ignored without a shell.
+    public func noteTerminalOSC(code: Int, payload: ArraySlice<UInt8>) {
+        updateFolderTracker { $0.handleOSC(code: code, payload: payload) }
+    }
+
+    /// The shell's OSC 7 report as the terminal view gives it (`file://host/path`).
+    public func noteTerminalDirectory(_ url: String) {
+        updateFolderTracker { $0.hostDirectory(url) }
+    }
+
+    /// The user typed or pasted into the terminal (never the terminal's own answers to the
+    /// program's queries): the shell is no longer known to wait at its prompt.
+    public func noteTerminalInput() {
+        updateFolderTracker { $0.userTyped() }
+    }
+
+    /// «Open in Terminal» while the shell waits at Hostdeck's prompt (`canTypeIntoTerminal`):
+    /// types ` cd -- '<path>'` and Enter, which counts as typing (no second `cd` before the next
+    /// prompt). false, with nothing typed, when it may not or the path is not safe for the
+    /// terminal; the caller then copies the command instead.
+    public func typeCdIntoTerminal(_ path: String) -> Bool {
+        guard canTypeIntoTerminal, let command = RemoteShellCommand.copyableCd(path) else { return false }
+        sendToTerminal(Array(" \(command)\r".utf8))
+        noteTerminalInput()
+        return true
+    }
+
+    /// Applies `change` to the running shell's tracker and publishes what changed.
+    private func updateFolderTracker(_ change: (inout TerminalFolderTracker) -> Void) {
+        guard var tracker = folderTracker else { return }
+        change(&tracker)
+        folderTracker = tracker
+        if terminalFolder != tracker.folder { terminalFolder = tracker.folder }
+        if terminalAtPrompt != tracker.isAtPrompt { terminalAtPrompt = tracker.isAtPrompt }
+    }
+
     /// The terminal view's size changed; dropped when there is no shell.
     public func resizeTerminal(cols: Int, rows: Int) {
         guard cols > 0, rows > 0 else { return }
         shellInput?.yield(.resize(cols: cols, rows: rows))
     }
 
-    private func install(_ newShell: RemoteShell) {
+    /// `token`: the session token of the prompt hook typed into the shell; nil without one.
+    private func install(_ newShell: RemoteShell, token: String?) {
         shellGeneration += 1
         let generation = shellGeneration
         shell = newShell
         hadShell = true
         terminalNotice = nil
+        folderTracker = TerminalFolderTracker(token: token)
 
         let (input, continuation) = AsyncStream.makeStream(of: TerminalInput.self)
         shellInput = continuation
@@ -838,6 +924,9 @@ public final class Session: Identifiable {
         let old = shell
         shellGeneration += 1
         shell = nil
+        folderTracker = nil
+        terminalFolder = nil
+        terminalAtPrompt = false
         shellInput?.finish()
         shellInput = nil
         shellWriter = nil

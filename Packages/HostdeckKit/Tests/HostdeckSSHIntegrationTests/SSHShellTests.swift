@@ -1,6 +1,7 @@
 import Foundation
 import HostdeckCore
 import NIOCore
+import SwiftTerm
 import Testing
 @testable import HostdeckSSH
 
@@ -43,6 +44,31 @@ final class SSHShellTests {
         try await write(shell, "printf 'PWD=[%s]\\n' \"$PWD\"\n")
         let expected = "PWD=[/config/fixtures/it's dir]"
         #expect(await output.waitForLine(expected), "no line \(expected) in \(output.lines)")
+        await shell.close()
+        await connection.close()
+    }
+
+    /// The bash prompt hook typed with the opening line reports the folder after every `cd`, and the
+    /// prompt mark carries the session token, as a terminal emulator parses them.
+    @Test func trackedFolderFollowsCd() async throws {
+        let connection = try await connect()
+        let shell = try await connection.openShell(cols: 80, rows: 24)
+        let output = ShellOutput(shell.output)
+        let token = ShellIntegration.makeToken()
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: "/config/fixtures/it's dir", setup: ShellIntegration.setupLine(.bash, token: token)))
+        try await write(shell, line)
+        let terminal = TrackingTerminal(token: token)
+        #expect(await output.wait { output in
+            let tracker = terminal.parse(output.bytesSoFar)
+            return tracker.folder == "/config/fixtures/it's dir" && tracker.isAtPrompt
+        }, "\(output.text)")
+
+        try await write(shell, "cd /tmp\r")
+        #expect(await output.wait { output in
+            let tracker = terminal.parse(output.bytesSoFar)
+            return tracker.folder == "/tmp" && tracker.isAtPrompt
+        }, "\(output.text)")
         await shell.close()
         await connection.close()
     }
@@ -244,4 +270,34 @@ final class SSHShellTests {
         await shell.close()
         await connection.close()
     }
+}
+
+/// A headless SwiftTerm terminal whose OSC 133 and 1337 handlers feed a folder tracker, as the
+/// app's terminal view does.
+private final class TrackingTerminal: TerminalDelegate {
+    private var tracker: TerminalFolderTracker
+    private var terminal: Terminal!
+    private var parsed = 0
+
+    init(token: String) {
+        tracker = TerminalFolderTracker(token: token)
+        terminal = Terminal(delegate: self, options: TerminalOptions(cols: 80, rows: 24))
+        for code in [133, 1337] {
+            terminal.registerOscHandler(code: code) { [unowned self] payload in
+                tracker.handleOSC(code: code, payload: payload)
+            }
+        }
+    }
+
+    /// Parses what `output` has beyond the bytes parsed before; the tracker after it.
+    func parse(_ output: [UInt8]) -> TerminalFolderTracker {
+        if output.count > parsed {
+            let new = output[parsed...]
+            parsed = output.count
+            terminal.terminalLock.withLock { terminal.feed(buffer: new) }
+        }
+        return tracker
+    }
+
+    func send(source: Terminal, data: ArraySlice<UInt8>) {}
 }

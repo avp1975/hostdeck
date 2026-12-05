@@ -56,6 +56,9 @@ public final class SessionManager {
     /// looked up at each connection attempt; set by the app from its catalog.
     @ObservationIgnored
     public var jumpServers: @MainActor (Server) throws(RemoteError) -> [Server] = { _ in [] }
+    /// Whether a new shell gets the prompt hook that reports its folder (Settings → Terminal),
+    /// asked each time a shell opens; set by the app from its settings.
+    @ObservationIgnored public var trackTerminalFolder: @MainActor () -> Bool = { true }
 
     /// After a drop the tab reconnects by itself, never asking for secrets: at
     /// `autoReconnectDelay`, then at the times of `autoReconnectBackoff` after its first one
