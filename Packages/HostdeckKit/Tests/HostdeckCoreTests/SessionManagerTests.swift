@@ -449,6 +449,298 @@ import Testing
         #expect(manager.sessions.first?.state == .connected)
     }
 
+    // MARK: Jump servers
+
+    /// A password target reached through the password jump server "bastion".
+    private func jumpPair() -> (jump: Server, target: Server) {
+        let jump = passwordServer("bastion")
+        var target = passwordServer("t")
+        target.jumpServerID = jump.id
+        return (jump, target)
+    }
+
+    private func useChain(_ servers: [Server], on manager: SessionManager) {
+        manager.jumpServers = { (target: Server) throws(RemoteError) -> [Server] in
+            try JumpChain.resolve(target) { id in servers.first { $0.id == id } }
+        }
+    }
+
+    private func jumpAuthFailed(_ jump: Server, _ reason: RemoteError = .authFailed) -> RemoteError {
+        .jumpFailed(name: jump.displayName, serverID: jump.id, reason: reason)
+    }
+
+    @Test func targetSecretsStillWorkWithoutJump() async throws {
+        let factory = FakeConnectionFactory()
+        let store = InMemoryCredentialStore()
+        let server = passwordServer()
+        try store.setSecret("saved", for: passwordKey(server))
+        let manager = makeManager(factory, store: store)
+        useChain([server], on: manager)
+        let script = SecretScript()
+        script.install(on: manager)
+
+        await manager.connect(server, forceNew: false)
+        #expect(script.requests.isEmpty)
+        #expect(factory.receivedHops.map(\.count) == [0])
+        #expect(factory.receivedCredentials.map(\.password) == ["saved"])
+        #expect(manager.sessions.first?.state == .connected)
+    }
+
+    @Test func jumpPasswordIsAskedNamingJump() async throws {
+        let factory = FakeConnectionFactory()
+        let store = InMemoryCredentialStore()
+        let (jump, target) = jumpPair()
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        useChain([jump, target], on: manager)
+        let script = SecretScript([("jump-pw", false)])
+        script.install(on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(script.requests == [.password(server: jump, retry: false)])
+        #expect(factory.receivedCredentials.map(\.password) == ["target-pw"])
+        let hops = try #require(factory.receivedHops.first)
+        #expect(hops.map(\.server) == [jump])
+        #expect(hops.map(\.credentials.password) == ["jump-pw"])
+        #expect(manager.sessions.first?.state == .connected)
+        #expect(try store.secret(passwordKey(jump)) == nil) // remember: false
+    }
+
+    @Test func bothMissingPasswordsAreAskedOutermostFirst() async throws {
+        let factory = FakeConnectionFactory()
+        let (jump, target) = jumpPair()
+        let manager = makeManager(factory)
+        useChain([jump, target], on: manager)
+        let script = SecretScript([("jump-pw", false), ("target-pw", false)])
+        script.install(on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(script.requests == [.password(server: jump, retry: false), .password(server: target, retry: false)])
+        #expect(factory.receivedHops.map { $0.map(\.credentials.password) } == [["jump-pw"]])
+        #expect(factory.receivedCredentials.map(\.password) == ["target-pw"])
+        #expect(manager.sessions.first?.state == .connected)
+    }
+
+    @Test func rejectedJumpPasswordIsDeletedAndAskedAgain() async throws {
+        let factory = FakeConnectionFactory()
+        let (jump, target) = jumpPair()
+        factory.script(.fail(jumpAuthFailed(jump)), .succeed)
+        let store = InMemoryCredentialStore()
+        try store.setSecret("old", for: passwordKey(jump))
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        useChain([jump, target], on: manager)
+        let script = SecretScript([("new", false)])
+        var storedDuringPrompt: [String?] = []
+        script.onAsk = { _ in storedDuringPrompt.append(try? store.secret(self.passwordKey(jump))) }
+        script.install(on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(script.requests == [.password(server: jump, retry: true)])
+        #expect(storedDuringPrompt == [nil]) // deleted before asking
+        #expect(try store.secret(passwordKey(jump)) == nil)
+        #expect(try store.secret(passwordKey(target)) == "target-pw") // the target's own is untouched
+        #expect(factory.receivedHops.map { $0.map(\.credentials.password) } == [["old"], ["new"]])
+        #expect(factory.receivedCredentials.map(\.password) == ["target-pw", "target-pw"])
+        #expect(manager.sessions.first?.state == .connected)
+    }
+
+    @Test func rejectedTargetPasswordKeepsJumpSecret() async throws {
+        let factory = FakeConnectionFactory()
+        factory.script(.fail(.authFailed), .succeed)
+        let (jump, target) = jumpPair()
+        let store = InMemoryCredentialStore()
+        try store.setSecret("jump-pw", for: passwordKey(jump))
+        try store.setSecret("old", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        useChain([jump, target], on: manager)
+        let script = SecretScript([("new", true)])
+        script.install(on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(script.requests == [.password(server: target, retry: true)])
+        #expect(try store.secret(passwordKey(jump)) == "jump-pw")
+        #expect(try store.secret(passwordKey(target)) == "new")
+        #expect(factory.receivedHops.map { $0.map(\.credentials.password) } == [["jump-pw"], ["jump-pw"]])
+        #expect(factory.receivedCredentials.map(\.password) == ["old", "new"])
+    }
+
+    @Test func rememberedJumpSecretSavedOnlyAfterSuccess() async throws {
+        let factory = FakeConnectionFactory()
+        let (jump, target) = jumpPair()
+        factory.script(.fail(jumpAuthFailed(jump)), .succeed)
+        let store = InMemoryCredentialStore()
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        useChain([jump, target], on: manager)
+        let script = SecretScript([("wrong", true), ("right", true)])
+        var storedDuringPrompt: [String?] = []
+        script.onAsk = { _ in storedDuringPrompt.append(try? store.secret(self.passwordKey(jump))) }
+        script.install(on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(script.requests == [
+            .password(server: jump, retry: false),
+            .password(server: jump, retry: true),
+        ])
+        #expect(storedDuringPrompt == [nil, nil]) // the wrong one was never saved
+        #expect(try store.secret(passwordKey(jump)) == "right")
+        #expect(try store.secret(passwordKey(target)) == "target-pw")
+        #expect(manager.sessions.first?.state == .connected)
+    }
+
+    @Test func encryptedJumpKeyIsTriedWithoutPassphraseFirst() async throws {
+        let factory = FakeConnectionFactory()
+        let jump = Server(name: "bastion", host: "b.example", user: "u", auth: .keyFile(path: "/keys/id_jump"))
+        var target = keyServer("t")
+        target.jumpServerID = jump.id
+        factory.script(.fail(jumpAuthFailed(jump, .passphraseRequired)), .succeed)
+        let store = InMemoryCredentialStore()
+        let manager = makeManager(factory, store: store)
+        useChain([jump, target], on: manager)
+        let script = SecretScript([("phrase", true)])
+        script.install(on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(script.requests == [.passphrase(server: jump, keyPath: "/keys/id_jump", retry: false)])
+        #expect(factory.receivedHops.map { $0.map(\.credentials.passphrase) } == [[nil], ["phrase"]])
+        #expect(factory.receivedCredentials.map(\.passphrase) == [nil, nil])
+        #expect(try store.secret(passphraseKey(jump)) == "phrase")
+        #expect(try store.secret(passphraseKey(target)) == nil)
+        #expect(manager.sessions.first?.state == .connected)
+    }
+
+    @Test func agentJumpGetsTheAgentSocket() async throws {
+        let factory = FakeConnectionFactory()
+        let jump = Server(name: "bastion", host: "b.example", user: "u", auth: .agent(publicKey: nil))
+        var target = passwordServer("t")
+        target.jumpServerID = jump.id
+        let store = InMemoryCredentialStore()
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        manager.agentSocketPath = { "/tmp/agent.sock" }
+        useChain([jump, target], on: manager)
+        let script = SecretScript()
+        script.install(on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(script.requests.isEmpty)
+        let hop = try #require(factory.receivedHops.first?.first)
+        #expect(hop.credentials.agentSocketPath == "/tmp/agent.sock")
+        #expect(hop.credentials.password == nil && hop.credentials.passphrase == nil)
+        #expect(factory.receivedCredentials.map(\.password) == ["target-pw"])
+        #expect(factory.receivedCredentials.map(\.agentSocketPath) == [nil])
+    }
+
+    @Test func reconnectNeverAsks() async throws {
+        let factory = FakeConnectionFactory()
+        let (jump, target) = jumpPair()
+        let store = InMemoryCredentialStore()
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        useChain([jump, target], on: manager)
+        let script = SecretScript([("jump-pw", false)])
+        script.install(on: manager)
+
+        let outcome = await manager.openConnection(server: target, memorySecrets: [:], rejected: [], interactive: false)
+        guard case .failed(let error, let rejected) = outcome else {
+            Issue.record("expected .failed, got \(outcome)")
+            return
+        }
+        #expect(error == jumpAuthFailed(jump))
+        #expect(rejected.isEmpty)
+        #expect(script.requests.isEmpty)
+        #expect(factory.connectCount == 0)
+    }
+
+    @Test func autoReconnectReusesJumpSecretAndManualRetryAsksOnlyTheJump() async throws {
+        let factory = FakeConnectionFactory()
+        let (jump, target) = jumpPair()
+        factory.script(.succeed, .fail(jumpAuthFailed(jump)))
+        let store = InMemoryCredentialStore()
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store, autoReconnectDelay: .zero)
+        useChain([jump, target], on: manager)
+        let script = SecretScript([("jump-pw", false), ("jump-pw2", false)])
+        script.install(on: manager)
+        await manager.connect(target, forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.state == .connected)
+
+        // The drop is followed by one automatic attempt with the in-memory jump password, which
+        // the jump server now refuses: no prompt, the tab waits.
+        factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { factory.connectCount == 2 && session.state == .disconnected })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(script.requests == [.password(server: jump, retry: false)])
+        #expect(factory.receivedHops.map { $0.map(\.credentials.password) } == [["jump-pw"], ["jump-pw"]])
+
+        // «Try Again» asks only for the jump's password, saying the last one was wrong.
+        await session.reconnect()
+        #expect(script.requests == [.password(server: jump, retry: false), .password(server: jump, retry: true)])
+        #expect(factory.receivedHops.last?.map(\.credentials.password) == ["jump-pw2"])
+        #expect(factory.receivedCredentials.map(\.password) == ["target-pw", "target-pw", "target-pw"])
+        #expect(session.state == .connected)
+    }
+
+    @Test func inMemoryJumpSecretIsNotSentToAMovedJumpServer() async throws {
+        let factory = FakeConnectionFactory()
+        let (jump, target) = jumpPair()
+        let store = InMemoryCredentialStore()
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        var chain = [jump, target]
+        manager.jumpServers = { (server: Server) throws(RemoteError) -> [Server] in
+            try JumpChain.resolve(server) { id in chain.first { $0.id == id } }
+        }
+        let script = SecretScript([("jump-pw", false), ("moved-pw", false)])
+        script.install(on: manager)
+        await manager.connect(target, forceNew: false)
+        let session = try #require(manager.sessions.first)
+
+        // The jump server is edited to point elsewhere while the tab is open.
+        chain[0].host = "elsewhere.example"
+        factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        await session.reconnect()
+        #expect(script.requests == [.password(server: jump, retry: false), .password(server: chain[0], retry: false)])
+        #expect(factory.receivedHops.map { $0.map(\.credentials.password) } == [["jump-pw"], ["moved-pw"]])
+        #expect(factory.receivedCredentials.map(\.password) == ["target-pw", "target-pw"])
+        #expect(session.state == .connected)
+    }
+
+    @Test func missingJumpServerFails() async throws {
+        let factory = FakeConnectionFactory()
+        var target = passwordServer("t")
+        target.jumpServerID = UUID()
+        let store = InMemoryCredentialStore()
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        useChain([target], on: manager)
+        let script = SecretScript([("x", false)])
+        script.install(on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(script.requests.isEmpty)
+        #expect(factory.connectCount == 0)
+        #expect(manager.sessions.first?.state == .failed(.jumpServerMissing(server: "t")))
+    }
+
+    @Test func rejectedJumpHostKeyRemovesSession() async throws {
+        let factory = FakeConnectionFactory()
+        let (jump, target) = jumpPair()
+        factory.script(.fail(jumpAuthFailed(jump, .hostKeyRejected)))
+        let store = InMemoryCredentialStore()
+        try store.setSecret("jump-pw", for: passwordKey(jump))
+        try store.setSecret("target-pw", for: passwordKey(target))
+        let manager = makeManager(factory, store: store)
+        useChain([jump, target], on: manager)
+
+        await manager.connect(target, forceNew: false)
+        #expect(manager.sessions.isEmpty)
+        #expect(try store.secret(passwordKey(jump)) == "jump-pw")
+    }
+
     // MARK: Disconnects
 
     @Test func disconnectMarksSessionAndStopsLoading() async throws {

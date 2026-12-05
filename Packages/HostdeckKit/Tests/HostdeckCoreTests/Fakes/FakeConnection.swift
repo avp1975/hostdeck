@@ -22,6 +22,7 @@ final class FakeConnectionFactory: ConnectionFactory {
         var script: [FakeConnectResult] = []
         var fallback: FakeConnectResult = .succeed
         var received: [Credentials] = []
+        var receivedHops: [[ConnectionHop]] = []
         var connections: [FakeConnection] = []
         var connectDelay: Duration?
         var hostKeyPrompt: (HostKeyCheck, HostKey)?
@@ -64,6 +65,8 @@ final class FakeConnectionFactory: ConnectionFactory {
 
     var connectCount: Int { state.withLock { $0.received.count } }
     var receivedCredentials: [Credentials] { state.withLock { $0.received } }
+    /// The jump servers (`via`) of every `connect` call, in order.
+    var receivedHops: [[ConnectionHop]] { state.withLock { $0.receivedHops } }
     var connections: [FakeConnection] { state.withLock { $0.connections } }
     var lastConnection: FakeConnection? { connections.last }
 
@@ -71,6 +74,7 @@ final class FakeConnectionFactory: ConnectionFactory {
                  decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection {
         let (delay, prompt) = state.withLock { s in
             s.received.append(credentials)
+            s.receivedHops.append(jumps)
             return (s.connectDelay, s.hostKeyPrompt)
         }
         if let (check, key) = prompt {

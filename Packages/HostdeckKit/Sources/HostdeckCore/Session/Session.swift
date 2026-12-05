@@ -105,10 +105,11 @@ public final class Session: Identifiable {
     @ObservationIgnored var connection: RemoteConnection?
     @ObservationIgnored var fileSystem: RemoteFileSystem?
     @ObservationIgnored private(set) var isClosed = false
-    /// Last secret that logged in; RAM only, for reconnects during the tab's life.
-    @ObservationIgnored private var rememberedSecret: String?
-    /// The last secret was rejected: the next prompt says so (`retry: true`).
-    @ObservationIgnored private var secretRejected = false
+    /// The secrets that last logged in (the target's and its jump servers'); RAM only, for
+    /// reconnects during the tab's life.
+    @ObservationIgnored private var rememberedSecrets: [CredentialKey: String] = [:]
+    /// The servers whose last secret was rejected: their next prompt says so (`retry: true`).
+    @ObservationIgnored private var rejectedSecrets: Set<UUID> = []
     /// Bumped by every connect attempt, drop and close; a stale attempt stops at its next step.
     @ObservationIgnored private var attempt = 0
     /// Identifies the installed connection; disconnect callbacks from older ones are ignored.
@@ -150,7 +151,10 @@ public final class Session: Identifiable {
     init(server: Server, manager: SessionManager, initialSecret: String? = nil) {
         self.server = server
         self.manager = manager
-        rememberedSecret = initialSecret
+        if let initialSecret {
+            let key = CredentialKey(serverID: server.id, kind: .password, identity: server.identity)
+            rememberedSecrets[key] = initialSecret
+        }
         let owner = WeakSession()
         transfers = TransferManager(fileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
             guard let session = owner.session else { throw .connectionLost }
@@ -375,8 +379,7 @@ public final class Session: Identifiable {
     private func establish(attempt current: Int, previous: State, interactive: Bool) async -> ConnectOutcome {
         guard let manager, !isClosed else { return .superseded }
         let opened = await manager.openConnection(
-            server: server, memorySecret: rememberedSecret, secretRejected: secretRejected,
-            interactive: interactive)
+            server: server, memorySecrets: rememberedSecrets, rejected: rejectedSecrets, interactive: interactive)
         guard current == attempt, !isClosed else {
             if case .opened(let connection, _) = opened { await connection.close() }
             return .superseded
@@ -389,17 +392,15 @@ public final class Session: Identifiable {
             endReconnectingNotice()
             return .cancelled
         case .failed(let error, let rejected):
-            if rejected {
-                rememberedSecret = nil
-                secretRejected = true
-            }
+            rememberedSecrets = rememberedSecrets.filter { !rejected.contains($0.key.serverID) }
+            rejectedSecrets.formUnion(rejected)
             state = interactive ? .failed(error) : .disconnected
             endReconnectingNotice()
             return .failed(error)
-        case .opened(let c, let secret):
+        case .opened(let c, let secrets):
             connection = c
-            rememberedSecret = secret
-            secretRejected = false
+            rememberedSecrets = secrets
+            rejectedSecrets = []
         }
 
         connectionID += 1
@@ -601,7 +602,7 @@ public final class Session: Identifiable {
         await closeEditors()
         // Transfers stop and remove their partial files while the connection is still open.
         await transfers.cancelAll(waitingAtMost: Self.transferShutdownLimit)
-        rememberedSecret = nil
+        rememberedSecrets = [:]
         let oldShell = detachShell()
         let old = detachConnection()
         await oldShell?.close()

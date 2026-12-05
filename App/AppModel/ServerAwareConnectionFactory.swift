@@ -13,7 +13,8 @@ import HostdeckFTP
 /// FTP and FTPS go to an `FTPConnectionFactory` made for this connect, whose certificate question
 /// is bound to `server` the same way.
 ///
-/// Jump servers (`via`) are passed on as they come, each with the decision its hop carries.
+/// Jump servers (`via`) are passed on with their own host-key decisions replaced the same way,
+/// each bound to its own server, so the sheet names the jump server whose key is in question.
 struct ServerAwareConnectionFactory: ConnectionFactory {
     let ssh: any ConnectionFactory
     let certificates: CertificateTrustStore
@@ -30,8 +31,13 @@ struct ServerAwareConnectionFactory: ConnectionFactory {
         switch server.proto {
         case .sftp:
             let decide = decideHostKey
+            let hops = jumps.map { hop in
+                ConnectionHop(server: hop.server, credentials: hop.credentials) { check, key in
+                    await decide(hop.server, check, key)
+                }
+            }
             return try await ssh.connect(
-                server, credentials: credentials, via: jumps, knownHosts: knownHosts,
+                server, credentials: credentials, via: hops, knownHosts: knownHosts,
                 decide: { check, key in await decide(server, check, key) })
         case .ftp, .ftps:
             let decide = decideCertificate

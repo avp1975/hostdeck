@@ -52,6 +52,10 @@ public final class SessionManager {
     /// connection attempt; set by the app from its settings.
     @ObservationIgnored
     public var agentSocketPath: @MainActor () -> String? = { ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"] }
+    /// The jump servers a server is reached through, outermost first (`JumpChain.resolve`),
+    /// looked up at each connection attempt; set by the app from its catalog.
+    @ObservationIgnored
+    public var jumpServers: @MainActor (Server) throws(RemoteError) -> [Server] = { _ in [] }
 
     /// After a drop the tab reconnects by itself, never asking for secrets: at
     /// `autoReconnectDelay`, then at the times of `autoReconnectBackoff` after its first one
@@ -85,8 +89,9 @@ public final class SessionManager {
 
     /// Opens a tab for `server` (shown at once as `.connecting`) and selects it.
     /// Without `forceNew`, an existing tab for the same server is only selected.
-    /// Cancelling a prompt or rejecting the host key or certificate removes the tab; other failures
-    /// leave it as `.failed` (the UI offers «Try Again» → `Session.reconnect()`).
+    /// Cancelling a prompt or rejecting a host key (also a jump server's) or the certificate removes
+    /// the tab; other failures leave it as `.failed` (the UI offers «Try Again» →
+    /// `Session.reconnect()`).
     /// `initialPassword` (quick connect by an address with a password) is the new tab's
     /// in-memory password: tried without asking and never saved to Keychain; a wrong one
     /// leads to the usual prompt with `retry: true`.
@@ -103,7 +108,8 @@ public final class SessionManager {
         selectedID = session.id
 
         switch await session.runConnect(interactive: true) {
-        case .cancelled, .failed(.hostKeyRejected), .failed(.certificateRejected):
+        case .cancelled, .failed(.hostKeyRejected), .failed(.certificateRejected),
+             .failed(.jumpFailed(_, _, .hostKeyRejected)):
             await close(session.id)
             if let previous, self.session(previous) != nil, selectedID != previous {
                 selectedID = previous
@@ -165,103 +171,163 @@ public final class SessionManager {
     // MARK: Login with secrets
 
     enum OpenOutcome {
-        case opened(RemoteConnection, secret: String?)
+        /// `secrets`: the secret each server of the chain signed in with.
+        case opened(RemoteConnection, secrets: [CredentialKey: String])
         case cancelled
-        /// `secretRejected`: the server refused the secret that was tried last.
-        case failed(RemoteError, secretRejected: Bool)
+        /// `rejected`: the servers of the chain that refused a secret during this attempt.
+        case failed(RemoteError, rejected: Set<UUID>)
     }
 
-    /// Opens a connection, asking for the password/passphrase as needed.
-    ///
-    /// The secret is the session's in-memory one, else Keychain, else (interactive only)
-    /// a prompt. A rejected secret is deleted from Keychain if it came from there, and
-    /// the user is asked again with `retry: true` until success or cancel. A prompted
-    /// secret with `remember` is saved only after a successful login.
-    /// Non-interactive (auto-reconnect) never asks.
-    /// The SSH agent holds its own secrets: an agent server is never asked anything.
-    func openConnection(server: Server, memorySecret: String?, secretRejected: Bool,
-                        interactive: Bool) async -> OpenOutcome {
-        let kind: SecretKind
+    /// One server of the chain (a jump server or the target) and the secret it signs in with.
+    private struct Link {
+        let server: Server
+        /// nil: the server signs in with the SSH agent, which holds its own secrets.
+        let kind: SecretKind?
         let keyPath: String
-        switch server.auth {
-        case .password:
-            kind = .password
-            keyPath = ""
-        case .keyFile(let path):
-            kind = .passphrase
-            keyPath = path
-        case .agent:
-            return await openWithAgent(server)
-        }
-        let key = CredentialKey(serverID: server.id, kind: kind, identity: server.identity)
-        func request(retry: Bool) -> SecretRequest {
-            kind == .password
-                ? .password(server: server, retry: retry)
-                : .passphrase(server: server, keyPath: keyPath, retry: retry)
+        var secret: String?
+        var remember = false
+        var mustAsk: Bool
+        /// The next prompt says the previous secret was wrong.
+        var retry: Bool
+        /// Reported when the secret is missing and nobody may be asked.
+        var lastError: RemoteError
+
+        init(server: Server, secret: (CredentialKey) -> String?, retry: Bool) {
+            self.server = server
+            switch server.auth {
+            case .password:
+                kind = .password
+                keyPath = ""
+            case .keyFile(let path):
+                kind = .passphrase
+                keyPath = path
+            case .agent:
+                kind = nil
+                keyPath = ""
+            }
+            if let kind {
+                self.secret = secret(CredentialKey(serverID: server.id, kind: kind, identity: server.identity))
+            }
+            // A key may be unencrypted: try it without a passphrase first.
+            mustAsk = self.secret == nil && kind == .password
+            self.retry = retry
+            lastError = kind == .passphrase ? .passphraseRequired : .authFailed
         }
 
-        var secret = memorySecret ?? storedSecret(key)
-        var remember = false
-        // A key may be unencrypted: try it without a passphrase first.
-        var mustAsk = secret == nil && kind == .password
-        var retry = secretRejected
-        var rejected = false
-        var lastError: RemoteError = kind == .password ? .authFailed : .passphraseRequired
+        var key: CredentialKey? {
+            kind.map { CredentialKey(serverID: server.id, kind: $0, identity: server.identity) }
+        }
+
+        var request: SecretRequest {
+            kind == .passphrase
+                ? .passphrase(server: server, keyPath: keyPath, retry: retry)
+                : .password(server: server, retry: retry)
+        }
+
+        func credentials(agentSocketPath: String?) -> Credentials {
+            switch kind {
+            case .password: Credentials(password: secret)
+            case .passphrase: Credentials(passphrase: secret)
+            case nil: Credentials(agentSocketPath: agentSocketPath)
+            }
+        }
+    }
+
+    /// Opens a connection to `server` through its jump servers (`jumpServers`), asking for
+    /// passwords and passphrases as needed.
+    ///
+    /// Every server of the chain signs in its own way, with its own secret: the in-memory one
+    /// (`memorySecrets`; like Keychain's, used only while the server's identity and sign-in method
+    /// stay those it was kept for), else Keychain, else (interactive only) a prompt naming
+    /// that server; missing secrets are asked outermost first. When a server rejects its secret,
+    /// that secret is deleted from Keychain if it came from there, and the user is asked again
+    /// for that server only, with `retry: true` (also the first time for the servers in
+    /// `rejected`), until success or cancel. A prompted secret with `remember` is saved only after
+    /// a successful login. Non-interactive (auto-reconnect) never asks.
+    /// The SSH agent holds its own secrets: a server signing in with the agent is never asked
+    /// anything.
+    func openConnection(server: Server, memorySecrets: [CredentialKey: String], rejected previouslyRejected: Set<UUID>,
+                        interactive: Bool) async -> OpenOutcome {
+        let jumps: [Server]
+        do {
+            jumps = try jumpServers(server)
+        } catch {
+            return .failed(error, rejected: [])
+        }
+        var links = (jumps + [server]).map { link in
+            Link(server: link, secret: { key in memorySecrets[key] ?? self.storedSecret(key) },
+                 retry: previouslyRejected.contains(link.id))
+        }
+        let target = links.count - 1
+        let agentSocket = links.contains { $0.kind == nil } ? agentSocketPath() : nil
+        var rejected: Set<UUID> = []
+
+        /// A jump server's failure names it, like the connection's own.
+        func reported(_ error: RemoteError, at index: Int) -> RemoteError {
+            guard index != target else { return error }
+            let jump = links[index].server
+            return .jumpFailed(name: jump.displayName, serverID: jump.id, reason: error)
+        }
 
         while true {
-            if mustAsk {
-                guard interactive else { return .failed(lastError, secretRejected: rejected) }
-                guard let answer = await askSecret(request(retry: retry)) else { return .cancelled }
-                secret = answer.value
-                remember = answer.remember
-                mustAsk = false
+            for index in links.indices where links[index].mustAsk {
+                guard interactive else {
+                    return .failed(reported(links[index].lastError, at: index), rejected: rejected)
+                }
+                guard let answer = await askSecret(links[index].request) else { return .cancelled }
+                links[index].secret = answer.value
+                links[index].remember = answer.remember
+                links[index].mustAsk = false
             }
             if Task.isCancelled { return .cancelled }
 
-            let creds = kind == .password ? Credentials(password: secret) : Credentials(passphrase: secret)
+            let hops = links.dropLast().map {
+                ConnectionHop(server: $0.server, credentials: $0.credentials(agentSocketPath: agentSocket),
+                              decide: decideHostKey)
+            }
             do {
                 let connection = try await factory.connect(
-                    server, credentials: creds, knownHosts: knownHosts, decide: decideHostKey)
-                if remember, let secret { try? credentials.setSecret(secret, for: key) }
-                return .opened(connection, secret: secret)
+                    server, credentials: links[target].credentials(agentSocketPath: agentSocket), via: hops,
+                    knownHosts: knownHosts, decide: decideHostKey)
+                var secrets: [CredentialKey: String] = [:]
+                for link in links {
+                    guard let secret = link.secret, let key = link.key else { continue }
+                    secrets[key] = secret
+                    if link.remember { try? credentials.setSecret(secret, for: key) }
+                }
+                return .opened(connection, secrets: secrets)
             } catch {
-                switch error {
-                case .authFailed where kind == .password, .wrongPassphrase where kind == .passphrase:
-                    if let secret, storedSecret(key) == secret {
+                // The server that failed: the jump server the error names, else the target.
+                var index = target
+                var reason = error
+                if case let .jumpFailed(_, id, jumpReason) = error,
+                   let jump = links.firstIndex(where: { $0.server.id == id }) {
+                    index = jump
+                    reason = jumpReason
+                }
+                switch (reason, links[index].kind) {
+                case (.authFailed, .password?), (.wrongPassphrase, .passphrase?):
+                    if let secret = links[index].secret, let key = links[index].key, storedSecret(key) == secret {
                         // CredentialStore deletes per server; this server has only this kind.
-                        try? credentials.deleteAll(serverID: server.id)
+                        try? credentials.deleteAll(serverID: links[index].server.id)
                     }
-                    secret = nil
-                    remember = false
-                    rejected = true
-                    retry = true
-                    lastError = error
-                    mustAsk = true
-                case .passphraseRequired where kind == .passphrase:
-                    secret = nil
-                    remember = false
-                    lastError = error
-                    mustAsk = true
-                case .cancelled:
+                    links[index].secret = nil
+                    links[index].remember = false
+                    links[index].retry = true
+                    links[index].lastError = reason
+                    links[index].mustAsk = true
+                    rejected.insert(links[index].server.id)
+                case (.passphraseRequired, .passphrase?):
+                    links[index].secret = nil
+                    links[index].remember = false
+                    links[index].lastError = reason
+                    links[index].mustAsk = true
+                case (.cancelled, _):
                     return .cancelled
                 default:
-                    return .failed(error, secretRejected: false)
+                    return .failed(error, rejected: rejected)
                 }
             }
-        }
-    }
-
-    private func openWithAgent(_ server: Server) async -> OpenOutcome {
-        if Task.isCancelled { return .cancelled }
-        do {
-            let connection = try await factory.connect(
-                server, credentials: Credentials(agentSocketPath: agentSocketPath()), knownHosts: knownHosts,
-                decide: decideHostKey)
-            return .opened(connection, secret: nil)
-        } catch .cancelled {
-            return .cancelled
-        } catch {
-            return .failed(error, secretRejected: false)
         }
     }
 

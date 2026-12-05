@@ -116,6 +116,10 @@ final class AppModel {
             guard let answer = await prompts.askSecret(request, canRemember: saved) else { return nil }
             return (answer.value, saved && answer.remember)
         }
+        // Looked up at each connection attempt, so edits to the jump servers apply to the next one.
+        manager.jumpServers = { (server: Server) throws(RemoteError) -> [Server] in
+            try JumpChain.resolve(server) { catalog?.tree.server($0) }
+        }
 
         self.credentials = credentials
         self.prompts = prompts
@@ -123,6 +127,11 @@ final class AppModel {
         self.catalog = catalog
         self.manager = manager
         self.alert = alert
+        manager.agentSocketPath = { [preferences] in
+            preferences.sshAgent.socketPath(
+                home: NSHomeDirectory(), environment: ProcessInfo.processInfo.environment,
+                launchctlSocket: Self.launchdAgentSocket)
+        }
         setUpExternalEditing()
         quickLooks.preferredEditor = { [weak self] in self?.preferences.openWithAppURL }
         syncShowHiddenByDefault()
@@ -331,6 +340,23 @@ final class AppModel {
             port: address.port ?? proto.defaultPort, user: user, auth: .password, initialPath: address.path)
         transientIDs.insert(server.id)
         connect(server, forceNew: false, initialPassword: address.password)
+    }
+
+    /// `SSH_AUTH_SOCK` as launchd gives it to the user's processes (`launchctl getenv`), for when
+    /// the app's own environment has none; nil when it is not set.
+    nonisolated private static func launchdAgentSocket() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["getenv", "SSH_AUTH_SOCK"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let path = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : path
     }
 
     func freshness(of session: Session) -> ServerFreshness {
