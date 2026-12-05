@@ -807,10 +807,11 @@ public final class Session: Identifiable {
         updateFolderTracker { $0.hostDirectory(url) }
     }
 
-    /// The user typed or pasted into the terminal (never the terminal's own answers to the
-    /// program's queries): the shell is no longer known to wait at its prompt.
-    public func noteTerminalInput() {
-        updateFolderTracker { $0.userTyped() }
+    /// The user typed or pasted `bytes` into the terminal (never the terminal's own answers to
+    /// the program's queries): the shell is no longer known to wait at its prompt, and text left
+    /// on the line keeps the next prompt from counting (`TerminalFolderTracker`).
+    public func noteTerminalInput(_ bytes: [UInt8]) {
+        updateFolderTracker { $0.userTyped(bytes) }
     }
 
     /// «Open in Terminal» while the shell waits at Hostdeck's prompt (`canTypeIntoTerminal`):
@@ -819,8 +820,9 @@ public final class Session: Identifiable {
     /// terminal; the caller then copies the command instead.
     public func typeCdIntoTerminal(_ path: String) -> Bool {
         guard canTypeIntoTerminal, let command = RemoteShellCommand.copyableCd(path) else { return false }
-        sendToTerminal(Array(" \(command)\r".utf8))
-        noteTerminalInput()
+        let line = Array(" \(command)\r".utf8)
+        sendToTerminal(line)
+        noteTerminalInput(line)
         return true
     }
 

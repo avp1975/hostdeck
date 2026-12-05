@@ -44,7 +44,9 @@ let package = Package(
             .product(name: "NIOPosix", package: "swift-nio"),
         ], path: "Tests/HostdeckTestSupport"),
         .testTarget(name: "HostdeckCoreTests", dependencies: ["HostdeckCore"]),
-        .testTarget(name: "HostdeckTerminalTests", dependencies: ["HostdeckTerminal", "HostdeckCore"]),
+        .testTarget(name: "HostdeckTerminalTests", dependencies: [
+            "HostdeckTerminal", "HostdeckCore", .product(name: "SwiftTerm", package: "SwiftTerm"),
+        ]),
         .testTarget(name: "HostdeckEditorTests", dependencies: ["HostdeckEditor"]),
         .testTarget(name: "HostdeckFTPTests", dependencies: ["HostdeckFTP", "HostdeckCore"]),
         .testTarget(name: "HostdeckFTPIntegrationTests", dependencies: ["HostdeckFTP", "HostdeckCore", "HostdeckTestSupport"]),

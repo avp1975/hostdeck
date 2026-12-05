@@ -75,7 +75,7 @@ import Testing
     @Test func unkeyedMarkAfterTypingStaysOff() {
         var tracker = TerminalFolderTracker(token: token)
         osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped()
+        tracker.userTyped(Array("ls\r".utf8))
         osc(&tracker, 133, "A")
         #expect(!tracker.isAtPrompt)
     }
@@ -111,10 +111,57 @@ import Testing
     @Test func typingClearsPrompt() {
         var tracker = TerminalFolderTracker(token: token)
         osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped()
+        tracker.userTyped(Array("ls\r".utf8))
         #expect(!tracker.isAtPrompt)
         osc(&tracker, 133, "A;hostdeck=\(token)")
         #expect(tracker.isAtPrompt)
+    }
+
+    // MARK: Type-ahead
+
+    @Test func typeAheadBlocksPrompt() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("ls\r".utf8))
+        tracker.userTyped(Array("rm -rf ".utf8)) // typed while `ls` runs
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(!tracker.isAtPrompt)
+        // Once that line is run (or cleared), the next prompt is clean.
+        tracker.userTyped(Array("x\r".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func completedLineAllowsPrompt() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("l".utf8))
+        tracker.userTyped(Array("s".utf8))
+        tracker.userTyped(Array("\r".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+        // A pasted line ending in a newline is a completed line too.
+        tracker.userTyped(Array("make\n".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func ctrlCClearsTypeAhead() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("rm -rf \u{3}".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+        tracker.userTyped(Array("rm -rf \u{15}".utf8)) // Ctrl-U
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func textBeforeTheFirstPromptBlocksIt() {
+        var tracker = TerminalFolderTracker(token: token)
+        tracker.userTyped(Array("cd /etc".utf8)) // typed while the shell was starting
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(!tracker.isAtPrompt)
     }
 
     @Test func controlCharacterFolderIgnored() {

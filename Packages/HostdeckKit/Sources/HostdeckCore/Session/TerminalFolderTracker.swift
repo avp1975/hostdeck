@@ -12,11 +12,17 @@ import Foundation
 ///   prompt (fish 4, terminal integrations) is drawn after Hostdeck's, while output that could
 ///   carry a mark (`cat` of a file) always follows typing or a `C`. Folder reports leave it as
 ///   it is. Without a token it is never set.
+/// - Type-ahead: text typed while a command runs stays in the shell's line editor and shows up
+///   at the next prompt. So a keyed mark does not set `isAtPrompt` while the input since the
+///   last keyed mark left text on the line: bytes after its last line end (`\r`, `\n`) or line
+///   clear (Ctrl-C, Ctrl-U), or no line end at all. Input that ends with one (`ls\r`) is clean.
 public struct TerminalFolderTracker: Sendable {
     private let token: String?
     public private(set) var folder: String?
     /// The last event was a prompt mark with this token, and nothing was typed since.
     public private(set) var isAtPrompt = false
+    /// The user's input since the last keyed prompt mark left text on the line.
+    private var inputPending = false
 
     public init(token: String?) {
         self.token = token
@@ -48,9 +54,16 @@ public struct TerminalFolderTracker: Sendable {
         setFolder(path)
     }
 
-    /// Something was typed into the terminal: the shell is no longer known to wait at its prompt.
-    public mutating func userTyped() {
+    /// The user typed or pasted `bytes` into the terminal: the shell is no longer known to wait
+    /// at its prompt, and text left after the last line end stays on the line (type-ahead).
+    public mutating func userTyped(_ bytes: some Sequence<UInt8>) {
         isAtPrompt = false
+        for byte in bytes {
+            switch byte {
+            case 0x0D, 0x0A, 0x03, 0x15: inputPending = false  // Return, newline, Ctrl-C, Ctrl-U
+            default: inputPending = true
+            }
+        }
     }
 
     private mutating func setFolder(_ path: String) {
@@ -66,7 +79,8 @@ public struct TerminalFolderTracker: Sendable {
             let keys = fields.dropFirst().filter { $0.hasPrefix("hostdeck=") }
             if keys.isEmpty { return }  // unkeyed: never sets, keeps a prompt already reached
             let key = token.map { "hostdeck=\($0)" }
-            isAtPrompt = key.map { key in keys.contains { $0 == key } } ?? false
+            let keyed = key.map { key in keys.contains { $0 == key } } ?? false
+            isAtPrompt = keyed && !inputPending
         case "C":
             isAtPrompt = false
         default:

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import HostdeckCore
+import SwiftTerm
 import Testing
 @testable import HostdeckTerminal
 
@@ -95,6 +96,43 @@ import Testing
         controller.view.send(txt: "l")
         #expect(!session.canTypeIntoTerminal)
         #expect(await waitUntil { shell.writes.last == Array("l".utf8) })
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func pasteIsTyping() async throws {
+        let (manager, controller, shell, token) = try await openShell()
+        let session = controller.session
+        controller.view.feed(text: Self.mark(token))
+        try #require(session.canTypeIntoTerminal)
+        // SwiftTerm's own paste route (the general pasteboard is left alone in tests).
+        controller.view.asPaste { controller.view.pasteText("rm -rf ") }
+        #expect(!session.canTypeIntoTerminal)
+        #expect(await waitUntil { shell.writtenText.hasSuffix("rm -rf ") })
+        // The pasted text is still on the line at the next prompt.
+        controller.view.feed(text: Self.mark(token))
+        #expect(!session.canTypeIntoTerminal)
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func pasteCommandsGoThroughThePasteScope() {
+        // ⌘V, Edit → Paste and the context menu's Paste all call `paste(_:)`, which wraps
+        // SwiftTerm's in `asPaste`.
+        let paste = #selector(TerminalView.paste(_:))
+        #expect(class_getMethodImplementation(HostdeckTerminalView.self, paste)
+            != class_getMethodImplementation(TerminalView.self, paste))
+    }
+
+    @Test func typeAheadKeystrokesKeepTheNextPrompt() async throws {
+        let (manager, controller, _, token) = try await openShell()
+        let session = controller.session
+        controller.view.feed(text: Self.mark(token))
+        controller.view.send(txt: "sleep 5\r")
+        controller.view.send(txt: "rm -rf ") // typed while `sleep` runs
+        controller.view.feed(text: Self.mark(token))
+        #expect(!session.canTypeIntoTerminal)
+        controller.view.send(txt: "\u{3}") // Ctrl-C clears the line
+        controller.view.feed(text: Self.mark(token))
+        #expect(session.canTypeIntoTerminal)
         withExtendedLifetime(manager) {}
     }
 

@@ -16,14 +16,14 @@ import SwiftUI
 /// Folder tracking: the shell's reports in its output (OSC 133 prompt marks, OSC 1337
 /// `CurrentDir=`, OSC 7) go to the session as the view parses them; what the user types or
 /// pastes counts as typing (`Session.noteTerminalInput`), the terminal's own answers to the
-/// program's queries do not (`HostdeckTerminalView.onTerminalAnswer`).
+/// program's queries do not (`HostdeckTerminalView.onTerminalSend`, `onPaste`).
 @MainActor
 public final class TerminalController: NSObject {
     public let session: Session
     public let view: HostdeckTerminalView
     /// «Show in Files» from the terminal's context menu; set by the app.
     public var onShowFolderInFiles: (() -> Void)?
-    /// Keeps the OSC 1337 (and OSC 133, see `trackShellReports`) observation alive.
+    /// Keeps the OSC 1337 observation alive.
     private var oscObservation: TerminalOscObservation?
 
     /// The size the shell was last told about (opened with, or resized to).
@@ -55,8 +55,11 @@ public final class TerminalController: NSObject {
         session.onTerminalReopenNeeded = { [weak self] in
             self?.reopenAfterReconnect()
         }
-        view.onTerminalAnswer = { [weak session] bytes in
+        view.onTerminalSend = { [weak session] bytes in
             session?.sendToTerminal(bytes)
+        }
+        view.onPaste = { [weak session] bytes in
+            session?.noteTerminalInput(bytes)
         }
         view.contextMenu = { [weak self] in self?.contextMenu() }
         trackShellReports()
@@ -73,16 +76,15 @@ public final class TerminalController: NSObject {
     /// OSC 1337 is only observed (after the fact, in order), so SwiftTerm still draws inline
     /// images and answers capability queries; OSC 7 comes as `hostCurrentDirectoryUpdate`.
     private func trackShellReports() {
-        let terminal = view.parsingTerminal
-        terminal?.registerOscHandler(code: 133) { [weak session] payload in
+        // Without the terminal (never with the pinned SwiftTerm, tested) prompt marks are not
+        // handled at all: a mark seen later than the keystrokes after it could put the shell at
+        // its prompt with text on the line, so it never becomes typeable; folders still work.
+        view.parsingTerminal?.registerOscHandler(code: 133) { [weak session] payload in
             let bytes = Array(payload)
             MainActor.assumeIsolated { session?.noteTerminalOSC(code: 133, payload: bytes[...]) }
         }
-        // Without the terminal (never with the pinned SwiftTerm, tested) marks are still
-        // tracked, only later.
-        let observed: Set<Int> = terminal == nil ? [1337, 133] : [1337]
         oscObservation = view.observeOscEvents { [weak session] event in
-            guard observed.contains(event.code) else { return }
+            guard event.code == 1337 else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { session?.noteTerminalOSC(code: event.code, payload: event.payload[...]) }
             }
@@ -200,10 +202,10 @@ extension TerminalController: NSMenuItemValidation {
 }
 
 extension TerminalController: TerminalViewDelegate {
-    /// What the user typed or pasted (the view's answers to queries come as `onTerminalAnswer`).
+    /// What the user types (pastes and the view's answers to queries come as `onTerminalSend`).
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
         if session.shell != nil {
-            session.noteTerminalInput()
+            session.noteTerminalInput(Array(data))
             session.sendToTerminal(Array(data))
         } else if data.elementsEqual([13]) || data.elementsEqual([10]) {
             // ↩ in the focused panel while it offers «New Terminal».
@@ -248,10 +250,15 @@ public final class HostdeckTerminalView: TerminalView {
     var onFocusChange: ((Bool) -> Void)?
     private var firstResponderObservation: NSKeyValueObservation?
 
-    /// The terminal's own answers to the program's queries (device attributes, cursor position,
-    /// colours, focus reports, mouse reports), to be sent to the shell like typing but not counted
-    /// as typing. Everything the user types or pastes still goes to the delegate's `send`.
-    var onTerminalAnswer: (([UInt8]) -> Void)?
+    /// What SwiftTerm sends to the program by itself, to be sent to the shell like typing: its
+    /// answers to the program's queries (device attributes, cursor position, colours), focus and
+    /// mouse reports, and pastes. Keystrokes still go to the delegate's `send`.
+    var onTerminalSend: (([UInt8]) -> Void)?
+    /// A paste's bytes, as SwiftTerm sends them, at once: they count as typing (unlike the
+    /// answers, which come the same way).
+    var onPaste: (([UInt8]) -> Void)?
+    /// A paste is going on (`asPaste`): what SwiftTerm sends meanwhile is the pasted text.
+    private var pasteDepth = 0
     /// Builds the context menu for a right click (unless the program takes mouse clicks).
     var contextMenu: (() -> NSMenu?)?
 
@@ -278,14 +285,34 @@ public final class HostdeckTerminalView: TerminalView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// SwiftTerm sends both what the user types and its own answers through the delegate's
-    /// `send`; the answers alone come through here first (on the parser's thread), so they are
-    /// handed to `onTerminalAnswer` instead, in order, on the main thread as SwiftTerm does.
+    /// SwiftTerm sends keystrokes and what it sends by itself through the delegate's `send`;
+    /// the latter alone come through here first (from the parser, or from a paste), so they are
+    /// handed to `onTerminalSend` instead, in order, on the main thread as SwiftTerm does. Bytes
+    /// sent during a paste (`asPaste`) are also reported to `onPaste` right away.
     public nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
         let bytes = Array(data)
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.onTerminalAnswer?(bytes) }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                if pasteDepth > 0 { onPaste?(bytes) }
+            }
         }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.onTerminalSend?(bytes) }
+        }
+    }
+
+    /// ⌘V, Edit → Paste and the context menu's Paste. SwiftTerm sends the pasted text (or a
+    /// paste event of the kitty clipboard protocol) the way it sends its own answers, so the
+    /// paste is marked as one: it counts as typing.
+    public override func paste(_ sender: Any) {
+        asPaste { super.paste(sender) }
+    }
+
+    /// Runs `paste`, which pastes through SwiftTerm, with what it sends counted as typing.
+    func asPaste(_ paste: () -> Void) {
+        pasteDepth += 1
+        defer { pasteDepth -= 1 }
+        paste()
     }
 
     /// The `Terminal` this view parses with. SwiftTerm keeps it internal; its OSC handler

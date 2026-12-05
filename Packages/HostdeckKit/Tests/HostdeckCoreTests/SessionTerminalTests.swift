@@ -473,13 +473,20 @@ import Testing
         #expect(!session.canTypeIntoTerminal)
         session.noteTerminalOSC(code: 133, payload: Self.mark(token))
         #expect(session.canTypeIntoTerminal)
-        session.noteTerminalInput()
+        session.noteTerminalInput(Array("ls\r".utf8))
         #expect(!session.canTypeIntoTerminal)
         session.noteTerminalOSC(code: 133, payload: Self.mark(token))
         session.noteTerminalOSC(code: 133, payload: Self.payload("C"))
         #expect(!session.canTypeIntoTerminal)
         session.noteTerminalOSC(code: 133, payload: Self.mark(token))
         #expect(session.canTypeIntoTerminal)
+
+        // Typed while a command runs: the text waits on the next prompt's line.
+        session.noteTerminalInput(Array("sleep 1\r".utf8))
+        session.noteTerminalInput(Array("rm -rf ".utf8))
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(!session.canTypeIntoTerminal)
+        #expect(!session.typeCdIntoTerminal("/srv"))
     }
 
     @Test func typeCdAtPromptTypesOnce() async throws {
@@ -507,6 +514,9 @@ import Testing
         #expect(!session.typeCdIntoTerminal("/other"))
         try await Task.sleep(for: .milliseconds(20))
         #expect(shell.writes.count == 2)
+        // The typed `cd` is a completed line: the prompt after it counts again.
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(session.canTypeIntoTerminal)
     }
 
     @Test func folderTrackingEndsWithTheShell() async throws {
