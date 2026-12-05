@@ -46,6 +46,13 @@ import Testing
         #expect(!setup.contains("!"))
     }
 
+    /// A terminal in canonical mode (the shell not reading yet) cuts a line at 1024 bytes on macOS.
+    @Test(arguments: [ShellKind.bash, .zsh, .fish])
+    func setupLineFitsATerminalLine(_ kind: ShellKind) {
+        let setup = ShellIntegration.setupLine(kind, token: ShellIntegration.makeToken())
+        #expect(setup.utf8.count <= 700, "\(setup.utf8.count) bytes")
+    }
+
     @Test func openingLineWithoutSetupIsTodaysCd() {
         #expect(RemoteShellCommand.openingLine(cd: "/var/www/it's", setup: nil)
                 == RemoteShellCommand.cd("/var/www/it's"))
@@ -53,8 +60,11 @@ import Testing
     }
 
     @Test func openingLineWithSetup() {
+        // The `cd` is today's line, on a line of its own after the setup.
         #expect(RemoteShellCommand.openingLine(cd: "/var/www/it's", setup: "SETUP")
-                == " SETUP; cd -- '/var/www/it'\\''s' && clear\n")
+                == " SETUP\n cd -- '/var/www/it'\\''s' && clear\n")
+        #expect(RemoteShellCommand.openingLine(cd: "/var/www/it's", setup: "SETUP")
+                == " SETUP\n" + RemoteShellCommand.cd("/var/www/it's")!)
         #expect(RemoteShellCommand.openingLine(cd: nil, setup: "SETUP") == " SETUP; clear\n")
         // An unsafe folder: nothing is typed at all, as for `cd`.
         #expect(RemoteShellCommand.openingLine(cd: "/tmp/a\nb", setup: "SETUP") == nil)
@@ -98,7 +108,9 @@ import Testing
         let run = try LocalShell.bash.run(line + "echo after\nexit\n", in: dir, environment: environment)
         #expect(run.tracker(token: Self.token).folder == dir.path)
         let saved = try String(contentsOf: history, encoding: .utf8)
-        #expect(!saved.contains("hostdeck"), "\(saved)")
+        #expect(!saved.contains("hostdeck="), "\(saved)")
+        // Only the setup's entry goes: the `cd` line is kept or not as the shell decides, as today.
+        #expect(saved.contains(" cd -- ") == (environment["HISTCONTROL"] == ""), "\(saved)")
         #expect(saved.contains("echo earlier"))
         #expect(saved.contains("echo after"))
     }
@@ -121,7 +133,7 @@ import Testing
         #expect(String(decoding: run.output, as: UTF8.self).contains("\u{1B}[H"))  // clear ran
         #expect(!run.errorText.contains("readonly variable"), "\(run.errorText)")
         #expect(run.errors.isEmpty, "\(run.errors)")
-        #expect(!(try String(contentsOf: history, encoding: .utf8)).contains("hostdeck"))
+        #expect(!(try String(contentsOf: history, encoding: .utf8)).contains("hostdeck="))
     }
 
     /// bash-preexec (atuin, iTerm2's shell integration…) arms its DEBUG trap with
