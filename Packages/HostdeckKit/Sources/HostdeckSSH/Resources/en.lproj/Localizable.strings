@@ -9,6 +9,7 @@
 "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>." = "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>.";
 "SFTP error (%@)." = "SFTP error (%@).";
 "SFTP error (%@): %@." = "SFTP error (%@): %@.";
+"The SSH agent listed a key that could not be read." = "The SSH agent listed a key that could not be read.";
 "The file %@ does not look like an SSH private key." = "The file %@ does not look like an SSH private key.";
 "The file %@ is already closed." = "The file %@ is already closed.";
 "The key encryption “%@” is not supported. Re-encrypt the key: ssh-keygen -p -f <file>." = "The key encryption “%@” is not supported. Re-encrypt the key: ssh-keygen -p -f <file>.";

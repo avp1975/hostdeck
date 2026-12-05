@@ -124,10 +124,14 @@ final class ConnectAttempt: Sendable {
     private let budget: Duration
     private let state: Mutex<State>
     private static let clock = ContinuousClock()
+    /// The connection's own event loop, if it has one; kept running while anything of this
+    /// attempt (its pipeline handlers, a pending host-key decision) may still schedule work on it.
+    let dedicatedLoop: DedicatedEventLoop?
 
-    init(timeout: Duration) {
+    init(timeout: Duration, dedicatedLoop: DedicatedEventLoop? = nil) {
         budget = timeout
         state = Mutex(State(runningSince: Self.clock.now))
+        self.dedicatedLoop = dedicatedLoop
     }
 
     /// The first recorded reason wins; recording also tears the connection attempt down.

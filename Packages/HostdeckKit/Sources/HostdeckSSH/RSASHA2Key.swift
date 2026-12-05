@@ -33,6 +33,17 @@ struct RSASHA256PublicKey: NIOSSHPublicKeyProtocol, Sendable {
         self.n = Self.mpint(n)
     }
 
+    /// From a standard `ssh-rsa` key blob (string "ssh-rsa", mpint e, mpint n), such as an SSH
+    /// agent lists.
+    init(blob: Data) throws {
+        var buffer = ByteBuffer(bytes: blob)
+        guard let typeLength = buffer.readInteger(as: UInt32.self),
+              buffer.readString(length: Int(typeLength)) == Self.blobType else {
+            throw KeyFileError.malformed
+        }
+        self = try Self.read(from: &buffer)
+    }
+
     private static func mpint(_ bytes: [UInt8]) -> [UInt8] {
         let trimmed = Array(bytes.drop(while: { $0 == 0 }))
         guard let first = trimmed.first else { return [] }

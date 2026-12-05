@@ -3,10 +3,13 @@ import Foundation
 public struct Credentials: Sendable {
     public var password: String?
     public var passphrase: String?
+    /// The SSH agent's socket, for servers that sign in with the agent; nil = none known.
+    public var agentSocketPath: String?
 
-    public init(password: String? = nil, passphrase: String? = nil) {
+    public init(password: String? = nil, passphrase: String? = nil, agentSocketPath: String? = nil) {
         self.password = password
         self.passphrase = passphrase
+        self.agentSocketPath = agentSocketPath
     }
 }
 

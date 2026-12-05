@@ -8,16 +8,22 @@ import Synchronization
 
 /// An authenticated SSH connection (Citadel `SSHClient`) to one server.
 ///
-/// `open` checks the host key before authentication (`HostKeyValidator`), loads key files before
-/// touching the network, and maps every failure to `RemoteError`. The SFTP file systems (browsing
-/// and transfers, each with its own SFTP channels) are opened lazily and shared; PTY shells
-/// (`openShell`) run in their own channels on the same connection.
+/// `open` checks the host key before authentication (`HostKeyValidator`), loads key files and
+/// looks the key up in the SSH agent before touching the network, and maps every failure to
+/// `RemoteError`. The SFTP file systems (browsing and transfers, each with its own SFTP channels)
+/// are opened lazily and shared; PTY shells (`openShell`) run in their own channels on the same
+/// connection.
+///
+/// A connection that signs in with the agent runs on its own `DedicatedEventLoop` (see there);
+/// every other one on `MultiThreadedEventLoopGroup.singleton`.
 public final class SSHConnection: RemoteConnection {
     let server: Server
     private let channel: Channel
     private let clientBox: UncheckedSendable<SSHClient>
     private let activity: ServerActivity
     private let state = Mutex(State())
+    /// The connection's own event loop when it signs in with the agent; nil on the shared one.
+    let dedicatedLoop: DedicatedEventLoop?
 
     private struct State {
         var closedByUs = false
@@ -31,11 +37,16 @@ public final class SSHConnection: RemoteConnection {
     /// The underlying Citadel client (SFTP; tests: exec helpers).
     var client: SSHClient { clientBox.value }
 
-    private init(server: Server, channel: Channel, client: SSHClient, activity: ServerActivity) {
+    /// The event loop the connection and all its channels run on.
+    var eventLoop: EventLoop { channel.eventLoop }
+
+    private init(server: Server, channel: Channel, client: SSHClient, activity: ServerActivity,
+                 dedicatedLoop: DedicatedEventLoop?) {
         self.activity = activity
         self.server = server
         self.channel = channel
         self.clientBox = UncheckedSendable(client)
+        self.dedicatedLoop = dedicatedLoop
         channel.closeFuture.whenComplete { [weak self] _ in self?.channelClosed() }
     }
 
@@ -46,7 +57,8 @@ public final class SSHConnection: RemoteConnection {
     // MARK: Opening
 
     /// Connects and authenticates. `timeout` covers TCP connect, key exchange, host key check and
-    /// authentication, but not the time `decide` spends waiting for the user.
+    /// authentication, but not the time `decide` spends waiting for the user, nor the SSH agent's
+    /// wait for the user to confirm the signature (bounded by `AgentLogin.signTimeout`).
     public static func open(
         server: Server,
         credentials: Credentials,
@@ -68,24 +80,33 @@ public final class SSHConnection: RemoteConnection {
         timeout: Duration = .seconds(15),
         authAttempted: (@Sendable () -> Void)? = nil
     ) async throws(RemoteError) -> SSHConnection {
-        // Key files are read and decrypted before any network activity.
-        let inner: () -> SSHAuthenticationMethod
+        // Key files are read and decrypted, and the agent's key looked up, before any network
+        // activity.
+        let inner: (ConnectAttempt) -> SSHAuthenticationMethod
         let login: DeferredAuthentication.Login
+        var dedicatedLoop: DedicatedEventLoop?
+        let user = server.user
         switch server.auth {
         case .password:
-            let user = server.user, password = credentials.password ?? ""
-            inner = { .passwordBased(username: user, password: password) }
+            let password = credentials.password ?? ""
+            inner = { _ in .passwordBased(username: user, password: password) }
             login = .password
         case .keyFile(let path):
-            let method = try KeyLoader.authMethod(user: server.user, keyPath: path, passphrase: credentials.passphrase)
-            inner = { method }
-            login = .key(path: path, user: server.user)
+            let method = try KeyLoader.authMethod(user: user, keyPath: path, passphrase: credentials.passphrase)
+            inner = { _ in method }
+            login = .key(path: path, user: user)
+        case .agent(let publicKey):
+            let agentLogin = try AgentLogin(socketPath: credentials.agentSocketPath, publicKey: publicKey)
+            inner = { attempt in .custom(SingleKeyOffer(user: user, key: agentLogin.privateKey(attempt: attempt))) }
+            login = .agent(keyName: agentLogin.key.displayName, user: user)
+            // Signing blocks the event loop while the agent waits for the user.
+            dedicatedLoop = DedicatedEventLoop()
         }
 
-        let attempt = ConnectAttempt(timeout: timeout)
+        let attempt = ConnectAttempt(timeout: timeout, dedicatedLoop: dedicatedLoop)
         let validator = HostKeyValidator(host: server.host, port: server.port, knownHosts: knownHosts,
                                          decide: decide, attempt: attempt)
-        let auth = DeferredAuthentication(login: login, makeMethod: inner, attempt: attempt,
+        let auth = DeferredAuthentication(login: login, makeMethod: { inner(attempt) }, attempt: attempt,
                                           authAttempted: authAttempted)
 
         let watchdog = Task { await attempt.runWatchdog() }
@@ -108,7 +129,7 @@ public final class SSHConnection: RemoteConnection {
         server: Server, timeout: Duration, auth: DeferredAuthentication,
         validator: HostKeyValidator, attempt: ConnectAttempt
     ) async throws -> SSHConnection {
-        let eventLoop = MultiThreadedEventLoopGroup.singleton.next()
+        let eventLoop = attempt.dedicatedLoop?.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
         let connecting = ClientBootstrap(group: eventLoop)
             .connectTimeout(TimeAmount(timeout))
             .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
@@ -151,7 +172,8 @@ public final class SSHConnection: RemoteConnection {
 
         try await authenticated.futureResult.get()
         guard attempt.finish() else { throw ChannelError.alreadyClosed }  // e.g. timed out just now
-        return SSHConnection(server: server, channel: channel, client: client, activity: activity)
+        return SSHConnection(server: server, channel: channel, client: client, activity: activity,
+                             dedicatedLoop: attempt.dedicatedLoop)
     }
 
     /// Never puts a Swift type name into the message.
@@ -165,8 +187,11 @@ public final class SSHConnection: RemoteConnection {
             // Citadel's method wrapper hands our delegate to NIOSSH once and answers the second
             // request itself with this error, so `DeferredAuthentication` never sees the refusal
             // (and its `refusal(of:available:)` is not reached). A refused key is `keyRejected`.
-            if case let .key(path, user) = login { return .keyRejected(path: path, user: user) }
-            return .authFailed
+            switch login {
+            case let .key(path, user): return .keyRejected(path: path, user: user)
+            case let .agent(name, user): return .agentKeyRejected(name: name, user: user)
+            case .password: return .authFailed
+            }
         case SSHClientError.unsupportedHostBasedAuthentication:
             return .authFailed
         case SSHClientError.unsupportedPasswordAuthentication:
@@ -235,8 +260,9 @@ public final class SSHConnection: RemoteConnection {
 
     /// A file system whose SFTP client is replaced after `recycleAfter` listings (tests lower it).
     func makeFileSystem(recycleAfter: Int = SFTPFileSystem.defaultRecycleAfter) -> SFTPFileSystem {
-        let client = clientBox
+        let client = clientBox, loop = dedicatedLoop
         return SFTPFileSystem(user: server.user, recycleAfter: recycleAfter) {
+            _ = loop  // the file system may outlive the connection object: keep its loop running
             // Citadel logs every SFTP request at `info`; keep it quiet (paths stay out of logs).
             var logger = client.value.logger
             logger.logLevel = .critical
@@ -249,7 +275,7 @@ public final class SSHConnection: RemoteConnection {
     /// SFTP file system stay open, and so they do after the shell exits. Closing the connection
     /// ends every shell opened on it.
     public func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell {
-        try await SSHShell.open(on: channel, cols: cols, rows: rows)
+        try await SSHShell.open(on: channel, cols: cols, rows: rows, keeping: dedicatedLoop)
     }
 
     /// How long `keepAlive` waits for the server's answer.
@@ -308,6 +334,28 @@ public final class SSHConnection: RemoteConnection {
 }
 
 struct ConnectionClosedEarly: Error {}
+
+/// A single-thread event loop of its own, for a connection that signs in with the SSH agent:
+/// NIOSSH waits for the signature on the event loop (see `AgentSigningKey`), and while the agent
+/// waits for the user's confirmation this blocks only this connection, never the shared loops.
+///
+/// Created by `SSHConnection.open` before the TCP connect. Held by everything that may still
+/// schedule work on the loop — the connect attempt (and through it the connection's pipeline),
+/// the connection, its file systems and shells — and shut down when the last of them lets go:
+/// after the channel has closed (the connection closes it at the latest when released), and
+/// never while a late call could still need the loop to fail cleanly.
+final class DedicatedEventLoop: Sendable {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+
+    var eventLoop: EventLoop { group.next() }
+
+    deinit {
+        // Possibly released on the loop itself, during the channel's teardown: shut down from
+        // elsewhere, once the teardown is over.
+        let group = group
+        DispatchQueue.global().async { group.shutdownGracefully { _ in } }
+    }
+}
 
 /// The time of the last bytes read from the server.
 final class ServerActivity: Sendable {
@@ -432,6 +480,8 @@ final class DeferredAuthentication: NIOSSHClientUserAuthenticationDelegate, Send
     enum Login: Sendable, Equatable {
         case password
         case key(path: String, user: String)
+        /// `keyName`: the agent key's display name.
+        case agent(keyName: String, user: String)
     }
 
     private let login: Login
@@ -458,6 +508,10 @@ final class DeferredAuthentication: NIOSSHClientUserAuthenticationDelegate, Send
         case let .key(path, user):
             available.contains(.publicKey)
                 ? .keyRejected(path: path, user: user)
+                : .authMethodNotOffered(method: .publicKey, offered: names(available))
+        case let .agent(name, user):
+            available.contains(.publicKey)
+                ? .agentKeyRejected(name: name, user: user)
                 : .authMethodNotOffered(method: .publicKey, offered: names(available))
         }
     }

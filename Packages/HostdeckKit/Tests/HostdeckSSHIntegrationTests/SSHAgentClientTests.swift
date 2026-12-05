@@ -7,61 +7,25 @@ import Testing
 /// The agent client against a real `ssh-agent` started per test; needs no stand.
 @Suite("SSHAgentClient", .english, .serialized)
 final class SSHAgentClientTests {
-    let dir: URL
-    var agent: Process?
+    let agent: TestAgent
+    var dir: URL { agent.dir }
 
     init() throws {
-        // Short path: a unix socket path must fit in sun_path (104 bytes).
-        dir = URL(fileURLWithPath: "/tmp/hd-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    }
-
-    deinit {
-        agent?.terminate()
-        agent?.waitUntilExit()
-        try? FileManager.default.removeItem(at: dir)
+        agent = try TestAgent()
     }
 
     private func run(_ tool: String, _ args: [String], socket: String? = nil) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = args
-        if let socket { process.environment = ["SSH_AUTH_SOCK": socket] }
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        try #require(process.terminationStatus == 0)
-        return String(decoding: data, as: UTF8.self)
+        try TestAgent.run(tool, args, socket: socket)
     }
 
     @discardableResult
     private func startAgent(in folder: URL? = nil) throws -> String {
-        let folder = folder ?? dir
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let socket = folder.appendingPathComponent("agent.sock").path
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-agent")
-        process.arguments = ["-D", "-a", socket]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        agent = process
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: socket) {
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        try #require(FileManager.default.fileExists(atPath: socket))
-        return socket
+        try agent.start(in: folder)
     }
 
     /// Generates a key, adds it to the agent and returns its public-key file path.
     private func addKey(_ name: String, _ args: [String], comment: String, socket: String) throws -> String {
-        let path = dir.appendingPathComponent(name).path
-        _ = try run("/usr/bin/ssh-keygen", ["-q", "-N", "", "-C", comment, "-f", path] + args)
-        _ = try run("/usr/bin/ssh-add", [path], socket: socket)
-        return path + ".pub"
+        try agent.addNewKey(name, args, comment: comment, socket: socket)
     }
 
     @Test func listsIdentities() throws {

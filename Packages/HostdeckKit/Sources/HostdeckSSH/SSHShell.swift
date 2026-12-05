@@ -28,15 +28,18 @@ public actor SSHShell: RemoteShell {
     private nonisolated let channel: Channel
     private nonisolated let parent: Channel
     private nonisolated let continuation: AsyncStream<[UInt8]>.Continuation
+    /// The connection's own event loop, if it has one: kept running while the shell exists.
+    private nonisolated let dedicatedLoop: DedicatedEventLoop?
 
     static var finishedMessage: String { loc("The terminal session has ended.") }
 
     private init(channel: Channel, parent: Channel, output: AsyncStream<[UInt8]>,
-                 continuation: AsyncStream<[UInt8]>.Continuation) {
+                 continuation: AsyncStream<[UInt8]>.Continuation, dedicatedLoop: DedicatedEventLoop?) {
         self.channel = channel
         self.parent = parent
         self.output = output
         self.continuation = continuation
+        self.dedicatedLoop = dedicatedLoop
     }
 
     deinit {
@@ -48,8 +51,9 @@ public actor SSHShell: RemoteShell {
 
     /// Opens a session channel on `parent` (the SSH connection's channel), requests a PTY and a
     /// shell, and returns once the server accepted both. `timeout` bounds the whole exchange.
-    static func open(on parent: Channel, cols: Int, rows: Int,
-                     timeout: Duration = .seconds(15)) async throws(RemoteError) -> SSHShell {
+    /// `dedicatedLoop`: the connection's own event loop, kept running as long as the shell.
+    static func open(on parent: Channel, cols: Int, rows: Int, timeout: Duration = .seconds(15),
+                     keeping dedicatedLoop: DedicatedEventLoop? = nil) async throws(RemoteError) -> SSHShell {
         guard parent.isActive else { throw .connectionLost }
 
         let (output, continuation) = AsyncStream.makeStream(of: [UInt8].self, bufferingPolicy: .unbounded)
@@ -65,7 +69,8 @@ public actor SSHShell: RemoteShell {
                 opening.abandon(.cancelled)
             }
             guard opening.finish() else { throw ShellChannelClosed() }  // abandoned just now
-            return SSHShell(channel: channel, parent: parent, output: output, continuation: continuation)
+            return SSHShell(channel: channel, parent: parent, output: output, continuation: continuation,
+                            dedicatedLoop: dedicatedLoop)
         } catch {
             opening.abandon(nil)  // closes the session channel; the connection and SFTP stay open
             continuation.finish()

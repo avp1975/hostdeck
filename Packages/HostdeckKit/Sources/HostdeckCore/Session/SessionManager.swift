@@ -48,6 +48,10 @@ public final class SessionManager {
     @ObservationIgnored public var showHiddenByDefault = false
     /// Parallel-file limit given to the transfers of each new session.
     @ObservationIgnored public var maxParallelTransfers = 3
+    /// The socket of the SSH agent that signs in servers using the agent, asked at each
+    /// connection attempt; set by the app from its settings.
+    @ObservationIgnored
+    public var agentSocketPath: @MainActor () -> String? = { ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"] }
 
     /// After a drop the tab reconnects by itself, never asking for secrets: at
     /// `autoReconnectDelay`, then at the times of `autoReconnectBackoff` after its first one
@@ -174,6 +178,7 @@ public final class SessionManager {
     /// the user is asked again with `retry: true` until success or cancel. A prompted
     /// secret with `remember` is saved only after a successful login.
     /// Non-interactive (auto-reconnect) never asks.
+    /// The SSH agent holds its own secrets: an agent server is never asked anything.
     func openConnection(server: Server, memorySecret: String?, secretRejected: Bool,
                         interactive: Bool) async -> OpenOutcome {
         let kind: SecretKind
@@ -185,6 +190,8 @@ public final class SessionManager {
         case .keyFile(let path):
             kind = .passphrase
             keyPath = path
+        case .agent:
+            return await openWithAgent(server)
         }
         let key = CredentialKey(serverID: server.id, kind: kind, identity: server.identity)
         func request(retry: Bool) -> SecretRequest {
@@ -241,6 +248,20 @@ public final class SessionManager {
                     return .failed(error, secretRejected: false)
                 }
             }
+        }
+    }
+
+    private func openWithAgent(_ server: Server) async -> OpenOutcome {
+        if Task.isCancelled { return .cancelled }
+        do {
+            let connection = try await factory.connect(
+                server, credentials: Credentials(agentSocketPath: agentSocketPath()), knownHosts: knownHosts,
+                decide: decideHostKey)
+            return .opened(connection, secret: nil)
+        } catch .cancelled {
+            return .cancelled
+        } catch {
+            return .failed(error, secretRejected: false)
         }
     }
 

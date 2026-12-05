@@ -299,6 +299,48 @@ import Testing
         #expect(manager.sessions.first?.state == .failed(error))
     }
 
+    @Test func agentServerAsksNoSecret() async throws {
+        let factory = FakeConnectionFactory()
+        let store = InMemoryCredentialStore()
+        let server = Server(name: "ag", host: "ag.example", user: "u", auth: .agent(publicKey: Data([1, 2, 3])))
+        // A stale secret under this server is not the agent's business.
+        try store.setSecret("stale", for: passwordKey(server))
+        let manager = makeManager(factory, store: store)
+        manager.agentSocketPath = { "/tmp/agent.sock" }
+        let script = SecretScript([("other", true)])
+        script.install(on: manager)
+
+        await manager.connect(server, forceNew: false)
+        #expect(script.requests.isEmpty)
+        #expect(factory.receivedCredentials.map(\.agentSocketPath) == ["/tmp/agent.sock"])
+        #expect(factory.receivedCredentials.allSatisfy { $0.password == nil && $0.passphrase == nil })
+        #expect(manager.sessions.first?.state == .connected)
+    }
+
+    @Test(arguments: [
+        RemoteError.agentKeyRejected(name: "work@laptop (ED25519)", user: "u"),
+        RemoteError.agentUnavailable(path: "/tmp/agent.sock"),
+        RemoteError.agentSignRefused,
+    ])
+    func agentFailureDoesNotAsk(_ error: RemoteError) async throws {
+        let factory = FakeConnectionFactory()
+        factory.fallback = .fail(error)
+        let manager = makeManager(factory)
+        let script = SecretScript([("other", true)])
+        script.install(on: manager)
+        let server = Server(name: "ag", host: "ag.example", user: "u", auth: .agent(publicKey: nil))
+
+        await manager.connect(server, forceNew: false)
+        #expect(script.requests.isEmpty)
+        #expect(factory.connectCount == 1)
+        #expect(manager.sessions.first?.state == .failed(error))
+    }
+
+    @Test func agentSocketPathDefaultsToEnvironment() {
+        let manager = makeManager(FakeConnectionFactory())
+        #expect(manager.agentSocketPath() == ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"])
+    }
+
     @Test func passphraseFlow() async throws {
         let factory = FakeConnectionFactory()
         factory.script(.fail(.passphraseRequired), .fail(.wrongPassphrase), .succeed)

@@ -22,6 +22,24 @@ import Testing
         #expect(try store.load() == t)
     }
 
+    /// Sign-in methods saved by earlier versions decode and encode as before; the agent method
+    /// round-trips with and without a chosen key.
+    @Test func authKindEncoding() throws {
+        let legacy: [(String, AuthKind)] = [
+            (#"{"password":{}}"#, .password),
+            (#"{"keyFile":{"path":"\/k"}}"#, .keyFile(path: "/k")),
+        ]
+        for (json, auth) in legacy {
+            #expect(try JSONDecoder().decode(AuthKind.self, from: Data(json.utf8)) == auth)
+            #expect(String(decoding: try JSONEncoder().encode(auth), as: UTF8.self) == json)
+        }
+        for auth in [AuthKind.agent(publicKey: nil), .agent(publicKey: Data([0, 1, 254, 255]))] {
+            #expect(try JSONDecoder().decode(AuthKind.self, from: JSONEncoder().encode(auth)) == auth)
+        }
+        #expect(String(decoding: try JSONEncoder().encode(AuthKind.agent(publicKey: nil)), as: UTF8.self)
+                == #"{"agent":{}}"#)
+    }
+
     @Test func missingFileLoadsEmptyTree() throws {
         let store = ServerStore(fileURL: tempURL())
         let t = try store.load()
