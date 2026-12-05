@@ -7,8 +7,11 @@ import Foundation
 ///   `CurrentDir=path` (as is), from Hostdeck's prompt hook (`ShellIntegration`) or from the
 ///   server's own setup. A path that is not absolute or holds control characters is ignored.
 /// - `isAtPrompt` is set only by an OSC 133 `A` mark (prompt start) carrying this session's token
-///   (`hostdeck=<token>`); a mark without it or with another token, a command start (`C`) and
-///   typing clear it. Folder reports leave it as it is. Without a token it is never set.
+///   (`hostdeck=<token>`); a command start (`C`), typing and a mark with another token clear it.
+///   A mark without any token never sets it, but leaves it set: the shell's own mark for the same
+///   prompt (fish 4, terminal integrations) is drawn after Hostdeck's, while output that could
+///   carry a mark (`cat` of a file) always follows typing or a `C`. Folder reports leave it as
+///   it is. Without a token it is never set.
 public struct TerminalFolderTracker: Sendable {
     private let token: String?
     public private(set) var folder: String?
@@ -60,8 +63,10 @@ public struct TerminalFolderTracker: Sendable {
         let fields = text.split(separator: ";", omittingEmptySubsequences: false)
         switch fields.first {
         case "A":
+            let keys = fields.dropFirst().filter { $0.hasPrefix("hostdeck=") }
+            if keys.isEmpty { return }  // unkeyed: never sets, keeps a prompt already reached
             let key = token.map { "hostdeck=\($0)" }
-            isAtPrompt = key.map { key in fields.dropFirst().contains { $0 == key } } ?? false
+            isAtPrompt = key.map { key in keys.contains { $0 == key } } ?? false
         case "C":
             isAtPrompt = false
         default:

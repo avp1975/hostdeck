@@ -56,10 +56,35 @@ import Testing
         var tracker = TerminalFolderTracker(token: token)
         osc(&tracker, 133, "A")
         #expect(!tracker.isAtPrompt)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        #expect(tracker.isAtPrompt)
-        // A mark anyone could print (`cat` of a file) ends Hostdeck's prompt.
+        osc(&tracker, 133, "C")
+        // A mark anyone could print (`cat` of a file) never starts Hostdeck's prompt.
         osc(&tracker, 133, "A")
+        #expect(!tracker.isAtPrompt)
+    }
+
+    /// The shell's own prompt mark (fish 4, terminal integrations) drawn after Hostdeck's.
+    @Test func unkeyedMarkAfterKeyedMarkKeepsPrompt() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        osc(&tracker, 133, "A;click_events=1")
+        #expect(tracker.isAtPrompt)
+        osc(&tracker, 133, "B")
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func unkeyedMarkAfterTypingStaysOff() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped()
+        osc(&tracker, 133, "A")
+        #expect(!tracker.isAtPrompt)
+    }
+
+    @Test func wrongTokenAfterCommandStaysOff() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        osc(&tracker, 133, "C")
+        osc(&tracker, 133, "A;hostdeck=fedcba9876543210")
         #expect(!tracker.isAtPrompt)
     }
 
