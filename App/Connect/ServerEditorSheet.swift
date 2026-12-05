@@ -1,5 +1,6 @@
 import AppKit
 import HostdeckCore
+import HostdeckSSH
 import SwiftUI
 
 /// Create or edit a saved server. The password goes to Keychain only, after the server
@@ -14,8 +15,15 @@ struct ServerEditorSheet: View {
     @State private var host: String
     @State private var port: Int
     @State private var user: String
-    @State private var usesKey: Bool
+    @State private var method: SignInMethod
     @State private var keyPath: String
+    /// The agent key to sign in with (its blob); nil = the agent's first key.
+    @State private var agentKey: Data?
+    @State private var agentKeys: [SSHAgentKey] = []
+    /// Why the agent's keys could not be listed; saving is still allowed.
+    @State private var agentProblem: String?
+    /// The chosen jump server. A saved id whose server is gone stays as it is until the picker is used.
+    @State private var jump: UUID?
     @State private var password = ""
     @State private var initialPath: String
     @State private var nameEncoding: NameEncoding
@@ -32,13 +40,19 @@ struct ServerEditorSheet: View {
         _host = State(initialValue: server.host)
         _port = State(initialValue: server.port)
         _user = State(initialValue: server.user)
-        if case .keyFile(let path) = server.auth {
-            _usesKey = State(initialValue: true)
-            _keyPath = State(initialValue: path)
-        } else {
-            _usesKey = State(initialValue: false)
+        switch server.auth {
+        case .password:
+            _method = State(initialValue: .password)
             _keyPath = State(initialValue: "")
+        case .keyFile(let path):
+            _method = State(initialValue: .keyFile)
+            _keyPath = State(initialValue: path)
+        case .agent(let key):
+            _method = State(initialValue: .agent)
+            _keyPath = State(initialValue: "")
+            _agentKey = State(initialValue: key)
         }
+        _jump = State(initialValue: server.jumpServerID)
         _initialPath = State(initialValue: server.initialPath ?? "")
         _nameEncoding = State(initialValue: server.nameEncoding ?? .auto)
         _parent = State(initialValue: request.parent)
@@ -86,13 +100,25 @@ struct ServerEditorSheet: View {
                 }
                 Section {
                     if proto.supportsKeyAuth {
-                        Picker("Sign-in method", selection: $usesKey) {
-                            Text("Password").tag(false)
-                            Text("Key").tag(true)
+                        Picker("Sign-in method", selection: $method) {
+                            Text("Password").tag(SignInMethod.password)
+                            Text("Key File").tag(SignInMethod.keyFile)
+                            Text("SSH Agent").tag(SignInMethod.agent)
                         }
                         .pickerStyle(.segmented)
                     }
-                    if logsInWithKey {
+                    if logsInWithAgent {
+                        Picker("Key", selection: $agentKey) {
+                            Text("First key in the agent").tag(Data?.none)
+                            if let saved = agentKey, !agentKeys.contains(where: { $0.blob == saved }) {
+                                Text("\(SSHAgentKey(blob: saved, comment: "").fingerprint) (not in the agent)")
+                                    .tag(Optional(saved))
+                            }
+                            ForEach(agentKeys, id: \.blob) { key in
+                                Text(key.displayName).help(key.fingerprint).tag(Optional(key.blob))
+                            }
+                        }
+                    } else if logsInWithKeyFile {
                         LabeledContent("Key file") {
                             HStack {
                                 TextField("Key file", text: $keyPath, prompt: Text("~/.ssh/id_ed25519"))
@@ -104,8 +130,12 @@ struct ServerEditorSheet: View {
                         SecureField("Password", text: $password, prompt: Text(request.isNew ? "" : String(localized: "Unchanged")))
                     }
                 } footer: {
-                    Text(authFooter)
-                        .formFooter()
+                    if logsInWithAgent {
+                        if let agentProblem { Text(agentProblem).formFooter(warning: true) }
+                    } else {
+                        Text(authFooter)
+                            .formFooter()
+                    }
                 }
                 Section {
                     TextField("Name", text: $name, prompt: Text(namePrompt))
@@ -121,6 +151,14 @@ struct ServerEditorSheet: View {
                             Text(item.path.joined(separator: " ▸ ")).tag(Optional(item.folder.id))
                         }
                     }
+                    if proto.supportsKeyAuth {
+                        Picker("Jump server", selection: jumpSelection) {
+                            Text("None").tag(UUID?.none)
+                            ForEach(jumpCandidates) { server in
+                                Text(server.displayName).tag(Optional(server.id))
+                            }
+                        }
+                    }
                     if proto != .sftp {
                         Picker("Name encoding", selection: $nameEncoding) {
                             ForEach(NameEncoding.allCases, id: \.self) { encoding in
@@ -132,6 +170,9 @@ struct ServerEditorSheet: View {
                     if nameNeedsHint {
                         Text("Remove the password from the name.")
                             .formFooter(warning: true)
+                    } else if proto.supportsKeyAuth, jumpSelection.wrappedValue != nil {
+                        Text("Hostdeck connects to this server through the jump server.")
+                            .formFooter()
                     }
                 }
             }
@@ -153,6 +194,7 @@ struct ServerEditorSheet: View {
         // A grouped form needs 500 points: narrower, it is clipped at both sides.
         .frame(width: 500)
         .onAppear { hostFocused = true }
+        .task(id: logsInWithAgent) { if logsInWithAgent { await loadAgentKeys() } }
         .alert(
             "Could not save the server",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } }),
@@ -179,8 +221,24 @@ struct ServerEditorSheet: View {
         s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private enum SignInMethod: Hashable {
+        case password, keyFile, agent
+    }
+
     /// FTP and FTPS always log in with a password; the key choice is kept for switching back.
-    private var logsInWithKey: Bool { usesKey && proto.supportsKeyAuth }
+    private var logsInWithKeyFile: Bool { method == .keyFile && proto.supportsKeyAuth }
+    private var logsInWithAgent: Bool { method == .agent && proto.supportsKeyAuth }
+
+    private var jumpCandidates: [Server] {
+        JumpChain.candidates(for: request.server, among: model.tree.allServers().map(\.server))
+    }
+
+    /// A saved id without a server (deleted since) shows as "None" and stays saved until the picker is used.
+    private var jumpSelection: Binding<UUID?> {
+        Binding(
+            get: { jumpCandidates.contains { $0.id == jump } ? jump : nil },
+            set: { jump = $0 })
+    }
 
     /// The protocol picker: the port follows the protocol while it holds the old default.
     private var protocolSelection: Binding<ServerProtocol> {
@@ -205,7 +263,7 @@ struct ServerEditorSheet: View {
 
     private var canSave: Bool {
         !nameNeedsHint && ServerAddress.isPlainHost(trimmed(host)) && !trimmed(user).isEmpty && (1...65535).contains(port)
-            && (!logsInWithKey || !trimmed(keyPath).isEmpty)
+            && (!logsInWithKeyFile || !trimmed(keyPath).isEmpty)
     }
 
     private var edited: Server {
@@ -216,9 +274,16 @@ struct ServerEditorSheet: View {
             host: trimmed(host),
             port: port,
             user: trimmed(user),
-            auth: logsInWithKey ? .keyFile(path: trimmed(keyPath)) : .password,
+            auth: editedAuth,
             initialPath: trimmed(initialPath).isEmpty ? nil : trimmed(initialPath),
-            nameEncoding: editedNameEncoding)
+            nameEncoding: editedNameEncoding,
+            jumpServerID: proto.supportsKeyAuth ? jump : nil)
+    }
+
+    private var editedAuth: AuthKind {
+        if logsInWithKeyFile { return .keyFile(path: trimmed(keyPath)) }
+        if logsInWithAgent { return .agent(publicKey: agentKey) }
+        return .password
     }
 
     /// None for SFTP. For FTP an untouched "Auto" keeps a missing value missing, so saving an
@@ -235,7 +300,7 @@ struct ServerEditorSheet: View {
     }
 
     private var authFooter: String {
-        if logsInWithKey {
+        if logsInWithKeyFile {
             return String(localized: "If the key is encrypted, its passphrase will be requested when connecting.")
         }
         if dropsStoredSecret, case .keyFile = request.server.auth {
@@ -277,7 +342,7 @@ struct ServerEditorSheet: View {
         if let path = address.path { initialPath = path }
         if let secret = address.password {
             password = secret
-            usesKey = false
+            method = .password
         }
         // The address pasted into Name has moved to the other fields; an empty Name stays empty
         // (the list then shows `user@host`).
@@ -304,13 +369,34 @@ struct ServerEditorSheet: View {
         // Return in "Host" may reach the default button before the field's own submit.
         recognizeAddress(in: host)
         guard canSave else { return }
-        switch model.saveServer(edited, parent: parent, password: logsInWithKey ? "" : password, request: request) {
+        switch model.saveServer(edited, parent: parent, password: logsInWithKeyFile || logsInWithAgent ? "" : password, request: request) {
         case .saved:
             model.sheet = nil
         case .savedWithoutPassword(let text):
             warning = text
         case .failed(let text):
             error = text
+        }
+    }
+
+    /// Lists the keys of the agent chosen in Settings, off the main thread (the agent may wait for
+    /// an unlock). A failure is shown under the picker; saving stays possible.
+    private func loadAgentKeys() async {
+        let choice = model.preferences.sshAgent
+        let result: Result<[SSHAgentKey], RemoteError> = await Task.detached { () -> Result<[SSHAgentKey], RemoteError> in
+            let socket = choice.socketPath(
+                home: NSHomeDirectory(), environment: ProcessInfo.processInfo.environment,
+                launchctlSocket: AppModel.launchdAgentSocket)
+            guard let socket else { return .failure(.agentUnavailable(path: "SSH_AUTH_SOCK")) }
+            do throws(RemoteError) { return .success(try SSHAgentClient(socketPath: socket).identities()) } catch { return .failure(error) }
+        }.value
+        switch result {
+        case .success(let keys):
+            agentKeys = keys
+            agentProblem = nil
+        case .failure(let error):
+            agentKeys = []
+            agentProblem = error.userMessage
         }
     }
 
@@ -335,6 +421,7 @@ private extension Text {
     func formFooter(warning: Bool = false) -> some View {
         font(.caption)
             .foregroundStyle(warning ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

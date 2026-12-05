@@ -15,7 +15,7 @@ struct SettingsView: View {
             TerminalSettingsView()
                 .tabItem { Label("Terminal", systemImage: "terminal") }
             SSHConfigSettingsView()
-                .tabItem { Label("SSH Config", systemImage: "doc.text") }
+                .tabItem { Label("SSH", systemImage: "key") }
         }
         .frame(width: 460)
     }

@@ -11,6 +11,16 @@
         }
       }
     },
+    "%@ (not in the agent)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (немає в агенті)"
+          }
+        }
+      }
+    },
     "%@ copy" : {
       "localizations" : {
         "uk" : {
@@ -357,6 +367,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld × %lld пікс. · %@"
+          }
+        }
+      }
+    },
+    "/path/to/agent.sock" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/path/to/agent.sock"
           }
         }
       }
@@ -1083,6 +1103,16 @@
         }
       }
     },
+    "Custom…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Інший…"
+          }
+        }
+      }
+    },
     "Default Application" : {
       "localizations" : {
         "uk" : {
@@ -1495,6 +1525,16 @@
         }
       }
     },
+    "First key in the agent" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перший ключ в агенті"
+          }
+        }
+      }
+    },
     "Folder is empty" : {
       "localizations" : {
         "uk" : {
@@ -1655,6 +1695,16 @@
         }
       }
     },
+    "Hostdeck connects to this server through the jump server." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hostdeck підключається до цього сервера через проміжний сервер."
+          }
+        }
+      }
+    },
     "If the key is encrypted, its passphrase will be requested when connecting." : {
       "localizations" : {
         "uk" : {
@@ -1695,6 +1745,16 @@
         }
       }
     },
+    "Jump server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проміжний сервер"
+          }
+        }
+      }
+    },
     "Keep Both" : {
       "localizations" : {
         "uk" : {
@@ -1716,6 +1776,16 @@
       }
     },
     "Key file" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл ключа"
+          }
+        }
+      }
+    },
+    "Key File" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
@@ -2021,6 +2091,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Немає передавань"
+          }
+        }
+      }
+    },
+    "None" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає"
           }
         }
       }
@@ -2625,6 +2705,16 @@
         }
       }
     },
+    "Socket path" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шлях до сокета"
+          }
+        }
+      }
+    },
     "Special File" : {
       "localizations" : {
         "uk" : {
@@ -2655,6 +2745,36 @@
         }
       }
     },
+    "SSH" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSH"
+          }
+        }
+      }
+    },
+    "SSH Agent" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSH-агент"
+          }
+        }
+      }
+    },
+    "SSH agent" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSH-агент"
+          }
+        }
+      }
+    },
     "Start folder" : {
       "localizations" : {
         "uk" : {
@@ -2681,6 +2801,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Зупинити передавання"
+          }
+        }
+      }
+    },
+    "System" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний"
           }
         }
       }
