@@ -36,6 +36,15 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     case authMethodNotOffered(method: LoginMethod, offered: [String])
     /// The server offers publickey but did not accept this key for this user.
     case keyRejected(path: String, user: String)
+    /// No SSH agent answers at the socket `path`.
+    case agentUnavailable(path: String)
+    case agentHasNoKeys
+    /// The key chosen for the server is not in the agent.
+    case agentKeyMissing(name: String)
+    /// The agent declined to sign (cancelled prompt, locked or refused).
+    case agentSignRefused
+    /// The server offers publickey but did not accept this agent key for this user.
+    case agentKeyRejected(name: String, user: String)
     case passphraseRequired
     case wrongPassphrase
     case unsupportedKeyType(String)
@@ -70,6 +79,12 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
         case let .authMethodNotOffered(method, offered):
             Self.authMethodMessage(method, offered: offered)
         case let .keyRejected(path, user): loc("The server did not accept the key \(path) for user \(user).")
+        case let .agentUnavailable(path): loc("The SSH agent is not running at \(path). Choose the agent in Settings → SSH.")
+        case .agentHasNoKeys: loc("The SSH agent has no keys. Add one with ssh-add.")
+        case let .agentKeyMissing(name): loc("The key \(name) is not in the SSH agent.")
+        case .agentSignRefused: loc("The SSH agent did not sign in (the request was cancelled or refused).")
+        case let .agentKeyRejected(name, user):
+            loc("The server did not accept the key \(name) for user \(user). Choose another key in the server settings.")
         case .passphraseRequired: loc("The key is encrypted — a passphrase is required.")
         case .wrongPassphrase: loc("Incorrect key passphrase.")
         case let .unsupportedKeyType(name): loc("\(name) keys are not supported. Use ed25519, ECDSA or RSA.")

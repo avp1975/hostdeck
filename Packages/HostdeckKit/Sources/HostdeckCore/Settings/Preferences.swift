@@ -94,6 +94,11 @@ public final class Preferences {
         didSet { defaults.set(sshConfigAutoImportDone, forKey: Key.sshConfigAutoImportDone) }
     }
 
+    /// The agent that signs in for servers using the SSH agent.
+    public var sshAgent: SSHAgentChoice {
+        didSet { defaults.set(try? JSONEncoder().encode(sshAgent), forKey: Key.sshAgent) }
+    }
+
     /// The chosen app, nil when none is set or it no longer exists on disk.
     public var openWithAppURL: URL? {
         guard let path = openWithAppPath, FileManager.default.fileExists(atPath: path) else { return nil }
@@ -118,6 +123,8 @@ public final class Preferences {
         terminalFontSize = defaults.object(forKey: Key.terminalFontSize) == nil
             ? Self.defaultTerminalFontSize : Self.clamp(defaults.double(forKey: Key.terminalFontSize))
         sshConfigAutoImportDone = defaults.bool(forKey: Key.sshConfigAutoImportDone)
+        sshAgent = defaults.data(forKey: Key.sshAgent)
+            .flatMap { try? JSONDecoder().decode(SSHAgentChoice.self, from: $0) } ?? .system
     }
 
     private static func conflict(_ key: String, in defaults: UserDefaults) -> ConflictAction {
@@ -154,6 +161,7 @@ public final class Preferences {
         static let openWithApp = "settings.openWithApp"
         static let terminalFontName = "settings.terminalFontName"
         static let terminalFontSize = "settings.terminalFontSize"
+        static let sshAgent = "settings.sshAgent"
         static let sshConfigAutoImportDone = "sshConfig.autoImportDone"
     }
 }
