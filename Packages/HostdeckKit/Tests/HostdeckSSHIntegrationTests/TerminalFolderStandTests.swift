@@ -80,6 +80,64 @@ final class TerminalFolderStandTests {
         await connection.close()
     }
 
+    /// bash 5.1+ runs every element of a `PROMPT_COMMAND` array; bash-preexec uses the array or the
+    /// string form depending on its version. In both, its `__bp_interactive_mode` (which arms the
+    /// DEBUG trap for the next command) must stay last, and the user's hook must see `$?`.
+    @Test(arguments: [
+        #"PROMPT_COMMAND=$'__bp_precmd_invoke_cmd\nuser_status\n__bp_interactive_mode'"#,
+        "PROMPT_COMMAND=(__bp_precmd_invoke_cmd user_status __bp_interactive_mode)",
+    ])
+    func bashPreexecSeesTheRealCommandOnStand(_ promptCommand: String) async throws {
+        let connection = try await connect()
+        let shell = try await connection.openShell(cols: 200, rows: 24)
+        let output = ShellOutput(shell.output)
+        let token = ShellIntegration.makeToken()
+        // A minimal bash-preexec, as a .bashrc would have installed it.
+        let prelude = """
+            __bp_armed=; __bp_interactive_mode() { __bp_armed=on; }; __bp_precmd_invoke_cmd() { return $?; }
+            __bp_preexec() { [[ -n $__bp_armed ]] || return; __bp_armed=; printf 'PREEXEC[%s]\\n' "$BASH_COMMAND"; }
+            user_status() { printf 'STATUS=%s\\n' "$?"; }; trap __bp_preexec DEBUG
+            \(promptCommand)
+
+            """
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: "/tmp", setup: ShellIntegration.setupLine(.bash, token: token)))
+        try await shell.write(Array((prelude + line).utf8))
+        #expect(await output.wait { _ in Self.tracker(output, token).isAtPrompt }, "\(output.text)")
+        try await shell.write(Array("false\necho real\n".utf8))
+        #expect(await output.waitForLine("real"), "\(output.lines)")
+        #expect(await output.waitForLine("PREEXEC[false]"), "\(output.lines)")
+        #expect(await output.waitForLine("PREEXEC[echo real]"), "\(output.lines)")
+        #expect(await output.waitForLine("STATUS=1"), "\(output.lines)")
+        #expect(!output.lines.contains { $0.hasPrefix("PREEXEC[printf") }, "\(output.lines)")
+        #expect(Self.tracker(output, token).folder == "/tmp")
+        await shell.close()
+        await connection.close()
+    }
+
+    @Test func bashReadonlyPromptCommandOnStand() async throws {
+        let connection = try await connect()
+        let shell = try await connection.openShell(cols: 200, rows: 24)
+        let output = ShellOutput(shell.output)
+        let token = ShellIntegration.makeToken()
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: "/config/fixtures/it's dir", setup: ShellIntegration.setupLine(.bash, token: token)))
+        try await shell.write(Array("audit() { :; }; readonly PROMPT_COMMAND=(audit audit)\n".utf8))
+        try await shell.write(Array(line.utf8))
+        try await shell.write(Array(#"printf 'PWD=[%s]\n' "$PWD""#.utf8) + [0x0A])
+        #expect(await output.waitForLine("PWD=[/config/fixtures/it's dir]"), "\(output.lines)")
+        #expect(!output.text.contains("readonly variable"), "\(output.text)")
+        #expect(Self.tracker(output, token).folder == nil)
+        await shell.close()
+        await connection.close()
+    }
+
+    private static func tracker(_ output: ShellOutput, _ token: String) -> TerminalFolderTracker {
+        var tracker = TerminalFolderTracker(token: token)
+        for (code, payload) in oscs(in: output.bytesSoFar) { tracker.handleOSC(code: code, payload: payload) }
+        return tracker
+    }
+
     /// OSC sequences (`ESC ] code ; payload BEL` or `… ESC \`) in raw terminal output.
     private static func oscs(in bytes: [UInt8]) -> [(Int, ArraySlice<UInt8>)] {
         var result: [(Int, ArraySlice<UInt8>)] = []

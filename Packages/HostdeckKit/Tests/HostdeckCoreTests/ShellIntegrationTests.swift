@@ -103,6 +103,60 @@ import Testing
         #expect(saved.contains("echo after"))
     }
 
+    /// Audit setups make `PROMPT_COMMAND` read-only: there is no tracking, but the rest of the line
+    /// (`cd`, `clear`, the history clean-up) still runs, and no error shows.
+    @Test func bashReadonlyPromptCommandStillEntersFolder() throws {
+        let dir = try TempDir()
+        let folder = dir.url.appendingPathComponent("it's").path
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+        let history = dir.url.appendingPathComponent("history")
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: folder, setup: ShellIntegration.setupLine(.bash, token: Self.token)))
+        let rc = #"readonly PROMPT_COMMAND='printf "AUDIT\n"'"# + "\n"
+        let run = try LocalShell.bash.run(rc + line + #"printf 'PWD=[%s]\n' "$PWD""# + "\nexit\n", in: dir,
+                                          environment: ["HISTCONTROL": "", "HISTFILE": history.path])
+        #expect(run.tracker(token: Self.token).folder == nil)
+        #expect(run.visibleText.contains("PWD=[\(folder)]"), "\(run.visibleText)")
+        #expect(run.visibleText.contains("AUDIT"))  // the server's own prompt command is untouched
+        #expect(String(decoding: run.output, as: UTF8.self).contains("\u{1B}[H"))  // clear ran
+        #expect(!run.errorText.contains("readonly variable"), "\(run.errorText)")
+        #expect(run.errors.isEmpty, "\(run.errors)")
+        #expect(!(try String(contentsOf: history, encoding: .utf8)).contains("hostdeck"))
+    }
+
+    /// bash-preexec (atuin, iTerm2's shell integration…) arms its DEBUG trap with
+    /// `__bp_interactive_mode`, the last prompt command: the hook must run before it, or the trap
+    /// fires for the hook instead of the next real command. The user's hooks still see `$?`.
+    @Test func bashPreexecSeesTheRealCommand() throws {
+        let dir = try TempDir()
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: dir.path, setup: ShellIntegration.setupLine(.bash, token: Self.token)))
+        let run = try LocalShell.bash.run(Self.bashPreexecSimulation + line + "false\necho real\nexit\n", in: dir,
+                                          environment: ["PROMPT_COMMAND": Self.userStatusHook])
+        let tracker = run.tracker(token: Self.token)
+        #expect(tracker.folder == dir.path)
+        #expect(tracker.isAtPrompt)
+        let text = run.visibleText
+        #expect(text.contains("PREEXEC[false]"), "\(text)")
+        #expect(text.contains("PREEXEC[echo real]"), "\(text)")
+        #expect(!text.contains("PREEXEC[printf"), "\(text)")
+        #expect(text.contains("STATUS=1"), "\(text)")  // after `false`
+        #expect(run.errors.isEmpty, "\(run.errors)")
+    }
+
+    /// The user's own prompt command: prints the status it sees.
+    static let userStatusHook = #"printf 'STATUS=%s\n' "$?""#
+
+    /// A minimal bash-preexec as its install leaves it: `PROMPT_COMMAND` starts with
+    /// `__bp_precmd_invoke_cmd` and ends with `__bp_interactive_mode`, which arms a DEBUG trap that
+    /// reports the next command once. Typed lines, as a .bashrc would have run them.
+    static let bashPreexecSimulation = """
+        __bp_armed=; __bp_interactive_mode() { __bp_armed=on; }; __bp_precmd_invoke_cmd() { return $?; }
+        __bp_preexec() { [[ -n $__bp_armed ]] || return; __bp_armed=; printf 'PREEXEC[%s]\\n' "$BASH_COMMAND"; }; trap __bp_preexec DEBUG
+        PROMPT_COMMAND=$'__bp_precmd_invoke_cmd\\n'"$PROMPT_COMMAND"$'\\n__bp_interactive_mode'
+
+        """
+
     // MARK: zsh
 
     @Test(arguments: folderNames)

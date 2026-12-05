@@ -29,11 +29,12 @@ public enum ShellIntegration {
 
     /// One line (no newline or control characters; it goes after a leading space, see
     /// `RemoteShellCommand.openingLine`), adding the hook to what the user's startup files set up:
-    /// - bash: appended to `PROMPT_COMMAND` on a new line of its own (for an array, bash 5.1+, of
-    ///   its first element, so the hook still runs among the prompt commands, before ones that
-    ///   mark the start of the next command line such as bash-preexec's). The line then deletes
-    ///   its own history entry when the shell recorded it (`HISTCONTROL` without `ignorespace`),
-    ///   found by the token so that no other entry can go.
+    /// - bash: the hook is text added to `PROMPT_COMMAND` (not a function, so a child bash that
+    ///   inherits an exported PROMPT_COMMAND runs it too instead of failing), after the user's
+    ///   commands and before bash-preexec's trailing `__bp_interactive_mode`; a read-only
+    ///   PROMPT_COMMAND is left alone without an error. The line then deletes its own history
+    ///   entry when the shell recorded it (`HISTCONTROL` without `ignorespace`), found by the
+    ///   token so that no other entry can go.
     /// - zsh: a function added to `precmd_functions`.
     /// - fish: a function on the `fish_prompt` event.
     /// `token` must be hex digits (`makeToken`): it is written into shell code unquoted.
@@ -41,14 +42,27 @@ public enum ShellIntegration {
         precondition(isHex(token), "the token must be hex digits")
         switch kind {
         case .bash:
-            // The hook is text in PROMPT_COMMAND, not a function: a child bash that inherits an
-            // exported PROMPT_COMMAND runs it as well instead of failing on a missing function.
-            // `${…-}` for `set -u`; `$((…))` takes the entry number off `history 1`'s line.
             let hook = #"printf "\033]1337;CurrentDir=%s\007\033]133;A;hostdeck=\#(token)\007" "$PWD""#
-            return #"PROMPT_COMMAND="${PROMPT_COMMAND-}"$'\n''\#(hook)'; "#
+            // An array (run element by element since bash 5.1): the hook becomes an element of
+            // its own. A string (or an array of one, which older bash also runs): a line of its
+            // own. Either way after the user's commands, so they still see `$?`, but before a
+            // trailing `__bp_interactive_mode`, which arms bash-preexec's DEBUG trap for the next
+            // command line. `eval`/`printf -v` fail quietly on a read-only PROMPT_COMMAND (a
+            // plain assignment would stop the whole line, its `cd` included). `${…+x}` before
+            // `${#…[@]}`, which `set -u` rejects for an unset variable.
+            return #"__hostdeck_c='\#(hook)'; "#
+                + #"if ((BASH_VERSINFO[0]*100+BASH_VERSINFO[1]>500)) && [[ ${PROMPT_COMMAND+x} ]] && "#
+                + #"__hostdeck_p=("${PROMPT_COMMAND[@]}") && ((${#__hostdeck_p[@]}>1)); then "#
+                + #"__hostdeck_n=${#__hostdeck_p[@]}; "#
+                + #"[[ ${__hostdeck_p[__hostdeck_n-1]} == __bp_interactive_mode ]] || __hostdeck_n=$((__hostdeck_n+1)); "#
+                + #"eval 'PROMPT_COMMAND=("${__hostdeck_p[@]:0:__hostdeck_n-1}" "$__hostdeck_c" "${__hostdeck_p[@]:__hostdeck_n-1}")' 2>/dev/null; "#
+                + #"else __hostdeck_p=${PROMPT_COMMAND-}; __hostdeck_q=${__hostdeck_p%__bp_interactive_mode}; "#
+                + #"printf -v PROMPT_COMMAND '%s\n%s\n%s' "$__hostdeck_q" "$__hostdeck_c" "${__hostdeck_p#"$__hostdeck_q"}" 2>/dev/null; fi; "#
+                // The line's own history entry, found by the token (`$HISTCMD` is off by one in
+                // bash 3.2); its number is taken off `history 1`'s line.
                 + #"__hostdeck_h=$(HISTTIMEFORMAT= history 1); "#
                 + #"[[ $__hostdeck_h == *hostdeck=\#(token)* ]] && history -d $((${__hostdeck_h%%[^0-9 ]*})); "#
-                + "unset __hostdeck_h"
+                + "unset __hostdeck_c __hostdeck_p __hostdeck_n __hostdeck_q __hostdeck_h"
         case .zsh:
             return #"__hostdeck_prompt() { printf '\033]1337;CurrentDir=%s\007\033]133;A;hostdeck=\#(token)\007' "$PWD"; }; "#
                 + "precmd_functions+=(__hostdeck_prompt)"
