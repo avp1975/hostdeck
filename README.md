@@ -4,6 +4,8 @@ Hostdeck is a native macOS client for SFTP, FTP and FTPS with an integrated SSH 
 
 Requires macOS 15 or later. Universal binary (Apple silicon and Intel).
 
+Website: [hostdeck.didyk.pp.ua](https://hostdeck.didyk.pp.ua/) (English and Ukrainian).
+
 ![Hostdeck main window](assets/screenshots/main.png)
 
 ## Features

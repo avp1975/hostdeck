@@ -1,0 +1,45 @@
+# Publishes the landing page to GitHub Pages. The site lives on the `site` branch (public/);
+# this file is the same on `site` and on `main`:
+# - on `site` it runs on every push, so a site change goes live;
+# - on `main` it runs when a release is published (GitHub takes a release's workflow
+#   from the tagged commit), so the live site follows releases without a site commit.
+# Before each deploy the latest release's version, .dmg size and date are written into the pages.
+name: Pages
+
+on:
+  push:
+    branches: [site]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # Always the site as it is on the site branch, also when a release tag triggered the run.
+      - uses: actions/checkout@v4
+        with:
+          ref: site
+      - name: Write the latest release into the pages
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/site-release-facts.py --latest
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - id: deployment
+        uses: actions/deploy-pages@v4
