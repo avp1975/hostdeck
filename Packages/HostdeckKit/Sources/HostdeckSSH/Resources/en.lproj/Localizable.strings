@@ -3,7 +3,7 @@
 "Could not agree on SSH encryption algorithms with the server." = "Could not agree on SSH encryption algorithms with the server.";
 "Could not connect to the server." = "Could not connect to the server.";
 "Could not open the terminal." = "Could not open the terminal.";
-"Could not parse the key file (ed25519, ECDSA and RSA keys are supported)." = "Could not parse the key file (ed25519 and RSA keys are supported).";
+"Could not parse the key file (ed25519, ECDSA and RSA keys are supported)." = "Could not parse the key file (ed25519, ECDSA and RSA keys are supported).";
 "Could not parse the key file." = "Could not parse the key file.";
 "Could not save the server key to known_hosts: %@" = "Could not save the server key to known_hosts: %@";
 "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>." = "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>.";
