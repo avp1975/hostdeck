@@ -94,6 +94,12 @@ public final class Preferences {
         didSet { defaults.set(sshConfigAutoImportDone, forKey: Key.sshConfigAutoImportDone) }
     }
 
+    /// Whether new terminals get the prompt hook that reports the shell's folder (bash, zsh and
+    /// fish). Off: nothing is typed; folders the server reports by itself are still taken.
+    public var trackTerminalFolder: Bool {
+        didSet { defaults.set(trackTerminalFolder, forKey: Key.trackTerminalFolder) }
+    }
+
     /// The agent that signs in for servers using the SSH agent.
     public var sshAgent: SSHAgentChoice {
         didSet { defaults.set(try? JSONEncoder().encode(sshAgent), forKey: Key.sshAgent) }
@@ -123,6 +129,7 @@ public final class Preferences {
         terminalFontSize = defaults.object(forKey: Key.terminalFontSize) == nil
             ? Self.defaultTerminalFontSize : Self.clamp(defaults.double(forKey: Key.terminalFontSize))
         sshConfigAutoImportDone = defaults.bool(forKey: Key.sshConfigAutoImportDone)
+        trackTerminalFolder = defaults.object(forKey: Key.trackTerminalFolder) as? Bool ?? true
         sshAgent = defaults.data(forKey: Key.sshAgent)
             .flatMap { try? JSONDecoder().decode(SSHAgentChoice.self, from: $0) } ?? .system
     }
@@ -162,6 +169,7 @@ public final class Preferences {
         static let terminalFontName = "settings.terminalFontName"
         static let terminalFontSize = "settings.terminalFontSize"
         static let sshAgent = "settings.sshAgent"
+        static let trackTerminalFolder = "settings.trackTerminalFolder"
         static let sshConfigAutoImportDone = "sshConfig.autoImportDone"
     }
 }

@@ -23,6 +23,7 @@ import Testing
             #expect(p.terminalFontName == nil)
             #expect(p.terminalFontSize == 12)
             #expect(p.sshConfigAutoImportDone == false)
+            #expect(p.trackTerminalFolder)
         }
     }
 
@@ -39,6 +40,7 @@ import Testing
             p.terminalFontName = "Menlo-Regular"
             p.terminalFontSize = 15
             p.sshConfigAutoImportDone = true
+            p.trackTerminalFolder = false
             #expect(suite.bool(forKey: "settings.showHiddenFiles"))
             #expect(suite.string(forKey: "settings.conflictAction.download") == "replace")
             #expect(suite.string(forKey: "settings.conflictAction.upload") == "keepBoth")
@@ -49,6 +51,7 @@ import Testing
             #expect(suite.string(forKey: "settings.terminalFontName") == "Menlo-Regular")
             #expect(suite.double(forKey: "settings.terminalFontSize") == 15)
             #expect(suite.bool(forKey: "sshConfig.autoImportDone"))
+            #expect(suite.object(forKey: "settings.trackTerminalFolder") as? Bool == false)
 
             let q = Preferences(defaults: suite)
             #expect(q.showHiddenFiles)
@@ -61,6 +64,7 @@ import Testing
             #expect(q.terminalFontName == "Menlo-Regular")
             #expect(q.terminalFontSize == 15)
             #expect(q.sshConfigAutoImportDone)
+            #expect(!q.trackTerminalFolder)
 
             q.openWithAppPath = nil
             q.terminalFontName = nil

@@ -386,6 +386,34 @@ public final class SSHConnection: RemoteConnection {
         try await SSHShell.open(on: channel, cols: cols, rows: rows, keeping: dedicatedLoop)
     }
 
+    /// How long `runCommand` waits for the command to finish.
+    public static let runCommandTimeout: Duration = .seconds(5)
+    /// The most standard output `runCommand` takes, in bytes; more is an error.
+    public static let runCommandOutputLimit = 4096
+
+    /// Runs `command` (`exec`, no PTY) in its own session channel on this connection and returns
+    /// its standard output (lossy UTF-8); standard error is dropped. Throws `.timeout` after
+    /// `runCommandTimeout`, and `.other` when the command fails (non-zero exit), writes more than
+    /// `runCommandOutputLimit` bytes or the server refuses the channel. A command left behind by
+    /// the timeout ends with the connection at the latest.
+    public func runCommand(_ command: String) async throws(RemoteError) -> String {
+        try await runCommand(command, timeout: Self.runCommandTimeout)
+    }
+
+    func runCommand(_ command: String, timeout: Duration) async throws(RemoteError) -> String {
+        guard channel.isActive else { throw .connectionLost }
+        let client = clientBox, channel = channel
+        return try await Deadline.run(timeout) { () async throws(RemoteError) -> String in
+            do {
+                let output = try await client.value.executeCommand(
+                    command, maxResponseSize: Self.runCommandOutputLimit, mergeStreams: false, inShell: false)
+                return String(buffer: output)
+            } catch {
+                throw channel.isActive ? .other(loc("The server did not run the command.")) : .connectionLost
+            }
+        }
+    }
+
     /// How long `keepAlive` waits for the server's answer.
     public static let keepAliveTimeout: Duration = .seconds(15)
 
@@ -532,18 +560,18 @@ final class ActivityRecorder: ChannelInboundHandler, Sendable {
 /// Runs an operation with a deadline and returns as soon as either ends, without waiting for
 /// the operation (a NIO future cannot be cancelled; it is cancelled cooperatively and left
 /// behind). The caller's cancellation gives `.cancelled` at once.
-final class Deadline: Sendable {
+final class Deadline<Value: Sendable>: Sendable {
     private struct State {
-        var continuation: CheckedContinuation<Result<Void, RemoteError>, Never>?
-        var result: Result<Void, RemoteError>?
+        var continuation: CheckedContinuation<Result<Value, RemoteError>, Never>?
+        var result: Result<Value, RemoteError>?
         var tasks: [Task<Void, Never>] = []
     }
 
     private let state = Mutex(State())
 
     static func run(
-        _ timeout: Duration, _ operation: @escaping @Sendable () async throws(RemoteError) -> Void
-    ) async throws(RemoteError) {
+        _ timeout: Duration, _ operation: @escaping @Sendable () async throws(RemoteError) -> Value
+    ) async throws(RemoteError) -> Value {
         let deadline = Deadline()
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -552,17 +580,16 @@ final class Deadline: Sendable {
         } onCancel: {
             deadline.finish(.failure(.cancelled))
         }
-        try result.get()
+        return try result.get()
     }
 
     private func start(
-        _ continuation: CheckedContinuation<Result<Void, RemoteError>, Never>, timeout: Duration,
-        _ operation: @escaping @Sendable () async throws(RemoteError) -> Void
+        _ continuation: CheckedContinuation<Result<Value, RemoteError>, Never>, timeout: Duration,
+        _ operation: @escaping @Sendable () async throws(RemoteError) -> Value
     ) {
         let work = Task {
             do throws(RemoteError) {
-                try await operation()
-                finish(.success(()))
+                finish(.success(try await operation()))
             } catch {
                 finish(.failure(error))
             }
@@ -571,7 +598,7 @@ final class Deadline: Sendable {
             do { try await Task.sleep(for: timeout) } catch { return }
             finish(.failure(.timeout))
         }
-        let early = state.withLock { state -> Result<Void, RemoteError>? in
+        let early = state.withLock { state -> Result<Value, RemoteError>? in
             if let result = state.result { return result }  // finished (or cancelled) already
             state.continuation = continuation
             state.tasks = [work, timer]
@@ -585,10 +612,10 @@ final class Deadline: Sendable {
     }
 
     /// The first call wins; it stops the other task and resumes the waiting caller.
-    private func finish(_ result: Result<Void, RemoteError>) {
+    private func finish(_ result: Result<Value, RemoteError>) {
         let (continuation, tasks) = state.withLock { state in
             guard state.result == nil else {
-                return (CheckedContinuation<Result<Void, RemoteError>, Never>?.none, [Task<Void, Never>]())
+                return (CheckedContinuation<Result<Value, RemoteError>, Never>?.none, [Task<Void, Never>]())
             }
             state.result = result
             defer {

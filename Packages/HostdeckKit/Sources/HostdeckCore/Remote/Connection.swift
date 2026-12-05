@@ -27,6 +27,8 @@ public protocol RemoteConnection: AnyObject, Sendable {
     /// turn. Defaults to `transferFileSystem()`.
     func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem
     func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell
+    /// Runs `command` in its own session channel and returns its standard output.
+    func runCommand(_ command: String) async throws(RemoteError) -> String
     /// One light request that the server must answer (keeps an idle connection alive and tells
     /// a dead one apart). Throws `.timeout` when the server does not answer in time.
     func keepAlive() async throws(RemoteError)
@@ -42,6 +44,11 @@ extension RemoteConnection {
     /// SFTP opens a channel per file: nothing to queue behind.
     public func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem {
         try await transferFileSystem()
+    }
+
+    /// Connections without commands (FTP) refuse, as they refuse a terminal.
+    public func runCommand(_ command: String) async throws(RemoteError) -> String {
+        throw .shellUnavailable(reason: ServerProtocol.terminalUnsupportedReason)
     }
 }
 

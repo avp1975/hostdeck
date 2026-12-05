@@ -15,6 +15,7 @@
 "The key encryption “%@” is not supported. Re-encrypt the key: ssh-keygen -p -f <file>." = "Шифрування ключа «%@» не підтримується. Зашифруйте ключ повторно: ssh-keygen -p -f <файл>.";
 "The path “%@” is not absolute — the operation was not performed." = "Шлях «%@» не абсолютний — операцію не виконано.";
 "The server did not open an SFTP session." = "Сервер не відкрив сеанс SFTP.";
+"The server did not run the command." = "Сервер не виконав команду.";
 "The server does not allow connections through it (AllowTcpForwarding)." = "Сервер не дозволяє з’єднань через себе (AllowTcpForwarding).";
 "The terminal session has ended." = "Сеанс термінала завершено.";
 "pseudo-terminal (PTY) allocation is not allowed" = "виділення псевдотермінала (PTY) заборонено";

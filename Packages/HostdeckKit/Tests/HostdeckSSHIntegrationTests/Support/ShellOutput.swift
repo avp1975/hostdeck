@@ -23,6 +23,9 @@ final class ShellOutput: @unchecked Sendable {
 
     var finished: Bool { lock.withLock { isFinished } }
 
+    /// Everything so far, as received.
+    var bytesSoFar: [UInt8] { lock.withLock { bytes } }
+
     /// Everything so far, decoded leniently.
     var text: String { lock.withLock { String(decoding: bytes, as: UTF8.self) } }
 
