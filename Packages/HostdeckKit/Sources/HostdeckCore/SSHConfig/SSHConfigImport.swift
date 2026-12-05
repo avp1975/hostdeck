@@ -1,18 +1,47 @@
 import Foundation
 
+/// Why an entry of the OpenSSH config was not imported.
+public enum SSHConfigSkipReason: Error, Equatable, Sendable {
+    /// A `ProxyCommand` other than `ssh -W %h:%p host`.
+    case proxyCommand
+    case invalidPort
+    /// A jump server is neither a config alias nor `user@host[:port]`.
+    case jumpNotFound
+    /// A jump server is itself skipped.
+    case jumpSkipped
+    /// A middle jump server of a chain already has another (or an unchangeable) jump server.
+    case jumpConflict
+    /// The jump servers form a loop or are more than `JumpChain.maxLinks`.
+    case jumpChain
+
+    /// Short text for the import summary.
+    public var text: String {
+        switch self {
+        case .proxyCommand: loc("unsupported ProxyCommand")
+        case .invalidPort: loc("invalid port")
+        case .jumpNotFound: loc("jump server not found in the config")
+        case .jumpSkipped: loc("its jump server is skipped")
+        case .jumpConflict: loc("a jump server in the chain already has another jump server")
+        case .jumpChain: loc("jump servers loop or are too many")
+        }
+    }
+}
+
 /// What an import of OpenSSH hosts did, by alias.
 public struct SSHConfigImportResult: Equatable, Sendable {
     /// Aliases added to the server list.
     public var added: [String]
     /// Aliases already in the list.
     public var existing: [String]
-    /// Aliases not imported (unsupported proxy command, invalid port, or a jump server that
-    /// cannot be used).
+    /// Aliases not imported, each with its reason in `skipReasons`.
     public var skipped: [String]
+    public var skipReasons: [String: SSHConfigSkipReason]
     /// The `IdentityAgent` of an added host that is not the agent chosen in Settings; nil when none.
     public var differentAgentPath: String?
 
-    public init(added: [String], existing: [String], skipped: [String], differentAgentPath: String? = nil) {
+    public init(added: [String], existing: [String], skipped: [String],
+                skipReasons: [String: SSHConfigSkipReason] = [:], differentAgentPath: String? = nil) {
+        self.skipReasons = skipReasons
         self.added = added
         self.existing = existing
         self.skipped = skipped
@@ -37,19 +66,22 @@ extension ServerTree {
     /// - Parameters:
     ///   - agentSocketPath: the agent chosen in Settings; an `IdentityAgent` naming another socket is
     ///     reported in the result (`none` and `SSH_AUTH_SOCK` never differ).
+    ///   - localUser: the user of a jump server written without `user@`.
     ///   - files: where `IdentityFile` keys and their `.pub` files are looked up.
     public mutating func importSSHConfig(_ entries: [SSHConfigEntry], folderName: String,
                                          agentSocketPath: String? = nil,
+                                         localUser: String = NSUserName(),
                                          files: SSHConfigFiles = .live) -> SSHConfigImportResult {
-        var skipped: Set<Int> = []
-        var plan = SSHConfigImportPlan(entries: entries, tree: self, files: files, skipped: skipped)
+        var skipped: [Int: SSHConfigSkipReason] = [:]
+        var plan = SSHConfigImportPlan(entries: entries, tree: self, files: files, localUser: localUser, skipped: skipped)
         // A skipped entry can be what another entry jumps through, so plan again until none is added.
         while !plan.newlySkipped.isEmpty {
-            skipped.formUnion(plan.newlySkipped)
-            plan = SSHConfigImportPlan(entries: entries, tree: self, files: files, skipped: skipped)
+            skipped.merge(plan.newlySkipped) { first, _ in first }
+            plan = SSHConfigImportPlan(entries: entries, tree: self, files: files, localUser: localUser, skipped: skipped)
         }
 
-        var result = SSHConfigImportResult(added: plan.added, existing: plan.existing, skipped: plan.skipped)
+        var result = SSHConfigImportResult(added: plan.added, existing: plan.existing, skipped: plan.skipped,
+                                         skipReasons: plan.skipReasons)
         for index in plan.addedIndices {
             guard let agent = entries[index].identityAgent, !["none", "SSH_AUTH_SOCK"].contains(agent),
                   agent != agentSocketPath else { continue }
@@ -78,28 +110,35 @@ private struct SSHConfigImportPlan {
     var added: [String] = []
     var existing: [String] = []
     var skipped: [String] = []
+    var skipReasons: [String: SSHConfigSkipReason] = [:]
     /// Indices (into the entries) of the entries that became servers.
     var addedIndices: [Int] = []
     /// Entries that turned out not to be importable only now (their jump server is unusable).
-    var newlySkipped: Set<Int> = []
+    var newlySkipped: [Int: SSHConfigSkipReason] = [:]
 
     private let entries: [SSHConfigEntry]
     private let tree: ServerTree
+    private let localUser: String
     private var idByKey: [String: UUID] = [:]
     private var serverIndex: [UUID: Int] = [:]
     /// The server each importable entry stands for (new or already saved).
     private var serverOfEntry: [Int: UUID] = [:]
 
-    init(entries: [SSHConfigEntry], tree: ServerTree, files: SSHConfigFiles, skipped skip: Set<Int>) {
+    init(entries: [SSHConfigEntry], tree: ServerTree, files: SSHConfigFiles, localUser: String,
+         skipped skip: [Int: SSHConfigSkipReason]) {
         self.entries = entries
+        self.localUser = localUser
         self.tree = tree
         for server in tree.allServers().map(\.server) where server.proto == .sftp {
             idByKey[Self.key(server.host, server.port, server.user)] = server.id
         }
 
         for (index, entry) in entries.enumerated() {
-            if entry.unsupported != nil || entry.invalidPort != nil || skip.contains(index) {
+            let reason: SSHConfigSkipReason? = entry.unsupported != nil ? .proxyCommand
+                : entry.invalidPort != nil ? .invalidPort : skip[index]
+            if let reason {
                 skipped.append(entry.alias)
+                skipReasons[entry.alias] = reason
                 continue
             }
             let key = Self.key(entry.host, entry.port, entry.user)
@@ -120,23 +159,27 @@ private struct SSHConfigImportPlan {
         // Each new entry's own jump server first, so the links between jump servers see them.
         var chains: [Int: [UUID]] = [:]
         for index in addedIndices where !entries[index].proxyJump.isEmpty {
-            guard let chain = resolve(entries[index].proxyJump, before: serverOfEntry[index]!) else {
-                newlySkipped.insert(index)
+            let chain: [UUID]
+            do {
+                chain = try resolve(entries[index].proxyJump, before: serverOfEntry[index]!)
+            } catch {
+                newlySkipped[index] = error
                 continue
             }
             chains[index] = chain
             servers[serverIndex[serverOfEntry[index]!]!].jumpServerID = chain.last
         }
         // `a,b`: the target goes through `b`, and `b` through `a`.
-        for index in addedIndices.sorted() where chains[index] != nil && !newlySkipped.contains(index) {
+        for index in addedIndices.sorted() where chains[index] != nil && newlySkipped[index] == nil {
             let chain = chains[index]!
             let links = (1..<chain.count).map { (server: chain[$0], through: chain[$0 - 1]) }
+            // A saved server is never changed, so it must already go through the previous link.
             let conflict = links.contains { link in
                 if let current = jump(of: link.server) { return current != link.through }
-                return false
+                return serverIndex[link.server] == nil
             }
             if conflict {
-                newlySkipped.insert(index)
+                newlySkipped[index] = .jumpConflict
                 continue
             }
             for link in links { setJump(of: link.server, to: link.through) }
@@ -146,7 +189,7 @@ private struct SSHConfigImportPlan {
             for index in addedIndices {
                 let id = serverOfEntry[index]!
                 let target = servers[serverIndex[id]!]
-                if (try? JumpChain.resolve(target, lookup: lookup)) == nil { newlySkipped.insert(index) }
+                if (try? JumpChain.resolve(target, lookup: lookup)) == nil { newlySkipped[index] = .jumpChain }
             }
         }
     }
@@ -178,13 +221,13 @@ private struct SSHConfigImportPlan {
 
     /// The servers for `tokens`, creating one for each `user@host[:port]` not known yet (placed
     /// before `target`); nil when a token names nothing usable.
-    private mutating func resolve(_ tokens: [String], before target: UUID) -> [UUID]? {
+    private mutating func resolve(_ tokens: [String], before target: UUID) throws(SSHConfigSkipReason) -> [UUID] {
         var ids: [UUID] = []
         for token in tokens {
             if let index = entries.firstIndex(where: { $0.alias == token }) {
-                guard let id = serverOfEntry[index] else { return nil }
+                guard let id = serverOfEntry[index] else { throw .jumpSkipped }
                 ids.append(id)
-            } else if let (user, host, port) = Self.parseAddress(token) {
+            } else if let (user, host, port) = Self.parseAddress(token, localUser: localUser) {
                 if let id = idByKey[Self.key(host, port, user)] {
                     ids.append(id)
                 } else {
@@ -194,19 +237,22 @@ private struct SSHConfigImportPlan {
                     ids.append(created.id)
                 }
             } else {
-                return nil
+                throw .jumpNotFound
             }
         }
         return ids
     }
 
-    /// `[ssh://]user@host[:port]`.
-    private static func parseAddress(_ token: String) -> (user: String, host: String, port: Int)? {
+    /// `[ssh://][user@]host[:port]`; `localUser` when there is no user.
+    private static func parseAddress(_ token: String, localUser: String) -> (user: String, host: String, port: Int)? {
         var text = token
         if text.lowercased().hasPrefix("ssh://") { text.removeFirst(6) }
-        guard let at = text.lastIndex(of: "@") else { return nil }
-        let user = String(text[..<at])
-        var host = String(text[text.index(after: at)...])
+        var user = localUser
+        var host = text
+        if let at = text.lastIndex(of: "@") {
+            user = String(text[..<at])
+            host = String(text[text.index(after: at)...])
+        }
         var port = 22
         if host.hasPrefix("["), let close = host.firstIndex(of: "]") {
             let rest = host[host.index(after: close)...]

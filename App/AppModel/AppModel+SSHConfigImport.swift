@@ -19,10 +19,13 @@ enum SSHConfigImportOutcome {
             var parts: [String] = []
             if !result.added.isEmpty { parts.append(String(localized: "\(result.added.count) added")) }
             if !result.existing.isEmpty { parts.append(String(localized: "\(result.existing.count) already in the list")) }
-            if !result.skipped.isEmpty { parts.append(String(localized: "\(result.skipped.count) skipped (proxy or invalid port)")) }
+            if !result.skipped.isEmpty { parts.append(String(localized: "\(result.skipped.count) skipped")) }
             guard let first = parts.first else { return String(localized: "No servers found in ~/.ssh/config.") }
             let line = first.prefix(1).uppercased() + first.dropFirst() + parts.dropFirst().map { ", " + $0 }.joined()
-            return [line, result.differentAgentNote].compactMap { $0 }.joined(separator: "\n")
+            let skippedLines = result.skipped.compactMap { alias in
+                result.skipReasons[alias].map { "\(alias): \($0.text)" }
+            }
+            return ([line] + skippedLines + [result.differentAgentNote].compactMap { $0 }).joined(separator: "\n")
         }
     }
 

@@ -102,3 +102,9 @@
 "%lld of %lld selected" = "%lld of %lld selected";
 "hidden files shown" = "hidden files shown";
 "Some hosts use a different SSH agent (%@). Choose it in Settings → SSH." = "Some hosts use a different SSH agent (%@). Choose it in Settings → SSH.";
+"unsupported ProxyCommand" = "unsupported ProxyCommand";
+"invalid port" = "invalid port";
+"jump server not found in the config" = "jump server not found in the config";
+"its jump server is skipped" = "its jump server is skipped";
+"a jump server in the chain already has another jump server" = "a jump server in the chain already has another jump server";
+"jump servers loop or are too many" = "jump servers loop or are too many";

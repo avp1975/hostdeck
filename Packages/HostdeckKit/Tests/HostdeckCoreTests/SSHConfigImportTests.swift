@@ -100,6 +100,7 @@ import Testing
             entry("ok"),
         ], folderName: "SSH Config")
         #expect(result.skipped == ["j", "p"])
+        #expect(result.skipReasons == ["j": .proxyCommand, "p": .invalidPort])
         #expect(result.added == ["ok"])
         #expect(tree.allServers().count == 1)
     }
@@ -241,6 +242,8 @@ import Testing
             [entry("b", jump: ["c"]), entry("c"), entry("a"), entry("t", jump: ["a", "b"]), entry("u", jump: ["t"])],
             folderName: "SSH Config", files: files([:]))
         #expect(result.skipped == ["t", "u"])
+        #expect(result.skipReasons == ["t": .jumpConflict, "u": .jumpSkipped])
+        #expect(SSHConfigSkipReason.jumpConflict.text == "a jump server in the chain already has another jump server")
         #expect(result.added == ["b", "c", "a"])
         #expect(server("b", in: tree)?.jumpServerID == server("c", in: tree)?.id)
     }
@@ -248,17 +251,45 @@ import Testing
     @Test func chainThroughSavedServerWithOtherJumpIsSkipped() {
         var tree = ServerTree()
         tree.addServer(Server(name: "b", host: "b.example", user: "deploy", jumpServerID: UUID()), parent: nil)
-        let result = tree.importSSHConfig([entry("t", jump: ["a", "b"]), entry("a")],
+        let result = tree.importSSHConfig([entry("t", jump: ["a", "b"]), entry("a"), entry("b")],
                                           folderName: "SSH Config", files: files([:]))
         #expect(result.skipped == ["t"] && result.added == ["a"])
+        #expect(result.skipReasons["t"] == .jumpConflict)
+    }
+
+    @Test func savedMiddleWithoutJumpIsSkipped() {
+        var tree = ServerTree()
+        tree.addServer(Server(name: "b", host: "b.example", user: "deploy"), parent: nil)
+        let result = tree.importSSHConfig([entry("t", jump: ["a", "b"]), entry("a"), entry("b")],
+                                          folderName: "SSH Config", files: files([:]))
+        #expect(result.skipped == ["t"] && result.existing == ["b"])
+        #expect(result.skipReasons["t"] == .jumpConflict)
+        #expect(server("t", in: tree) == nil)
+    }
+
+    @Test func jumpWithoutUserUsesLocalUser() {
+        var tree = ServerTree()
+        let result = tree.importSSHConfig(
+            [entry("t", jump: ["bastion.example"]), entry("u", jump: ["bastion.example"]),
+             entry("v", jump: ["gate.example:2222"])],
+            folderName: "SSH Config", localUser: "me", files: files([:]))
+        #expect(result.added == ["t", "u", "v"])
+        let bastions = tree.allServers().map(\.server).filter { $0.host == "bastion.example" }
+        #expect(bastions.count == 1 && bastions[0].user == "me" && bastions[0].port == 22)
+        #expect(server("t", in: tree)?.jumpServerID == bastions[0].id)
+        #expect(server("u", in: tree)?.jumpServerID == bastions[0].id)
+        let gate = tree.allServers().map(\.server).first { $0.host == "gate.example" }
+        #expect(gate?.user == "me" && gate?.port == 2222)
+        #expect(server("v", in: tree)?.jumpServerID == gate?.id)
     }
 
     @Test func unresolvableJumpSkipped() {
         var tree = ServerTree()
         let result = tree.importSSHConfig(
-            [entry("t", jump: ["nowhere"]), entry("bad", invalidPort: "0"), entry("u", jump: ["bad"]), entry("loop", jump: ["loop"])],
+            [entry("t", jump: ["ops@"]), entry("bad", invalidPort: "0"), entry("u", jump: ["bad"]), entry("loop", jump: ["loop"])],
             folderName: "SSH Config", files: files([:]))
         #expect(result.skipped == ["t", "bad", "u", "loop"])
+        #expect(result.skipReasons == ["t": .jumpNotFound, "bad": .invalidPort, "u": .jumpSkipped, "loop": .jumpChain])
         #expect(tree.roots.isEmpty)
     }
 
@@ -267,6 +298,7 @@ import Testing
         let result = tree.importSSHConfig([entry("t", jump: ["ops@g.example", "ops@g.example"])],
                                           folderName: "SSH Config", files: files([:]))
         #expect(result.skipped == ["t"] && tree.roots.isEmpty)
+        #expect(result.skipReasons["t"] == .jumpChain)
     }
 
     @Test func savedServersUntouched() {

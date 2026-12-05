@@ -102,3 +102,9 @@
 "%lld of %lld selected" = "Вибрано %lld з %lld";
 "hidden files shown" = "показано приховані файли";
 "Some hosts use a different SSH agent (%@). Choose it in Settings → SSH." = "Деякі хости використовують інший SSH-агент (%@). Виберіть його в розділі Параметри → SSH.";
+"unsupported ProxyCommand" = "непідтримувана ProxyCommand";
+"invalid port" = "неправильний порт";
+"jump server not found in the config" = "проміжний сервер не знайдено в конфігурації";
+"its jump server is skipped" = "його проміжний сервер пропущено";
+"a jump server in the chain already has another jump server" = "у проміжного сервера в ланцюжку вже є інший проміжний сервер";
+"jump servers loop or are too many" = "проміжні сервери утворюють петлю або їх забагато";

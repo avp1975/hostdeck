@@ -299,7 +299,7 @@
         }
       }
     },
-    "%lld skipped (proxy or invalid port)" : {
+    "%lld skipped" : {
       "localizations" : {
         "en" : {
           "variations" : {
@@ -307,13 +307,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld skipped (proxy or invalid port)"
+                  "value" : "%lld skipped"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld skipped (proxy or invalid port)"
+                  "value" : "%lld skipped"
                 }
               }
             }
@@ -325,25 +325,25 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "пропущено %lld (проксі або неправильний порт)"
+                  "value" : "пропущено %lld"
                 }
               },
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "пропущено %lld (проксі або неправильний порт)"
+                  "value" : "пропущено %lld"
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "пропущено %lld (проксі або неправильний порт)"
+                  "value" : "пропущено %lld"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "пропущено %lld (проксі або неправильний порт)"
+                  "value" : "пропущено %lld"
                 }
               }
             }
