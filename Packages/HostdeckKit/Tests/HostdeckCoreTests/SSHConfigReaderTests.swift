@@ -72,7 +72,7 @@ import Testing
     }
 
     @Test func proxyMarkedUnsupported() {
-        #expect(Self.read("Host j\n ProxyJump bastion")?.first?.unsupported == "ProxyJump")
+        #expect(Self.read("Host j\n ProxyJump bastion")?.first?.unsupported == nil)
         #expect(Self.read("Host c\n ProxyCommand nc %h %p")?.first?.unsupported == "ProxyCommand")
     }
 
@@ -118,5 +118,44 @@ import Testing
 
     @Test func byteOrderMarkIsIgnored() {
         #expect(Self.read("\u{FEFF}Host first\nHost second")?.map(\.alias) == ["first", "second"])
+    }
+
+    @Test func proxyJumpSingle() {
+        let entry = Self.read("Host j\n ProxyJump bastion")?.first
+        #expect(entry?.proxyJump == ["bastion"] && entry?.unsupported == nil)
+    }
+
+    @Test func proxyJumpChain() {
+        #expect(Self.read("Host j\n ProxyJump a,ssh://me@b:2200")?.first?.proxyJump == ["a", "ssh://me@b:2200"])
+    }
+
+    @Test func proxyJumpNone() {
+        #expect(Self.read("Host j\n ProxyJump none")?.first?.proxyJump == [])
+    }
+
+    @Test func proxyCommandDashW() {
+        #expect(Self.read("Host j\n ProxyCommand ssh -W %h:%p bastion")?.first?.proxyJump == ["bastion"])
+        #expect(Self.read("Host j\n ProxyCommand ssh -q -W [%h]:%p bastion")?.first?.proxyJump == ["bastion"])
+        #expect(Self.read("Host j\n ProxyCommand \"ssh -W %h:%p bastion\"")?.first?.proxyJump == ["bastion"])
+        #expect(Self.read("Host j\n ProxyCommand ssh -W %h:%p bastion")?.first?.unsupported == nil)
+    }
+
+    @Test func otherProxyCommandUnsupported() {
+        for command in ["nc %h %p", "ssh -p 2200 -W %h:%p bastion", "ssh bastion nc %h %p", "ssh -W %h:%p"] {
+            let entry = Self.read("Host j\n ProxyCommand \(command)")?.first
+            #expect(entry?.unsupported == "ProxyCommand" && entry?.proxyJump == [], Comment(rawValue: command))
+        }
+    }
+
+    @Test func identityAgentFromHostStar() {
+        let text = "Host a\n User x\nHost *\n IdentityAgent \"~/Library/Group Containers/agent.sock\""
+        #expect(Self.read(text)?.first?.identityAgent == "/home/u/Library/Group Containers/agent.sock")
+        #expect(Self.read("Host a")?.first?.identityAgent == nil)
+    }
+
+    @Test func identityAgentTildeExpanded() {
+        #expect(Self.read("Host a\n IdentityAgent ~/.sock")?.first?.identityAgent == "/home/u/.sock")
+        #expect(Self.read("Host a\n IdentityAgent none")?.first?.identityAgent == "none")
+        #expect(Self.read("Host a\n IdentityAgent SSH_AUTH_SOCK")?.first?.identityAgent == "SSH_AUTH_SOCK")
     }
 }

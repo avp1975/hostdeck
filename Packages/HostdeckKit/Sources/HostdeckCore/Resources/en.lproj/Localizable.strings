@@ -101,3 +101,4 @@
 "—" = "—";
 "%lld of %lld selected" = "%lld of %lld selected";
 "hidden files shown" = "hidden files shown";
+"Some hosts use a different SSH agent (%@). Choose it in Settings → SSH." = "Some hosts use a different SSH agent (%@). Choose it in Settings → SSH.";

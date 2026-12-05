@@ -21,7 +21,8 @@ enum SSHConfigImportOutcome {
             if !result.existing.isEmpty { parts.append(String(localized: "\(result.existing.count) already in the list")) }
             if !result.skipped.isEmpty { parts.append(String(localized: "\(result.skipped.count) skipped (proxy or invalid port)")) }
             guard let first = parts.first else { return String(localized: "No servers found in ~/.ssh/config.") }
-            return (first.prefix(1).uppercased() + first.dropFirst() + parts.dropFirst().map { ", " + $0 }.joined())
+            let line = first.prefix(1).uppercased() + first.dropFirst() + parts.dropFirst().map { ", " + $0 }.joined()
+            return [line, result.differentAgentNote].compactMap { $0 }.joined(separator: "\n")
         }
     }
 
@@ -45,7 +46,11 @@ extension AppModel {
         }
         var result = SSHConfigImportResult(added: [], existing: [], skipped: [])
         let folderName = String(localized: "SSH Config")
-        if let message = tryMutateCatalog({ result = $0.importSSHConfig(entries, folderName: folderName) }) {
+        let agentSocket = preferences.sshAgent.socketPath(
+            home: home, environment: ProcessInfo.processInfo.environment, launchctlSocket: Self.launchdAgentSocket)
+        if let message = tryMutateCatalog({
+            result = $0.importSSHConfig(entries, folderName: folderName, agentSocketPath: agentSocket)
+        }) {
             return .failed(message)
         }
         preferences.sshConfigAutoImportDone = true

@@ -12,13 +12,21 @@ public struct SSHConfigEntry: Equatable, Sendable {
     public var user: String
     /// The first `IdentityFile`, expanded to an absolute path.
     public var identityFile: String?
-    /// `"ProxyJump"` or `"ProxyCommand"` when set; such entries cannot be imported.
+    /// `"ProxyCommand"` when a command other than `ssh -W … host` is set; such entries cannot be imported.
     public var unsupported: String?
     /// The raw `Port` value when it is not in 1…65535.
     public var invalidPort: String?
+    /// `IdentityAgent` with `~` expanded; `none` and `SSH_AUTH_SOCK` are kept as written.
+    public var identityAgent: String?
+    /// The jump servers, outermost first, from `ProxyJump` or `ProxyCommand ssh -W %h:%p host`;
+    /// each as written (an alias or `[ssh://][user@]host[:port]`). Empty when none.
+    public var proxyJump: [String]
 
     public init(alias: String, host: String, port: Int, user: String, identityFile: String?,
-                unsupported: String?, invalidPort: String?) {
+                unsupported: String?, invalidPort: String?,
+                identityAgent: String? = nil, proxyJump: [String] = []) {
+        self.identityAgent = identityAgent
+        self.proxyJump = proxyJump
         self.alias = alias
         self.host = host
         self.port = port
@@ -107,7 +115,8 @@ public enum SSHConfigReader {
         }
 
         return aliases.map { alias in
-            let values = Self.values(for: alias, in: blocks)
+            let all = Self.values(for: alias, in: blocks)
+            let values = all.compactMapValues(\.first)
             let host = (values["hostname"] ?? alias).replacingOccurrences(of: "%h", with: alias)
             var port = 22
             var invalidPort: String?
@@ -115,10 +124,17 @@ public enum SSHConfigReader {
                 if let number = Int(raw), (1...65535).contains(number) { port = number } else { invalidPort = raw }
             }
             var unsupported: String?
-            for key in ["proxyjump", "proxycommand"] {
-                if let value = values[key], value.lowercased() != "none" {
-                    unsupported = key == "proxyjump" ? "ProxyJump" : "ProxyCommand"
-                    break
+            var proxyJump: [String] = []
+            if let jump = all["proxyjump"]?.first {
+                if jump.lowercased() != "none" {
+                    proxyJump = jump.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty }
+                }
+            } else if let command = all["proxycommand"], command.first?.lowercased() != "none" {
+                if let bastion = jumpHost(ofProxyCommand: command.joined(separator: " ")) {
+                    proxyJump = [bastion]
+                } else {
+                    unsupported = "ProxyCommand"
                 }
             }
             return SSHConfigEntry(
@@ -126,8 +142,34 @@ public enum SSHConfigReader {
                 identityFile: values["identityfile"].flatMap { $0.lowercased() == "none" ? nil : $0 }.map {
                     expandIdentity($0, home: home, user: localUser, host: host)
                 },
-                unsupported: unsupported, invalidPort: invalidPort)
+                unsupported: unsupported, invalidPort: invalidPort,
+                identityAgent: values["identityagent"].map { expandTilde($0, home: home) },
+                proxyJump: proxyJump)
         }
+    }
+
+    /// The host of `ssh [-q…] -W %h:%p host` (also `-W [%h]:%p`); nil for any other command.
+    private static func jumpHost(ofProxyCommand command: String) -> String? {
+        let words = command.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        guard words.first == "ssh" || words.first?.hasSuffix("/ssh") == true else { return nil }
+        var forwards = false
+        var hosts: [String] = []
+        var index = 1
+        while index < words.count {
+            let word = words[index]
+            if word == "-W" {
+                guard index + 1 < words.count, ["%h:%p", "[%h]:%p"].contains(words[index + 1]) else { return nil }
+                forwards = true
+                index += 1
+            } else if word.hasPrefix("-") {
+                // Only argument-less flags (`-q`, `-T`, `-x`…) are understood.
+                guard word.dropFirst().allSatisfy({ "qTxaAnNkKvC".contains($0) }) else { return nil }
+            } else {
+                hosts.append(word)
+            }
+            index += 1
+        }
+        return forwards && hosts.count == 1 ? hosts[0] : nil
     }
 
     // MARK: - Reading
@@ -207,12 +249,12 @@ public enum SSHConfigReader {
 
     // MARK: - Matching
 
-    /// For each keyword, the first value found in a block that applies to `alias`.
-    private static func values(for alias: String, in blocks: [Block]) -> [String: String] {
-        var result: [String: String] = [:]
+    /// For each keyword, the arguments of the first line found in a block that applies to `alias`.
+    private static func values(for alias: String, in blocks: [Block]) -> [String: [String]] {
+        var result: [String: [String]] = [:]
         for block in blocks where applies(block.patterns, to: alias) {
             for line in block.lines {
-                if result[line.keyword] == nil, let value = line.args.first { result[line.keyword] = value }
+                if result[line.keyword] == nil, !line.args.isEmpty { result[line.keyword] = line.args }
             }
         }
         return result

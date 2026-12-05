@@ -4,9 +4,23 @@ import Testing
 
 @Suite(.english) struct SSHConfigImportTests {
     private func entry(_ alias: String, host: String? = nil, port: Int = 22, user: String = "deploy",
-                       key: String? = nil, unsupported: String? = nil, invalidPort: String? = nil) -> SSHConfigEntry {
+                       key: String? = nil, unsupported: String? = nil, invalidPort: String? = nil,
+                       agent: String? = nil, jump: [String] = []) -> SSHConfigEntry {
         SSHConfigEntry(alias: alias, host: host ?? "\(alias).example", port: port, user: user,
-                       identityFile: key, unsupported: unsupported, invalidPort: invalidPort)
+                       identityFile: key, unsupported: unsupported, invalidPort: invalidPort,
+                       identityAgent: agent, proxyJump: jump)
+    }
+
+    /// A `.pub` file's text and the key blob inside it.
+    private static let blob = Data([0, 0, 0, 11, 115, 115, 104, 45, 101, 100, 50, 53, 53, 49, 57, 1, 2, 3])
+    private static var pubLine: String { "ssh-ed25519 \(blob.base64EncodedString()) me@laptop\n" }
+
+    private func files(_ contents: [String: String]) -> SSHConfigFiles {
+        SSHConfigFiles(read: { contents[$0] }, glob: { contents[$0] == nil ? [] : [$0] })
+    }
+
+    private func server(_ alias: String, in tree: ServerTree) -> Server? {
+        tree.allServers().map(\.server).first { $0.name == alias }
     }
 
     private func folder(named name: String, in tree: ServerTree) -> (Folder, [ServerNode])? {
@@ -81,7 +95,7 @@ import Testing
     @Test func skipsUnsupportedAndInvalidPort() {
         var tree = ServerTree()
         let result = tree.importSSHConfig([
-            entry("j", unsupported: "ProxyJump"),
+            entry("j", unsupported: "ProxyCommand"),
             entry("p", invalidPort: "99999"),
             entry("ok"),
         ], folderName: "SSH Config")
@@ -118,8 +132,155 @@ import Testing
         var tree = ServerTree()
         let id = tree.addFolder(name: "SSH Config", parent: nil)
         tree.setExpanded(id, false)
-        _ = tree.importSSHConfig([entry("a", unsupported: "ProxyJump")], folderName: "SSH Config")
+        _ = tree.importSSHConfig([entry("a", unsupported: "ProxyCommand")], folderName: "SSH Config")
         guard case .folder(let f, _) = tree.roots[0] else { Issue.record("no folder"); return }
         #expect(!f.isExpanded)
+    }
+
+    // MARK: - Agent
+
+    @Test func agentWithPubIdentityFile() {
+        var tree = ServerTree()
+        let fs = files(["/k/id.pub": Self.pubLine])
+        _ = tree.importSSHConfig([entry("a", key: "/k/id.pub", agent: "/s.sock")], folderName: "SSH Config", files: fs)
+        #expect(server("a", in: tree)?.auth == .agent(publicKey: Self.blob))
+    }
+
+    @Test func agentWithoutIdentityFile() {
+        var tree = ServerTree()
+        _ = tree.importSSHConfig([entry("a", agent: "/s.sock"), entry("b", agent: "SSH_AUTH_SOCK")],
+                                 folderName: "SSH Config", files: files([:]))
+        #expect(server("a", in: tree)?.auth == .agent(publicKey: nil))
+        #expect(server("b", in: tree)?.auth == .agent(publicKey: nil))
+    }
+
+    @Test func privateKeyMissingButPubPresent() {
+        var tree = ServerTree()
+        let fs = files(["/k/id.pub": Self.pubLine])
+        _ = tree.importSSHConfig([entry("a", key: "/k/id")], folderName: "SSH Config", files: fs)
+        #expect(server("a", in: tree)?.auth == .agent(publicKey: Self.blob))
+    }
+
+    @Test func privateKeyPresentStaysKeyFile() {
+        var tree = ServerTree()
+        let fs = files(["/k/id": "PRIVATE", "/k/id.pub": Self.pubLine])
+        _ = tree.importSSHConfig([entry("a", key: "/k/id"), entry("b", key: "/k/id", agent: "none")],
+                                 folderName: "SSH Config", files: fs)
+        #expect(server("a", in: tree)?.auth == .keyFile(path: "/k/id"))
+        #expect(server("b", in: tree)?.auth == .keyFile(path: "/k/id"))
+    }
+
+    @Test func identityAgentNoneKeepsPassword() {
+        var tree = ServerTree()
+        _ = tree.importSSHConfig([entry("a", agent: "none")], folderName: "SSH Config", files: files([:]))
+        #expect(server("a", in: tree)?.auth == .password)
+    }
+
+    @Test func differentAgentNoted() {
+        var tree = ServerTree()
+        let result = tree.importSSHConfig(
+            [entry("a", agent: "/other.sock"), entry("b", agent: "/mine.sock"), entry("c", agent: "none")],
+            folderName: "SSH Config", agentSocketPath: "/mine.sock", files: files([:]))
+        #expect(result.differentAgentPath == "/other.sock")
+        #expect(result.differentAgentNote == "Some hosts use a different SSH agent (/other.sock). Choose it in Settings → SSH.")
+        var same = ServerTree()
+        let none = same.importSSHConfig([entry("b", agent: "/mine.sock"), entry("s", agent: "SSH_AUTH_SOCK")],
+                                        folderName: "SSH Config", agentSocketPath: "/mine.sock", files: files([:]))
+        #expect(none.differentAgentPath == nil && none.differentAgentNote == nil)
+        // No agent chosen or found: any IdentityAgent differs.
+        var unset = ServerTree()
+        let r = unset.importSSHConfig([entry("a", agent: "/other.sock")], folderName: "SSH Config",
+                                      agentSocketPath: nil, files: files([:]))
+        #expect(r.differentAgentPath == "/other.sock")
+    }
+
+    // MARK: - Jump servers
+
+    @Test func jumpToImportedAlias() {
+        var tree = ServerTree()
+        let result = tree.importSSHConfig([entry("target", jump: ["bastion"]), entry("bastion")],
+                                          folderName: "SSH Config", files: files([:]))
+        #expect(result.added == ["target", "bastion"])
+        #expect(server("target", in: tree)?.jumpServerID == server("bastion", in: tree)?.id)
+        #expect(server("bastion", in: tree)?.jumpServerID == nil)
+    }
+
+    @Test func jumpToSavedServer() {
+        var tree = ServerTree()
+        let saved = Server(name: "saved", host: "bastion.example", user: "deploy")
+        tree.addServer(saved, parent: nil)
+        let result = tree.importSSHConfig([entry("target", jump: ["bastion"]), entry("bastion")],
+                                          folderName: "SSH Config", files: files([:]))
+        #expect(result.added == ["target"] && result.existing == ["bastion"])
+        #expect(server("target", in: tree)?.jumpServerID == saved.id)
+        #expect(tree.server(saved.id) == saved)
+    }
+
+    @Test func jumpUserHostPortCreatesServer() {
+        var tree = ServerTree()
+        let result = tree.importSSHConfig([entry("target", jump: ["ssh://ops@gate.example:2222"])],
+                                          folderName: "SSH Config", files: files([:]))
+        #expect(result.added == ["target"])
+        let gate = tree.allServers().map(\.server).filter { $0.host == "gate.example" }
+        #expect(gate.count == 1 && gate[0].port == 2222 && gate[0].user == "ops" && gate[0].proto == .sftp)
+        #expect(tree.path(of: gate[0].id) == ["SSH Config"])
+        #expect(server("target", in: tree)?.jumpServerID == gate[0].id)
+    }
+
+    @Test func chainSetsJumpOfMiddle() {
+        var tree = ServerTree()
+        _ = tree.importSSHConfig([entry("t", jump: ["a", "b"]), entry("a"), entry("b")],
+                                 folderName: "SSH Config", files: files([:]))
+        let a = server("a", in: tree)!, b = server("b", in: tree)!, t = server("t", in: tree)!
+        #expect(t.jumpServerID == b.id && b.jumpServerID == a.id && a.jumpServerID == nil)
+    }
+
+    @Test func chainConflictSkipped() {
+        var tree = ServerTree()
+        let result = tree.importSSHConfig(
+            [entry("b", jump: ["c"]), entry("c"), entry("a"), entry("t", jump: ["a", "b"]), entry("u", jump: ["t"])],
+            folderName: "SSH Config", files: files([:]))
+        #expect(result.skipped == ["t", "u"])
+        #expect(result.added == ["b", "c", "a"])
+        #expect(server("b", in: tree)?.jumpServerID == server("c", in: tree)?.id)
+    }
+
+    @Test func chainThroughSavedServerWithOtherJumpIsSkipped() {
+        var tree = ServerTree()
+        tree.addServer(Server(name: "b", host: "b.example", user: "deploy", jumpServerID: UUID()), parent: nil)
+        let result = tree.importSSHConfig([entry("t", jump: ["a", "b"]), entry("a")],
+                                          folderName: "SSH Config", files: files([:]))
+        #expect(result.skipped == ["t"] && result.added == ["a"])
+    }
+
+    @Test func unresolvableJumpSkipped() {
+        var tree = ServerTree()
+        let result = tree.importSSHConfig(
+            [entry("t", jump: ["nowhere"]), entry("bad", invalidPort: "0"), entry("u", jump: ["bad"]), entry("loop", jump: ["loop"])],
+            folderName: "SSH Config", files: files([:]))
+        #expect(result.skipped == ["t", "bad", "u", "loop"])
+        #expect(tree.roots.isEmpty)
+    }
+
+    @Test func repeatedJumpServerInChainIsSkipped() {
+        var tree = ServerTree()
+        let result = tree.importSSHConfig([entry("t", jump: ["ops@g.example", "ops@g.example"])],
+                                          folderName: "SSH Config", files: files([:]))
+        #expect(result.skipped == ["t"] && tree.roots.isEmpty)
+    }
+
+    @Test func savedServersUntouched() {
+        var tree = ServerTree()
+        let saved = Server(name: "web", host: "web.example", user: "deploy", auth: .keyFile(path: "/k"))
+        tree.addServer(saved, parent: nil)
+        let before = tree
+        let result = tree.importSSHConfig(
+            [entry("web", agent: "/other.sock", jump: ["bastion"]), entry("bastion", host: "bastion.example")],
+            folderName: "SSH Config", agentSocketPath: "/mine.sock", files: files([:]))
+        #expect(result.existing == ["web"])
+        #expect(tree.server(saved.id) == saved)
+        #expect(tree.server(saved.id)?.jumpServerID == nil)
+        #expect(tree.allServers().count == before.allServers().count + 1)
+        #expect(result.differentAgentPath == nil)
     }
 }

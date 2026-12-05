@@ -344,7 +344,7 @@ final class AppModel {
 
     /// `SSH_AUTH_SOCK` as launchd gives it to the user's processes (`launchctl getenv`), for when
     /// the app's own environment has none; nil when it is not set.
-    nonisolated private static func launchdAgentSocket() -> String? {
+    nonisolated static func launchdAgentSocket() -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = ["getenv", "SSH_AUTH_SOCK"]

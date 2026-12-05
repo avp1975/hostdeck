@@ -101,3 +101,4 @@
 "—" = "—";
 "%lld of %lld selected" = "Вибрано %lld з %lld";
 "hidden files shown" = "показано приховані файли";
+"Some hosts use a different SSH agent (%@). Choose it in Settings → SSH." = "Деякі хости використовують інший SSH-агент (%@). Виберіть його в розділі Параметри → SSH.";
