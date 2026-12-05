@@ -108,16 +108,7 @@ struct ServerEditorSheet: View {
                         .pickerStyle(.segmented)
                     }
                     if logsInWithAgent {
-                        Picker("Key", selection: $agentKey) {
-                            Text("First key in the agent").tag(Data?.none)
-                            if let saved = agentKey, !agentKeys.contains(where: { $0.blob == saved }) {
-                                Text("\(SSHAgentKey(blob: saved, comment: "").fingerprint) (not in the agent)")
-                                    .tag(Optional(saved))
-                            }
-                            ForEach(agentKeys, id: \.blob) { key in
-                                Text(key.displayName).help(key.fingerprint).tag(Optional(key.blob))
-                            }
-                        }
+                        AgentKeyPicker(selection: $agentKey, keys: agentKeys)
                     } else if logsInWithKeyFile {
                         LabeledContent("Key file") {
                             HStack {
@@ -390,6 +381,9 @@ struct ServerEditorSheet: View {
             guard let socket else { return .failure(.agentUnavailable(path: "SSH_AUTH_SOCK")) }
             do throws(RemoteError) { return .success(try SSHAgentClient(socketPath: socket).identities()) } catch { return .failure(error) }
         }.value
+        // The blocking call cannot be cancelled: an answer that arrives after the method was changed
+        // (or the sheet closed) is dropped, so it never overwrites a newer listing.
+        guard !Task.isCancelled, logsInWithAgent else { return }
         switch result {
         case .success(let keys):
             agentKeys = keys
