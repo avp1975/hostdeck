@@ -3,7 +3,7 @@
 "%@ is not a folder." = "%@ не є папкою.";
 "%@ is not a regular file." = "%@ не є звичайним файлом.";
 "%@ is not a regular file: Hostdeck opens regular files only." = "%@ не є звичайним файлом: Hostdeck відкриває лише звичайні файли.";
-"%@ keys are not supported yet. Use ed25519 or RSA." = "Ключі %@ поки не підтримуються. Використайте ed25519 або RSA.";
+"%@ keys are not supported. Use ed25519, ECDSA or RSA." = "Ключі %@ не підтримуються. Використайте ed25519, ECDSA або RSA.";
 "%@ not found." = "%@ не знайдено.";
 "%@, %@" = "%@, %@";
 "Auto" = "Автоматично";
@@ -72,6 +72,7 @@
 "The server requires encryption — choose FTPS." = "Сервер вимагає шифрування — виберіть FTPS.";
 "The start folder %@ is not available — showing the home folder." = "Початкова папка %@ недоступна — показано домашню папку.";
 "The terminal session has ended." = "Сеанс термінала завершено.";
+"This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f %@" = "Цей файл ключа має старий зашифрований формат. Перетворіть його командою: ssh-keygen -p -f %@";
 "Too many connections from your address. Close other connections and try again." = "Забагато з’єднань із вашої адреси. Закрийте інші з’єднання і спробуйте ще раз.";
 "Trust the server certificate?" = "Довіряти сертифікату сервера?";
 "Uploading “%@”" = "Вивантаження «%@»";

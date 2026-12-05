@@ -32,7 +32,7 @@ struct RemoteErrorTests {
         #expect(RemoteError.authFailed.userMessage == "Incorrect user name or password.")
         #expect(RemoteError.passphraseRequired.userMessage == "The key is encrypted — a passphrase is required.")
         #expect(RemoteError.wrongPassphrase.userMessage == "Incorrect key passphrase.")
-        #expect(RemoteError.unsupportedKeyType("ecdsa").userMessage == "ecdsa keys are not supported yet. Use ed25519 or RSA.")
+        #expect(RemoteError.unsupportedKeyType("dsa").userMessage == "dsa keys are not supported. Use ed25519, ECDSA or RSA.")
         #expect(RemoteError.keyFileNotReadable("/k").userMessage == "Could not read the key file /k.")
         #expect(RemoteError.hostUnreachable("h").userMessage == "Could not connect to h: the server is unreachable.")
         #expect(RemoteError.timeout.userMessage == "The server did not respond in time.")

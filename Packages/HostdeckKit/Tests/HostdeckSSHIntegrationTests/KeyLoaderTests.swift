@@ -66,10 +66,71 @@ final class KeyLoaderTests {
         guard case .rsa = try load(path) else { Issue.record("not RSA"); return }
     }
 
-    @Test func ecdsaKeyIsUnsupported() throws {
-        let path = try keygen("ecdsa", ["-t", "ecdsa", "-N", ""])
-        #expect(throws: RemoteError.unsupportedKeyType("ECDSA")) { try self.load(path) }
-        #expect(RemoteError.unsupportedKeyType("ECDSA").userMessage.hasPrefix("ECDSA keys are not supported yet"))
+    /// The public key as `<algorithm> <base64>`, the way NIOSSH puts it in a userauth request.
+    private func wirePublicKey(_ key: KeyLoader.LoadedKey) -> String? {
+        switch key {
+        case .p256(let key): String(openSSHPublicKey: NIOSSHPrivateKey(p256Key: key).publicKey)
+        case .p384(let key): String(openSSHPublicKey: NIOSSHPrivateKey(p384Key: key).publicKey)
+        case .p521(let key): String(openSSHPublicKey: NIOSSHPrivateKey(p521Key: key).publicKey)
+        default: nil
+        }
+    }
+
+    private func pubLine(_ path: String) throws -> String {
+        let parts = try String(contentsOfFile: path + ".pub", encoding: .utf8).split(separator: " ")
+        return "\(parts[0]) \(parts[1])"
+    }
+
+    @Test(arguments: [256, 384, 521])
+    func loadsECDSAOpenSSH(bits: Int) throws {
+        let path = try keygen("ecdsa\(bits)", ["-t", "ecdsa", "-b", "\(bits)", "-N", ""])
+        let key = try load(path)
+        switch (bits, key) {
+        case (256, .p256), (384, .p384), (521, .p521): break
+        default: Issue.record("wrong key case for \(bits)")
+        }
+        #expect(wirePublicKey(key) == (try pubLine(path)))
+    }
+
+    @Test func loadsEncryptedECDSAOpenSSH() throws {
+        let path = try keygen("ecdsa_enc", ["-t", "ecdsa", "-b", "384", "-N", "pass phrase"])
+        #expect(throws: RemoteError.passphraseRequired) { try self.load(path) }
+        #expect(throws: RemoteError.wrongPassphrase) { try self.load(path, "nope") }
+        let key = try load(path, "pass phrase")
+        guard case .p384 = key else { Issue.record("not P-384"); return }
+        #expect(wirePublicKey(key) == (try pubLine(path)))
+    }
+
+    @Test func loadsECDSAPEM() throws {
+        let path = try keygen("ecdsa_pem", ["-t", "ecdsa", "-m", "PEM", "-N", ""])
+        let key = try load(path)
+        guard case .p256 = key else { Issue.record("not P-256"); return }
+        #expect(wirePublicKey(key) == (try pubLine(path)))
+    }
+
+    @Test func ecdsaPEMOfEachCurveLoads() throws {
+        // Several P-521 keys: the scalar's top byte is 0 or 1, so some files carry a 65-byte scalar.
+        for (bits, count) in [(384, 1), (521, 12)] {
+            for index in 0..<count {
+                let path = try keygen("ecdsa_pem\(bits)_\(index)", ["-t", "ecdsa", "-b", "\(bits)", "-m", "PEM", "-N", ""])
+                #expect(wirePublicKey(try load(path)) == (try pubLine(path)), "P-\(bits) #\(index)")
+            }
+        }
+    }
+
+    @Test func encryptedECDSAPEMIsExplained() throws {
+        let path = try keygen("ecdsa_pem_enc", ["-t", "ecdsa", "-m", "PEM", "-N", "secret"])
+        #expect(throws: RemoteError.legacyEncryptedKey(path: path)) { try self.load(path, "secret") }
+        #expect(RemoteError.legacyEncryptedKey(path: path).userMessage
+            == "This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f \(path)")
+    }
+
+    @Test func dsaStillUnsupported() throws {
+        let path = dir.appendingPathComponent("dsa").path
+        try "-----BEGIN DSA PRIVATE KEY-----\nAAAA\n-----END DSA PRIVATE KEY-----\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(throws: RemoteError.unsupportedKeyType("DSA")) { try self.load(path) }
+        #expect(RemoteError.unsupportedKeyType("DSA").userMessage == "DSA keys are not supported. Use ed25519, ECDSA or RSA.")
     }
 
     @Test func unreadableKeyFile() {

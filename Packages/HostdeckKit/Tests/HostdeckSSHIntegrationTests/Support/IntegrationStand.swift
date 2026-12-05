@@ -22,6 +22,9 @@ struct Stand {
     let password = itEnv["HOSTDECK_IT_PASSWORD"] ?? "secret"
     let keyPath = itEnv["HOSTDECK_IT_KEY"] ?? "docker/sshd/keys/id_ed25519"
     let rsaKeyPath = itEnv["HOSTDECK_IT_RSA_KEY"] ?? "docker/sshd/keys/id_rsa"
+    let ecdsaKeyPath = itEnv["HOSTDECK_IT_ECDSA_KEY"] ?? "docker/sshd/keys/id_ecdsa"
+    let ecdsa384KeyPath = itEnv["HOSTDECK_IT_ECDSA384_KEY"] ?? "docker/sshd/keys/id_ecdsa384"
+    let ecdsa521KeyPath = itEnv["HOSTDECK_IT_ECDSA521_KEY"] ?? "docker/sshd/keys/id_ecdsa521"
     let encKeyPath = itEnv["HOSTDECK_IT_ENC_KEY"] ?? "docker/sshd/keys/id_ed25519_enc"
     let encKeyPassphrase = "pass phrase"
     /// Password user with `PermitTTY no` (set up by docker/sshd/custom-cont-init.d/10-hostdeck.sh).

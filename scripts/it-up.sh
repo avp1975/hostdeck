@@ -8,7 +8,11 @@ mkdir -p "$KEYS"
 [ -f "$KEYS/id_ed25519" ]     || ssh-keygen -q -t ed25519 -N '' -f "$KEYS/id_ed25519"
 [ -f "$KEYS/id_rsa" ]         || ssh-keygen -q -t rsa -b 3072 -N '' -f "$KEYS/id_rsa"
 [ -f "$KEYS/id_ed25519_enc" ] || ssh-keygen -q -t ed25519 -N 'pass phrase' -f "$KEYS/id_ed25519_enc"
-cat "$KEYS/id_ed25519.pub" "$KEYS/id_rsa.pub" "$KEYS/id_ed25519_enc.pub" > "$KEYS/authorized_keys.pub"
+[ -f "$KEYS/id_ecdsa" ]       || ssh-keygen -q -t ecdsa -b 256 -N '' -f "$KEYS/id_ecdsa"
+[ -f "$KEYS/id_ecdsa384" ]    || ssh-keygen -q -t ecdsa -b 384 -N '' -f "$KEYS/id_ecdsa384"
+[ -f "$KEYS/id_ecdsa521" ]    || ssh-keygen -q -t ecdsa -b 521 -N '' -f "$KEYS/id_ecdsa521"
+cat "$KEYS/id_ed25519.pub" "$KEYS/id_rsa.pub" "$KEYS/id_ed25519_enc.pub" \
+    "$KEYS/id_ecdsa.pub" "$KEYS/id_ecdsa384.pub" "$KEYS/id_ecdsa521.pub" > "$KEYS/authorized_keys.pub"
 
 # FTPS stand certificate: self-signed, CN and SAN hostdeck-it-ftpd (not the 127.0.0.1 the tests
 # dial, so the client sees both "self-signed" and "issued for another name"). Made once.

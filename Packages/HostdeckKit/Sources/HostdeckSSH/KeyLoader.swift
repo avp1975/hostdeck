@@ -17,8 +17,8 @@ enum KeyFileError: Error, Equatable {
 
 /// Loads a private key file into a Citadel authentication method.
 ///
-/// Supported: OpenSSH-format ed25519 and RSA keys (plain or encrypted with
-/// bcrypt + aes128/256-ctr, any number of KDF rounds) and unencrypted PEM RSA keys.
+/// Supported: OpenSSH-format ed25519, ECDSA (P-256/384/521) and RSA keys (plain or encrypted
+/// with bcrypt + aes128/256-ctr, any number of KDF rounds), and unencrypted PEM RSA and ECDSA keys.
 /// RSA signs with `rsa-sha2-256` (see `RSASHA2Key.swift`).
 /// The passphrase never appears in errors or logs.
 public enum KeyLoader {
@@ -26,6 +26,12 @@ public enum KeyLoader {
         switch try loadKey(keyPath: keyPath, passphrase: passphrase) {
         case .ed25519(let key):
             return .ed25519(username: user, privateKey: key)
+        case .p256(let key):
+            return .p256(username: user, privateKey: key)
+        case .p384(let key):
+            return .p384(username: user, privateKey: key)
+        case .p521(let key):
+            return .p521(username: user, privateKey: key)
         case .rsa(let key):
             return .custom(SingleKeyOffer(user: user, key: NIOSSHPrivateKey(custom: key)))
         }
@@ -33,6 +39,9 @@ public enum KeyLoader {
 
     enum LoadedKey {
         case ed25519(Curve25519.Signing.PrivateKey)
+        case p256(P256.Signing.PrivateKey)
+        case p384(P384.Signing.PrivateKey)
+        case p521(P521.Signing.PrivateKey)
         case rsa(RSASHA256PrivateKey)
     }
 
@@ -47,7 +56,7 @@ public enum KeyLoader {
         if text.hasPrefix("-----BEGIN OPENSSH PRIVATE KEY-----") {
             return try loadOpenSSH(text, passphrase: passphrase)
         }
-        if text.hasPrefix("-----BEGIN EC PRIVATE KEY-----") { throw .unsupportedKeyType("ECDSA") }
+        if text.hasPrefix("-----BEGIN EC PRIVATE KEY-----") { return try loadPEMECDSA(text, keyPath: keyPath) }
         if text.hasPrefix("-----BEGIN DSA PRIVATE KEY-----") { throw .unsupportedKeyType("DSA") }
         if text.hasPrefix("-----BEGIN RSA PRIVATE KEY-----") || text.hasPrefix("-----BEGIN PRIVATE KEY-----") {
             return try loadPEMRSA(text)
@@ -61,7 +70,7 @@ public enum KeyLoader {
             throw .other(loc("Could not parse the key file."))
         }
         switch file.publicKeyType {
-        case "ssh-ed25519", "ssh-rsa": break
+        case "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521": break
         case let type where type.hasPrefix("ecdsa-sha2-"): throw .unsupportedKeyType("ECDSA")
         case "ssh-dss": throw .unsupportedKeyType("DSA")
         case let type where type.hasPrefix("sk-"): throw .unsupportedKeyType("FIDO/U2F")
@@ -88,6 +97,9 @@ public enum KeyLoader {
                 let key = try Curve25519.Signing.PrivateKey(rawRepresentation: secret[0..<32])
                 guard Array(key.publicKey.rawRepresentation) == publicKey else { throw KeyFileError.malformed }
                 return .ed25519(key)
+            case "ecdsa-sha2-nistp256": return .p256(try readECDSA(&section, size: 32) { try P256.Signing.PrivateKey(rawRepresentation: $0) })
+            case "ecdsa-sha2-nistp384": return .p384(try readECDSA(&section, size: 48) { try P384.Signing.PrivateKey(rawRepresentation: $0) })
+            case "ecdsa-sha2-nistp521": return .p521(try readECDSA(&section, size: 66) { try P521.Signing.PrivateKey(rawRepresentation: $0) })
             default:  // ssh-rsa: n, e, d, iqmp, p, q
                 let n = try section.readBytes(), e = try section.readBytes(), d = try section.readBytes()
                 _ = try section.readBytes()
@@ -100,6 +112,66 @@ public enum KeyLoader {
         }
     }
 
+    /// After the key type: curve name, public point, private scalar (an mpint, so possibly with a
+    /// leading zero byte or shorter than the curve size). `make` builds the key from the scalar
+    /// left-padded to `size` bytes.
+    private static func readECDSA<Key>(
+        _ section: inout SSHReader, size: Int, make: ([UInt8]) throws -> Key
+    ) throws -> Key {
+        _ = try section.readBytes()  // curve name
+        _ = try section.readBytes()  // public point
+        var scalar = try section.readBytes()[...]
+        while scalar.first == 0 { scalar = scalar.dropFirst() }
+        guard scalar.count <= size else { throw KeyFileError.malformed }
+        return try make([UInt8](repeating: 0, count: size - scalar.count) + scalar)
+    }
+
+    private static func loadPEMECDSA(_ text: String, keyPath: String) throws(RemoteError) -> LoadedKey {
+        if text.contains("Proc-Type: 4,ENCRYPTED") { throw .legacyEncryptedKey(path: keyPath) }
+        // SEC1 ECPrivateKey: SEQUENCE { INTEGER 1, OCTET STRING privateKey, ... }. The scalar's
+        // length tells the curve.
+        let body = text.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("-----") }.joined()
+        guard let der = Data(base64Encoded: body), let scalar = sec1PrivateScalar([UInt8](der)) else {
+            throw .other(loc("Could not parse the key file."))
+        }
+        do {
+            // Some writers drop leading zero bytes, so the length can be a little under the curve size.
+            func padded(_ size: Int) -> [UInt8] { [UInt8](repeating: 0, count: size - scalar.count) + scalar }
+            switch scalar.count {
+            case 0: break
+            case ...32: return .p256(try P256.Signing.PrivateKey(rawRepresentation: padded(32)))
+            case ...48: return .p384(try P384.Signing.PrivateKey(rawRepresentation: padded(48)))
+            case ...66: return .p521(try P521.Signing.PrivateKey(rawRepresentation: padded(66)))
+            default: break
+            }
+        } catch {}
+        throw .other(loc("Could not parse the key file."))
+    }
+
+    /// The private scalar of a DER SEC1 `ECPrivateKey`, or nil when the structure is not one.
+    private static func sec1PrivateScalar(_ der: [UInt8]) -> [UInt8]? {
+        var offset = 0
+        func readLength() -> Int? {
+            guard offset < der.count else { return nil }
+            let first = Int(der[offset]); offset += 1
+            guard first & 0x80 != 0 else { return first }
+            let count = first & 0x7F
+            guard (1...2).contains(count), offset + count <= der.count else { return nil }
+            defer { offset += count }
+            return der[offset..<offset + count].reduce(0) { $0 << 8 | Int($1) }
+        }
+        func expect(tag: UInt8) -> Int? {
+            guard offset < der.count, der[offset] == tag else { return nil }
+            offset += 1
+            return readLength()
+        }
+        guard expect(tag: 0x30) != nil,
+              let versionLength = expect(tag: 0x02), offset + versionLength <= der.count else { return nil }
+        offset += versionLength
+        guard let length = expect(tag: 0x04), offset + length <= der.count else { return nil }
+        return Array(der[offset..<offset + length])
+    }
+
     private static func loadPEMRSA(_ text: String) throws(RemoteError) -> LoadedKey {
         if text.contains("ENCRYPTED") {
             throw .other(loc("Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>."))
@@ -109,7 +181,7 @@ public enum KeyLoader {
             let primitives = try key.publicKey.getKeyPrimitives()
             return .rsa(RSASHA256PrivateKey(key: key, e: Array(primitives.publicExponent), n: Array(primitives.modulus)))
         } catch {
-            throw .other(loc("Could not parse the key file (ed25519 and RSA keys are supported)."))
+            throw .other(loc("Could not parse the key file (ed25519, ECDSA and RSA keys are supported)."))
         }
     }
 }

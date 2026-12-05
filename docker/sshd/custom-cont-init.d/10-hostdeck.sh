@@ -20,3 +20,17 @@ fi
 for RUN in /etc/s6-overlay/s6-rc.d/svc-openssh-server/run /run/s6-rc*/servicedirs/svc-openssh-server/run.user; do
     [ -f "$RUN" ] && sed -i 's/s6-setuidgid "\${USER_NAME}" //' "$RUN"
 done
+
+# The image copies PUBLIC_KEY_FILE only when it creates authorized_keys, so keys added to the
+# stand later (new key types) would never reach an existing volume: append the missing ones.
+AUTH=/config/.ssh/authorized_keys
+if [ -f /keys/authorized_keys.pub ]; then
+    mkdir -p /config/.ssh
+    touch "$AUTH"
+    while IFS= read -r line; do
+        [ -n "$line" ] && { grep -qxF "$line" "$AUTH" || echo "$line" >> "$AUTH"; }
+    done < /keys/authorized_keys.pub
+    chown -R 1000:1000 /config/.ssh
+    chmod 700 /config/.ssh
+    chmod 600 "$AUTH"
+fi

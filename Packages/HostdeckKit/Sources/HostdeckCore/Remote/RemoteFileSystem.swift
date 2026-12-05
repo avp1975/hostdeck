@@ -39,6 +39,8 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     case passphraseRequired
     case wrongPassphrase
     case unsupportedKeyType(String)
+    /// A PEM key encrypted with the legacy `Proc-Type`/`DEK-Info` scheme.
+    case legacyEncryptedKey(path: String)
     case keyFileNotReadable(String)
     case hostUnreachable(String)
     case timeout
@@ -70,7 +72,8 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
         case let .keyRejected(path, user): loc("The server did not accept the key \(path) for user \(user).")
         case .passphraseRequired: loc("The key is encrypted — a passphrase is required.")
         case .wrongPassphrase: loc("Incorrect key passphrase.")
-        case let .unsupportedKeyType(name): loc("\(name) keys are not supported yet. Use ed25519 or RSA.")
+        case let .unsupportedKeyType(name): loc("\(name) keys are not supported. Use ed25519, ECDSA or RSA.")
+        case let .legacyEncryptedKey(path): loc("This key file uses an old encrypted format. Convert it with: ssh-keygen -p -f \(path)")
         case let .keyFileNotReadable(path): loc("Could not read the key file \(path).")
         case let .hostUnreachable(host): loc("Could not connect to \(host): the server is unreachable.")
         case .timeout: loc("The server did not respond in time.")

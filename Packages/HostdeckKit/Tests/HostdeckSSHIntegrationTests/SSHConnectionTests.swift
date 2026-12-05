@@ -85,6 +85,15 @@ final class SSHConnectionTests {
         await connection.close()
     }
 
+    @Test(arguments: [0, 1, 2])
+    func connectsWithECDSAKey(curve: Int) async throws {
+        let path = [stand.ecdsaKeyPath, stand.ecdsa384KeyPath, stand.ecdsa521KeyPath][curve]
+        let connection = try await open(stand.keyServer(path), Credentials())
+        let items = try await connection.fileSystem().list("/config/fixtures")
+        #expect(items.contains { $0.name == "sub" })
+        await connection.close()
+    }
+
     @Test func encryptedKeyWithoutPassphraseIsPassphraseRequired() async {
         let asked = Recorder<HostKeyCheck>()
         await #expect(throws: RemoteError.passphraseRequired) {

@@ -3,7 +3,7 @@
 "Could not agree on SSH encryption algorithms with the server." = "Не вдалося узгодити із сервером алгоритми шифрування SSH.";
 "Could not connect to the server." = "Не вдалося під’єднатися до сервера.";
 "Could not open the terminal." = "Не вдалося відкрити термінал.";
-"Could not parse the key file (ed25519 and RSA keys are supported)." = "Не вдалося розібрати файл ключа (підтримуються ключі ed25519 і RSA).";
+"Could not parse the key file (ed25519, ECDSA and RSA keys are supported)." = "Не вдалося розібрати файл ключа (підтримуються ключі ed25519, ECDSA і RSA).";
 "Could not parse the key file." = "Не вдалося розібрати файл ключа.";
 "Could not save the server key to known_hosts: %@" = "Не вдалося зберегти ключ сервера в known_hosts: %@";
 "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>." = "Зашифровані ключі PEM не підтримуються. Перетворіть ключ: ssh-keygen -p -f <файл>.";
