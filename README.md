@@ -19,6 +19,10 @@ Website: [hostdeck.didyk.pp.ua](https://hostdeck.didyk.pp.ua/) (English and Ukra
 - "Open With" to edit a remote file in an external app; changes are uploaded when you save.
 - FTPS certificate trust: you decide whether to trust a self-signed or mismatched certificate.
 - Known-hosts verification for SSH servers.
+- SSH agent sign-in: the system agent, 1Password and Secretive; the key is chosen from the agent and its private part never reaches Hostdeck.
+- Jump servers: connect through one or more bastion hosts (`ProxyJump` chains), with a host key check at every hop.
+- Keys: ed25519, ECDSA (P-256, P-384, P-521) and RSA, in OpenSSH and PEM formats.
+- The terminal's folder: "Show in Files" from the terminal, and "Open in Terminal" types `cd` at the prompt (optional, in Settings > Terminal).
 - Passwords are stored in the macOS Keychain.
 - Windows-1251 file name encoding for old hosting servers.
 - Address recognition: paste `user@host:port` or `sftp://…` and the connection form fills itself in.
