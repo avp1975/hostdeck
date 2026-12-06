@@ -31,6 +31,8 @@ final class FakeConnectionFactory: ConnectionFactory {
     }
 
     let fileSystem: FakeFileSystem
+    /// The Mac's local ports, shared by every connection this factory makes.
+    let ports = FakePortTable()
     private let state = Mutex(State())
 
     init(fileSystem: FakeFileSystem = FakeFileSystem()) {
@@ -94,7 +96,7 @@ final class FakeConnectionFactory: ConnectionFactory {
         case .fail(let error):
             throw error
         case .succeed:
-            let connection = FakeConnection(fileSystem: fileSystem)
+            let connection = FakeConnection(fileSystem: fileSystem, ports: ports)
             connection.shellFailure = state.withLock { $0.shellFailure }
             connection.commandOutput = state.withLock { $0.loginShell.map { .success($0) } }
             state.withLock { $0.connections.append(connection) }
@@ -128,13 +130,17 @@ final class FakeConnection: RemoteConnection {
         var keepAliveInFlight = 0
         var keepAliveMaxInFlight = 0
         var lastActivity: ContinuousClock.Instant?
+        var forwardCalls: [PortForward] = []
+        var listeners: [FakeForwardListener] = []
     }
 
     let fs: FakeFileSystem
+    let ports: FakePortTable
     private let state = Mutex(State())
 
-    init(fileSystem: FakeFileSystem) {
+    init(fileSystem: FakeFileSystem, ports: FakePortTable = FakePortTable()) {
         self.fs = fileSystem
+        self.ports = ports
     }
 
     var isClosed: Bool { state.withLock { $0.closed } }
@@ -299,8 +305,28 @@ final class FakeConnection: RemoteConnection {
         if let failure { throw failure }
     }
 
+    // Port forwarding
+
+    /// Every `startForwarding` call so far (`id` is a fresh one), in order.
+    var forwardCalls: [PortForward] { state.withLock { $0.forwardCalls } }
+    /// Every listener opened on this connection, in order.
+    var listeners: [FakeForwardListener] { state.withLock { $0.listeners } }
+
+    /// Binds `localPort` in the shared port table (`.portInUse` when it is taken). A drop does not
+    /// close the listeners (the session must); `close()` does, like the real connection.
+    func startForwarding(localPort: Int, host: String, port: Int) async throws(RemoteError) -> ForwardListener {
+        state.withLock { $0.forwardCalls.append(PortForward(localPort: localPort, host: host, port: port)) }
+        try await fakeDelay(ports.bindDelay)
+        if isClosed { throw .connectionLost }
+        guard ports.bind(localPort) else { throw .portInUse(localPort) }
+        let listener = FakeForwardListener(localPort: localPort, host: host, port: port, ports: ports)
+        state.withLock { $0.listeners.append(listener) }
+        return listener
+    }
+
     /// Like the real connection, closing by us does not report a disconnect.
     func close() async {
+        for listener in listeners { await listener.close() }
         let (shells, transfer) = state.withLock { s -> ([FakeShell], FakeFileSystem?) in
             s.closed = true
             return (s.shells, s.transferFS)
@@ -340,6 +366,75 @@ struct FakeCommandRun: Sendable {
         guard let start = command.range(of: "printf %s "), let end = command.range(of: " | base64 -d") else { return nil }
         return Data(base64Encoded: String(command[start.upperBound..<end.lowerBound]))
             .map { String(decoding: $0, as: UTF8.self) }
+    }
+}
+
+// MARK: - Port forwarding
+
+/// The Mac's local ports as the fakes see them: a port is taken while a listener holds it.
+final class FakePortTable: Sendable {
+    private struct State {
+        var bound: Set<Int> = []
+        var bindDelay: Duration?
+        var closeDelay: Duration?
+    }
+
+    private let state = Mutex(State())
+
+    var bound: Set<Int> { state.withLock { $0.bound } }
+    /// `startForwarding` waits this long before binding.
+    var bindDelay: Duration? {
+        get { state.withLock { $0.bindDelay } }
+        set { state.withLock { $0.bindDelay = newValue } }
+    }
+    /// A listener's `close()` frees its port only after this long (a slow close).
+    var closeDelay: Duration? {
+        get { state.withLock { $0.closeDelay } }
+        set { state.withLock { $0.closeDelay = newValue } }
+    }
+
+    /// false: the port is taken.
+    func bind(_ port: Int) -> Bool { state.withLock { $0.bound.insert(port).inserted } }
+    func free(_ port: Int) { _ = state.withLock { $0.bound.remove(port) } }
+}
+
+final class FakeForwardListener: ForwardListener {
+    let localPort: Int
+    let host: String
+    let port: Int
+    let connections: AsyncStream<Int>
+    let failures: AsyncStream<RemoteError>
+    private let connectionsContinuation: AsyncStream<Int>.Continuation
+    private let failuresContinuation: AsyncStream<RemoteError>.Continuation
+    private let ports: FakePortTable
+    private let closed = Mutex(false)
+
+    init(localPort: Int, host: String, port: Int, ports: FakePortTable) {
+        self.localPort = localPort
+        self.host = host
+        self.port = port
+        self.ports = ports
+        (connections, connectionsContinuation) = AsyncStream.makeStream(of: Int.self)
+        (failures, failuresContinuation) = AsyncStream.makeStream(of: RemoteError.self)
+    }
+
+    var isClosed: Bool { closed.withLock { $0 } }
+
+    /// The number of open connections changed.
+    func setConnections(_ count: Int) { connectionsContinuation.yield(count) }
+    /// The server refused a connection (e.g. `.forwardingRefused`).
+    func fail(_ error: RemoteError) { failuresContinuation.yield(error) }
+
+    func close() async {
+        let first = closed.withLock { closed in
+            defer { closed = true }
+            return !closed
+        }
+        guard first else { return }
+        try? await fakeDelay(ports.closeDelay)
+        ports.free(localPort)
+        connectionsContinuation.finish()
+        failuresContinuation.finish()
     }
 }
 

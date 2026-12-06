@@ -121,6 +121,14 @@ public final class Session: Identifiable {
     /// Bumped by every successful automatic reconnect; the app shows «Connection restored».
     public private(set) var connectionRestoredCount = 0
 
+    /// The tab's port forwards (`ssh -L`), in the order of the rules: the saved server's when the
+    /// tab opened, then as `setForwardRules` / `addTemporaryForward` changed them.
+    public internal(set) var forwards: [ForwardStatus] = []
+    /// The listeners of the installed connection, by rule.
+    @ObservationIgnored var runningForwards: [UUID: RunningForward] = [:]
+    /// The closes of retired listeners, chained; a bind waits for those begun before it.
+    @ObservationIgnored var forwardCloses: Task<Void, Never>?
+
     /// The server refused a command in this tab (an account without a shell, such as an SFTP-only
     /// login): the owner and group cannot be changed here (`canChangeOwner`).
     var commandsRefused = false
@@ -228,6 +236,7 @@ public final class Session: Identifiable {
     init(server: Server, manager: SessionManager, initialSecret: String? = nil) {
         self.server = server
         self.manager = manager
+        forwards = server.portForwards.map { ForwardStatus(rule: $0, isEnabled: $0.startOnConnect) }
         if let initialSecret {
             let key = CredentialKey(serverID: server.id, kind: .password, identity: server.identity)
             rememberedSecrets[key] = initialSecret
@@ -504,6 +513,7 @@ public final class Session: Identifiable {
         guard current == attempt, !isClosed else { return .superseded }
         state = .connected
         startKeepAlive(connection, connectionID: id)
+        startForwards()
         for edit in editSessions.values { edit.connectionRestored() }
         // Connected again: the panel no longer says the connection is lost. A reopened shell
         // (below) clears the notice once it is installed.
@@ -555,10 +565,11 @@ public final class Session: Identifiable {
 
     /// Clears the installed connection; its late disconnect callback will be ignored. Every
     /// way a connection goes passes here (drop, close, a failed attempt), so the sudo password
-    /// is forgotten here.
+    /// is forgotten here, and the port forwards' listeners are closed here.
     private func detachConnection() -> RemoteConnection? {
         let old = connection
         cancelSnippetWait()
+        stopForwards()
         keepAliveTask?.cancel()
         keepAliveTask = nil
         connection = nil
@@ -691,6 +702,9 @@ public final class Session: Identifiable {
         let old = detachConnection()
         await oldShell?.close()
         await old?.close()
+        // Every listener is closed (its port free) before another tab may claim the port.
+        await forwardCloses?.value
+        manager?.releaseForwardPorts(session: id)
     }
 
     // MARK: External editor

@@ -72,6 +72,10 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     /// The jump server `name` is an FTP or FTPS server.
     case jumpServerNotSFTP(name: String)
     case stoppedAt(path: String, reason: RemoteError)
+    /// A port forward's local port is taken on this Mac.
+    case portInUse(Int)
+    /// The server refuses port forwarding (`AllowTcpForwarding no`).
+    case forwardingRefused
     case cancelled
     case other(String)
 
@@ -123,6 +127,8 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
         case let .jumpServerNotSFTP(name):
             loc("The jump server “\(name)” is not an SFTP server. Choose another one in the server settings.")
         case let .stoppedAt(path, reason): loc("Deletion stopped at \(path).") + " " + reason.userMessage
+        case let .portInUse(port): loc("Port \(String(port)) is in use.")  // "16379", never "16,379"
+        case .forwardingRefused: loc("The server does not allow port forwarding (AllowTcpForwarding).")
         case .cancelled: loc("Cancelled.")
         case let .other(text): text
         }

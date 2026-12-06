@@ -24,3 +24,4 @@
 "starting a shell is not allowed" = "starting a shell is not allowed";
 "the server closed the terminal channel" = "the server closed the terminal channel";
 "the server did not open a session for the terminal" = "the server did not open a session for the terminal";
+"Could not open port %@ on this Mac." = "Could not open port %@ on this Mac.";

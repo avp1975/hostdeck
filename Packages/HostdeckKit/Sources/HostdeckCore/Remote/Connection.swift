@@ -26,6 +26,22 @@ public struct CommandResult: Sendable, Equatable {
     }
 }
 
+/// A local port forward (`ssh -L`) listening on `127.0.0.1:localPort` and carrying each accepted
+/// connection through the SSH connection. Closing the SSH connection closes it.
+public protocol ForwardListener: AnyObject, Sendable {
+    var localPort: Int { get }
+    /// The number of open local connections, yielded whenever it changes; finishes when the
+    /// listener closes.
+    var connections: AsyncStream<Int> { get }
+    /// Problems with the forwarded connections that concern the rule rather than one connection
+    /// (the server refuses forwarding: `.forwardingRefused`, yielded once); finishes when the
+    /// listener closes. The listener stays open.
+    var failures: AsyncStream<RemoteError> { get }
+    /// Idempotent: stops listening and closes every forwarded connection; returns once the port
+    /// is free.
+    func close() async
+}
+
 /// Called only for `.unknown` and `.mismatch`.
 public typealias HostKeyDecision = @Sendable (HostKeyCheck, HostKey) async -> Bool
 
@@ -57,6 +73,10 @@ public protocol RemoteConnection: AnyObject, Sendable {
     /// the link is busy (e.g. an upload fills the SSH window ahead of the keepalive's answer).
     var lastActivity: ContinuousClock.Instant? { get }
     func setOnDisconnect(_ handler: @escaping @Sendable () -> Void)
+    /// Listens on `127.0.0.1:localPort` (only there) and forwards each accepted connection to
+    /// `host:port` as the server sees it (`direct-tcpip`). Throws `.portInUse` when the port is
+    /// taken; `.shellUnavailable` on connections that cannot forward (FTP).
+    func startForwarding(localPort: Int, host: String, port: Int) async throws(RemoteError) -> ForwardListener
     func close() async
 }
 
@@ -73,6 +93,11 @@ extension RemoteConnection {
 
     public func runCommand(_ command: String, input: [UInt8],
                            timeout: Duration) async throws(RemoteError) -> CommandResult {
+        throw .shellUnavailable(reason: ServerProtocol.terminalUnsupportedReason)
+    }
+
+    /// Connections without SSH (FTP) cannot forward ports.
+    public func startForwarding(localPort: Int, host: String, port: Int) async throws(RemoteError) -> ForwardListener {
         throw .shellUnavailable(reason: ServerProtocol.terminalUnsupportedReason)
     }
 }

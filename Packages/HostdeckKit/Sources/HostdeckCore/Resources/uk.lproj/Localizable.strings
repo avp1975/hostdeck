@@ -130,3 +130,5 @@
 "The path %@ contains a line break or control character, which Hostdeck does not type into the terminal." = "Шлях %@ містить розрив рядка або керівний символ, які Hostdeck не вводить у термінал.";
 "The answer for «%@» contains a line break or control character, which Hostdeck does not type into the terminal." = "Відповідь для «%@» містить розрив рядка або керівний символ, які Hostdeck не вводить у термінал.";
 "No answer for «%@»." = "Немає відповіді для «%@».";
+"Port %@ is in use." = "Порт %@ зайнятий.";
+"The server does not allow port forwarding (AllowTcpForwarding)." = "Сервер не дозволяє переадресацію портів (AllowTcpForwarding).";

@@ -24,3 +24,4 @@
 "starting a shell is not allowed" = "запуск оболонки заборонено";
 "the server closed the terminal channel" = "сервер закрив канал термінала";
 "the server did not open a session for the terminal" = "сервер не відкрив сеанс для термінала";
+"Could not open port %@ on this Mac." = "Не вдалося відкрити порт %@ на цьому Mac.";

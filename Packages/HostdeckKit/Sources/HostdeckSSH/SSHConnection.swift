@@ -41,6 +41,8 @@ public final class SSHConnection: RemoteConnection {
         var onDisconnect: (@Sendable () -> Void)?
         var fileSystem: Task<SFTPFileSystem, Error>?
         var transferFileSystem: Task<SFTPFileSystem, Error>?
+        /// The port forwards started on this connection (closed with it).
+        var forwarders: [WeakForwarder] = []
     }
 
     /// The underlying Citadel client (SFTP; tests: exec helpers).
@@ -426,6 +428,26 @@ public final class SSHConnection: RemoteConnection {
                                  outputLimit: Self.commandOutputLimit, keeping: dedicatedLoop)
     }
 
+    /// Listens on `127.0.0.1:localPort` and forwards each accepted connection to `host:port`
+    /// through this connection (see `PortForwarder`). Closing the connection closes the listener
+    /// and its sockets; `close()` returns once they are closed.
+    public func startForwarding(localPort: Int, host: String, port: Int) async throws(RemoteError) -> ForwardListener {
+        guard channel.isActive else { throw .connectionLost }
+        let forwarder = try await PortForwarder.start(localPort: localPort, host: host, port: port, over: channel,
+                                                      keeping: dedicatedLoop)
+        let kept = state.withLock { state -> Bool in
+            guard !state.closedByUs else { return false }
+            state.forwarders.removeAll { $0.forwarder == nil }
+            state.forwarders.append(WeakForwarder(forwarder: forwarder))
+            return true
+        }
+        guard kept else {
+            await forwarder.close()
+            throw .connectionLost
+        }
+        return forwarder
+    }
+
     /// How long `keepAlive` waits for the server's answer.
     public static let keepAliveTimeout: Duration = .seconds(15)
 
@@ -467,6 +489,9 @@ public final class SSHConnection: RemoteConnection {
             return !state.closedByUs
         }
         guard first else { return }
+        // The forwarded ports are free once this returns.
+        let forwarders = state.withLock { $0.forwarders.compactMap(\.forwarder) }
+        for forwarder in forwarders { await forwarder.close() }
         try? await channel.close()
         for jump in jumps.reversed() { await jump.close() }
     }
@@ -489,6 +514,11 @@ public final class SSHConnection: RemoteConnection {
 }
 
 struct ConnectionClosedEarly: Error {}
+
+/// A port forward of a connection, not kept alive by it (a listener lives while it listens).
+struct WeakForwarder: Sendable {
+    weak var forwarder: PortForwarder?
+}
 
 /// How one server of a chain signs in: key files read and decrypted, the agent's key looked up.
 struct LinkLogin {
