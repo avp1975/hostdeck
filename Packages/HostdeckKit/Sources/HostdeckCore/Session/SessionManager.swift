@@ -66,7 +66,7 @@ public final class SessionManager {
     /// asked each time a shell opens; set by the app from its settings.
     @ObservationIgnored public var trackTerminalFolder: @MainActor () -> Bool = { true }
     /// Which tab's rule holds each forwarded port, per server (see `claimForwardPort`).
-    @ObservationIgnored private var forwardClaims: [ForwardClaim: (session: UUID, rule: UUID)] = [:]
+    @ObservationIgnored private var forwardClaims: [ForwardClaim: UUID] = [:]
 
     /// After a drop the tab reconnects by itself, never asking for secrets: at
     /// `autoReconnectDelay`, then at the times of `autoReconnectBackoff` after its first one
@@ -353,29 +353,35 @@ public final class SessionManager {
 
     // MARK: Port forwards across tabs
 
-    /// Claims `port` of `serverID` for rule `rule` of tab `session` before it is bound. false: a
-    /// tab of the same server holds it (`.activeElsewhere`, nothing is bound). A port the tab
-    /// already holds for another of its rules is not taken over (that bind fails as in use).
-    /// Tabs of different servers never claim against each other: their binds decide.
-    func claimForwardPort(_ port: Int, serverID: UUID, session: UUID, rule: UUID) -> Bool {
+    /// Claims `port` of `serverID` for tab `session` before it is bound. false: another tab of
+    /// the same server holds it (`.activeElsewhere`, nothing is bound). A tab holds a port once,
+    /// whichever of its rules use it; the tab releases it (`releaseForwardPort`) once none of them
+    /// wants it and its listener has closed. Tabs of different servers never claim against each
+    /// other: their binds decide.
+    func claimForwardPort(_ port: Int, serverID: UUID, session: UUID) -> Bool {
         let key = ForwardClaim(serverID: serverID, port: port)
-        if let owner = forwardClaims[key] { return owner.session == session }
-        forwardClaims[key] = (session, rule)
+        if let owner = forwardClaims[key] { return owner == session }
+        forwardClaims[key] = session
         return true
     }
 
-    /// Releases the claim if rule `rule` of tab `session` holds it; the other tabs of the server
-    /// then show the rule as off instead of running elsewhere.
-    func releaseForwardPort(_ port: Int, serverID: UUID, session: UUID, rule: UUID) {
+    /// The tab holding `port` of `serverID`, if any.
+    func forwardPortOwner(_ port: Int, serverID: UUID) -> UUID? {
+        forwardClaims[ForwardClaim(serverID: serverID, port: port)]
+    }
+
+    /// Releases the claim if tab `session` holds it; the other tabs of the server then show the
+    /// rule as off instead of running elsewhere. The port is free by then.
+    func releaseForwardPort(_ port: Int, serverID: UUID, session: UUID) {
         let key = ForwardClaim(serverID: serverID, port: port)
-        guard let owner = forwardClaims[key], owner.session == session, owner.rule == rule else { return }
+        guard forwardClaims[key] == session else { return }
         forwardClaims[key] = nil
         announceRelease(key, by: session)
     }
 
-    /// Releases every claim of tab `session` (it closed).
+    /// Releases every claim of tab `session` (it closed; its listeners are closed).
     func releaseForwardPorts(session: UUID) {
-        for (key, owner) in forwardClaims where owner.session == session {
+        for (key, owner) in forwardClaims where owner == session {
             forwardClaims[key] = nil
             announceRelease(key, by: session)
         }

@@ -125,14 +125,49 @@ final class PortForwardStandTests {
             via: [ConnectionHop(server: bastion, credentials: Credentials(password: stand.password), decide: accept)],
             knownHosts: knownHosts.store, decide: accept)
         let port = try freeLocalPort()
-        // "localhost" as the inner server sees it: its own sshd.
+        // "localhost" as the inner server sees it: its own sshd. The stand's sshd listens on the
+        // same port, so only the host behind the forward tells which server resolved the target.
         let listener = try await connection.startForwarding(localPort: port, host: "localhost", port: stand.innerPort)
 
-        let client = try #require(TCPClient(host: "127.0.0.1", port: port))
-        #expect(client.read(until: "SSH-2.0").contains("SSH-2.0-"))
-        client.close()
+        let throughForward = try await SSHConnection.open(
+            server: Server(name: "forwarded", host: "127.0.0.1", port: port, user: stand.user),
+            credentials: Credentials(password: stand.password), knownHosts: knownHosts.store, decide: accept)
+        let hostname = try await throughForward.runCommand("hostname")
+        #expect(hostname.trimmingCharacters(in: .whitespacesAndNewlines) == stand.innerHost)
+        await throughForward.close()
 
         await listener.close()
+        await connection.close()
+    }
+
+    /// Another app listening on every address of the port (IPv4 wildcard, or dual-stack `[::]` as
+    /// Docker publishes ports) would still let a 127.0.0.1 bind with `SO_REUSEADDR` through and
+    /// lose its loopback clients to the forward: the port counts as in use.
+    @Test(arguments: [WildcardHolder.ipv4, .dualStack])
+    func portInUseWhenAnotherAppListensOnAllAddresses(_ holder: WildcardHolder) async throws {
+        let connection = try await connect()
+        let port = try freeLocalPort()
+        let socket = try #require(ListeningSocket(wildcard: holder, port: port))
+        defer { socket.close() }
+
+        await #expect(throws: RemoteError.portInUse(port)) {
+            _ = try await connection.startForwarding(localPort: port, host: self.stand.innerHost, port: self.stand.innerPort)
+        }
+        await connection.close()
+    }
+
+    /// Connections it accepted and closed leave the port in TIME_WAIT: it can be forwarded again
+    /// at once.
+    @Test func portReusableAfterForwardedConnections() async throws {
+        let connection = try await connect()
+        let port = try freeLocalPort()
+        for _ in 1...2 {
+            let listener = try await connection.startForwarding(localPort: port, host: stand.innerHost, port: stand.innerPort)
+            let client = try #require(TCPClient(host: "127.0.0.1", port: port))
+            #expect(client.read(until: "SSH-2.0").contains("SSH-2.0-"))
+            await listener.close()  // closes the accepted socket first: TIME_WAIT on our side
+            client.close()
+        }
         await connection.close()
     }
 
@@ -261,9 +296,56 @@ private final class TCPClient: Equatable {
 }
 
 /// A socket listening on 127.0.0.1:`port` (0: any free port).
+enum WildcardHolder: Sendable, CustomTestStringConvertible {
+    /// `0.0.0.0`.
+    case ipv4
+    /// `[::]` with `IPV6_V6ONLY` off: IPv6 and IPv4 alike.
+    case dualStack
+
+    var testDescription: String { self == .ipv4 ? "0.0.0.0" : "[::] dual-stack" }
+}
+
 private final class ListeningSocket {
     private var fd: Int32
     let port: Int
+
+    /// Listens on every address of `port`, like another app would.
+    init?(wildcard: WildcardHolder, port: Int) {
+        let fd: Int32
+        let bound: Int32
+        switch wildcard {
+        case .ipv4:
+            fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return nil }
+            var address = ipv4Address("0.0.0.0", port)
+            bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        case .dualStack:
+            fd = socket(AF_INET6, SOCK_STREAM, 0)
+            guard fd >= 0 else { return nil }
+            var off: Int32 = 0
+            setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
+            var address = sockaddr_in6()
+            address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            address.sin6_family = sa_family_t(AF_INET6)
+            address.sin6_port = in_port_t(UInt16(port).bigEndian)
+            address.sin6_addr = in6addr_any
+            bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+        }
+        guard bound == 0, listen(fd, 8) == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        self.fd = fd
+        self.port = port
+    }
 
     init?(port: Int, reuseAddress: Bool = false) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)

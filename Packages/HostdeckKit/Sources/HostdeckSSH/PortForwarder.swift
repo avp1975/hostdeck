@@ -13,7 +13,9 @@ import Synchronization
 ///   channels use (also through jump servers and on a chain's own loop when the agent signs in),
 ///   so the bytes pass between the socket and its SSH channel without changing threads.
 /// - The port is bound with `SO_REUSEADDR`, so it can be bound again at once after a close even
-///   while connections it accepted linger in `TIME_WAIT`. Taken: `.portInUse`.
+///   while connections it accepted linger in `TIME_WAIT`. Taken: `.portInUse`, also when another
+///   app listens on every address of the port (`0.0.0.0`, or dual-stack `[::]`), which that
+///   option would otherwise let a 127.0.0.1 bind slip past, taking that app's local clients.
 /// - An accepted socket is not read until the server has opened its channel. The two are glued
 ///   both ways with back-pressure (a side is read only while the other takes writes), and
 ///   half-closes pass through: EOF from one side ends the other side's output after the bytes
@@ -65,6 +67,7 @@ final class PortForwarder: ForwardListener {
     static func start(localPort: Int, host: String, port: Int, over parent: Channel,
                       keeping dedicatedLoop: DedicatedEventLoop?) async throws(RemoteError) -> PortForwarder {
         guard parent.isActive else { throw .connectionLost }
+        if heldOnAllAddresses(localPort) { throw .portInUse(localPort) }
         let forwarder = PortForwarder(localPort: localPort, host: host, port: port, parent: parent,
                                       dedicatedLoop: dedicatedLoop)
         let bootstrap = ServerBootstrap(group: parent.eventLoop)
@@ -88,6 +91,30 @@ final class PortForwarder: ForwardListener {
         // The connection's end ends the listener (also a connection that closed while binding).
         parent.closeFuture.whenComplete { [weak forwarder] _ in forwarder?.closeAll() }
         return forwarder
+    }
+
+    /// Whether another socket listens on every address of `port`: a probe bound to `0.0.0.0` with
+    /// `SO_REUSEADDR` (never listening, closed at once) is refused only then. A listener on
+    /// `[::]` with IPv4 too counts; one on 127.0.0.1 alone does not (the real bind reports it), nor
+    /// do connections left in `TIME_WAIT`.
+    static func heldOnAllAddresses(_ port: Int) -> Bool {
+        guard (1...65535).contains(port) else { return false }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port).bigEndian)
+        address.sin_addr = in_addr(s_addr: INADDR_ANY)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return bound != 0 && errno == EADDRINUSE
     }
 
     /// Idempotent. Stops listening, closes every forwarded connection and returns once the port

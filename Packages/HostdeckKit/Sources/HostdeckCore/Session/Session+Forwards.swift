@@ -57,8 +57,9 @@ final class RunningForward {
 ///
 /// A port is claimed for the tab in `SessionManager` before it is bound: another tab of the same
 /// server shows the rule as `.activeElsewhere` instead. The claim is kept while the connection is
-/// lost (the restart after the reconnect gets the port back) and released when the rule is
-/// switched off, changed or removed, fails to start, or the tab closes.
+/// lost (the restart after the reconnect gets the port back) and released, once the port is
+/// free, when no rule of the tab wants it any more (switched off, changed to another port,
+/// removed, failed to start) or the tab closes.
 extension Session {
     /// Replaces the tab's rules (the saved server's were edited): new rules that start on connect
     /// start, removed ones close, changed ones restart with their new values. A changed rule keeps
@@ -154,7 +155,7 @@ extension Session {
               runningForwards[id] == nil, !isClosed, state == .connected, let connection,
               server.proto.supportsTerminal, forwards[index].rule.isValid else { return }
         let rule = forwards[index].rule
-        if let manager, !manager.claimForwardPort(rule.localPort, serverID: server.id, session: self.id, rule: id) {
+        if let manager, !manager.claimForwardPort(rule.localPort, serverID: server.id, session: self.id) {
             forwards[index].state = .activeElsewhere
             forwards[index].isEnabled = false
             return
@@ -182,7 +183,7 @@ extension Session {
                 self.watch(listener, running, id: id)
             case .failure(let error):
                 self.runningForwards[id] = nil
-                self.manager?.releaseForwardPort(rule.localPort, serverID: self.server.id, session: self.id, rule: id)
+                self.settleForwardPort(rule.localPort)
                 self.setForwardState(id, .failed(error.userMessage))
             }
         }
@@ -207,7 +208,7 @@ extension Session {
     }
 
     /// Stops `rule`'s listener, if any: its close joins `forwardCloses`, which every later bind
-    /// waits for. `releasingClaim`: the tab no longer wants the port.
+    /// waits for. `releasingClaim`: the rule no longer wants the port (see `settleForwardPort`).
     private func retireForward(_ rule: PortForward, releasingClaim: Bool) {
         if let running = runningForwards.removeValue(forKey: rule.id) {
             for watcher in running.watchers { watcher.cancel() }
@@ -217,8 +218,25 @@ extension Session {
                 if case .success(let listener) = await bind.value { await listener.close() }
             }
         }
-        if releasingClaim {
-            manager?.releaseForwardPort(rule.localPort, serverID: server.id, session: id, rule: rule.id)
+        if releasingClaim { settleForwardPort(rule.localPort) }
+    }
+
+    /// Once the closes begun so far have finished (the port is free), releases the tab's claim on
+    /// `port` unless a rule of the tab still wants it: one running or binding on it (a changed
+    /// rule restarted on the same port), or, while the tab is not connected, one switched on
+    /// that restarts with the connection. So other tabs hear of a port only once it is free, and
+    /// never of one this tab takes straight back.
+    private func settleForwardPort(_ port: Int) {
+        let closes = forwardCloses
+        Task { [weak self] in
+            await closes?.value
+            guard let self, !self.isClosed else { return }  // closing the tab releases everything
+            let running = self.runningForwards.values.contains { $0.rule.localPort == port }
+            let restarting = self.state != .connected && self.forwards.contains {
+                $0.rule.localPort == port && $0.isEnabled && $0.state != .activeElsewhere
+            }
+            guard !running, !restarting else { return }
+            self.manager?.releaseForwardPort(port, serverID: self.server.id, session: self.id)
         }
     }
 

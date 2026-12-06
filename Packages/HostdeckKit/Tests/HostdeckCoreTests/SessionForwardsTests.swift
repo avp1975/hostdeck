@@ -237,6 +237,63 @@ import Testing
         #expect(factory.connections[2].forwardCalls.count == 1)
     }
 
+    @Test func ruleChangeKeepsTheClaim() async throws {
+        let factory = FakeConnectionFactory()
+        factory.ports.closeDelay = .milliseconds(100)
+        let manager = makeManager(factory)
+        let saved = server(forwards: [db])
+        await manager.connect(saved, forceNew: false)
+        let first = try #require(manager.sessions.first)
+        #expect(await waitUntil { state(first, db) == .active(connections: 0) })
+        await manager.connect(saved, forceNew: true)
+        let second = try #require(manager.sessions.last)
+        #expect(await waitUntil { state(second, db) == .activeElsewhere })
+
+        // The saved rule's target changes: the first tab restarts it on the same port and keeps
+        // it; the second tab never sees the port as free.
+        var changed = db
+        changed.port = 3307
+        first.setForwardRules([changed])
+        second.setForwardRules([changed])
+        #expect(state(second, changed) == .activeElsewhere)
+        #expect(await waitUntil { state(first, changed) == .active(connections: 0) })
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(state(second, changed) == .activeElsewhere)
+        #expect(manager.forwardPortOwner(13306, serverID: saved.id) == first.id)
+        second.setForward(changed.id, enabled: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state(second, changed) == .activeElsewhere)
+        #expect(factory.connections[1].forwardCalls.isEmpty)
+    }
+
+    @Test func switchOffFreesThePortBeforeOtherTabsHearOfIt() async throws {
+        let factory = FakeConnectionFactory()
+        factory.ports.closeDelay = .milliseconds(200)
+        let manager = makeManager(factory)
+        let saved = server(forwards: [db])
+        await manager.connect(saved, forceNew: false)
+        let first = try #require(manager.sessions.first)
+        #expect(await waitUntil { state(first, db) == .active(connections: 0) })
+        await manager.connect(saved, forceNew: true)
+        let second = try #require(manager.sessions.last)
+        #expect(await waitUntil { state(second, db) == .activeElsewhere })
+
+        first.setForward(db.id, enabled: false)
+        // While the listener is still closing the port stays the first tab's.
+        #expect(state(second, db) == .activeElsewhere)
+        second.setForward(db.id, enabled: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state(second, db) == .activeElsewhere)
+        #expect(factory.connections[1].forwardCalls.isEmpty)
+
+        // Closed: now the second tab hears of it and can take the port.
+        #expect(await waitUntil { state(second, db) == .off })
+        #expect(factory.ports.bound.isEmpty)
+        second.setForward(db.id, enabled: true)
+        #expect(await waitUntil { state(second, db) == .active(connections: 0) })
+        #expect(manager.forwardPortOwner(13306, serverID: saved.id) == second.id)
+    }
+
     @Test func toggleIsPerTab() async throws {
         let factory = FakeConnectionFactory()
         let manager = makeManager(factory, autoReconnectDelay: .zero)
@@ -248,6 +305,7 @@ import Testing
 
         session.setForward(db.id, enabled: false)
         #expect(await waitUntil { listener.isClosed && factory.ports.bound.isEmpty })
+        #expect(await waitUntil { manager.forwardPortOwner(13306, serverID: saved.id) == nil })
         #expect(state(session, db) == .off)
         #expect(status(session, db)?.isEnabled == false)
         // The rule itself is unchanged.
