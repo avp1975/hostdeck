@@ -127,6 +127,6 @@
 "The command ended with exit status %@." = "The command ended with exit status %@.";
 "The command needs selected files, but nothing is selected." = "The command needs selected files, but nothing is selected.";
 "The command needs the current folder, but it is not known." = "The command needs the current folder, but it is not known.";
-"The path %@ contains a line break, so it cannot be inserted into a command." = "The path %@ contains a line break, so it cannot be inserted into a command.";
-"The answer for «%@» contains a line break." = "The answer for «%@» contains a line break.";
+"The path %@ contains a line break or control character, which Hostdeck does not type into the terminal." = "The path %@ contains a line break or control character, which Hostdeck does not type into the terminal.";
+"The answer for «%@» contains a line break or control character, which Hostdeck does not type into the terminal." = "The answer for «%@» contains a line break or control character, which Hostdeck does not type into the terminal.";
 "No answer for «%@»." = "No answer for «%@».";

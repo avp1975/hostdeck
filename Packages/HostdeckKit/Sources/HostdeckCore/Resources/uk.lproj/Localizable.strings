@@ -127,6 +127,6 @@
 "The command ended with exit status %@." = "Команда завершилася з кодом %@.";
 "The command needs selected files, but nothing is selected." = "Команді потрібні вибрані файли, але нічого не вибрано.";
 "The command needs the current folder, but it is not known." = "Команді потрібна поточна папка, але вона невідома.";
-"The path %@ contains a line break, so it cannot be inserted into a command." = "Шлях %@ містить розрив рядка, тому його не можна вставити в команду.";
-"The answer for «%@» contains a line break." = "Відповідь для «%@» містить розрив рядка.";
+"The path %@ contains a line break or control character, which Hostdeck does not type into the terminal." = "Шлях %@ містить розрив рядка або керівний символ, які Hostdeck не вводить у термінал.";
+"The answer for «%@» contains a line break or control character, which Hostdeck does not type into the terminal." = "Відповідь для «%@» містить розрив рядка або керівний символ, які Hostdeck не вводить у термінал.";
 "No answer for «%@»." = "Немає відповіді для «%@».";

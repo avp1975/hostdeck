@@ -31,10 +31,10 @@ import Testing
     }
 
     @Test func selectionNewlineRefused() {
-        #expect(throws: SnippetError.pathHasNewline("a\nb")) {
+        #expect(throws: SnippetError.pathHasControlCharacter("a\nb")) {
             try SnippetTemplate.expand("rm {selection}", folder: nil, selection: ["ok", "a\nb"], answers: [:], shell: nil)
         }
-        #expect(throws: SnippetError.pathHasNewline("/x\ny")) {
+        #expect(throws: SnippetError.pathHasControlCharacter("/x\ny")) {
             try SnippetTemplate.expand("ls {folder}", folder: "/x\ny", selection: [], answers: [:], shell: nil)
         }
     }
@@ -55,8 +55,27 @@ import Testing
         }
     }
 
+    @Test(arguments: ["\u{03}", "\u{1b}", "\t", "\u{7f}", "\u{9b}", "\u{2028}", "\u{04}", "\u{85}"])
+    func controlCharactersRefused(_ c: String) {
+        let bad = "x\(c)y"
+        #expect(throws: SnippetError.pathHasControlCharacter(bad)) {
+            try SnippetTemplate.expand("rm {selection}", folder: nil, selection: [bad], answers: [:], shell: .fish)
+        }
+        #expect(throws: SnippetError.pathHasControlCharacter(bad)) {
+            try SnippetTemplate.expand("ls {folder}", folder: bad, selection: [], answers: [:], shell: nil)
+        }
+        #expect(throws: SnippetError.answerHasControlCharacter("Q")) {
+            try SnippetTemplate.expand("{?Q}", folder: nil, selection: [], answers: ["Q": bad], shell: nil)
+        }
+    }
+
+    @Test func printableNonAsciiAllowed() throws {
+        let out = try SnippetTemplate.expand("{selection}", folder: nil, selection: ["caf\u{e9} \u{65e5}\u{672c}"], answers: [:], shell: nil)
+        #expect(out == "'caf\u{e9} \u{65e5}\u{672c}'")
+    }
+
     @Test func answerNewlineRefused() {
-        #expect(throws: SnippetError.answerHasNewline("Service")) {
+        #expect(throws: SnippetError.answerHasControlCharacter("Service")) {
             try SnippetTemplate.expand("{?Service}", folder: nil, selection: [], answers: ["Service": "a\nb"], shell: nil)
         }
     }
@@ -78,7 +97,7 @@ import Testing
 
     @Test func errorDescriptionsAreLocalized() {
         #expect(SnippetError.noSelection.localizedDescription.contains("selected"))
-        #expect(SnippetError.pathHasNewline("a\nb").localizedDescription.contains("line break"))
+        #expect(SnippetError.pathHasControlCharacter("a\nb").localizedDescription.contains("control character"))
     }
 
     // MARK: Store

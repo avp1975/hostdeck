@@ -3,17 +3,17 @@ import Foundation
 public enum SnippetError: Error, Equatable, Sendable, LocalizedError {
     case noSelection
     case noFolder
-    case pathHasNewline(String)
-    case answerHasNewline(String)
+    case pathHasControlCharacter(String)
+    case answerHasControlCharacter(String)
     case missingAnswer(String)
 
     public var errorDescription: String? {
         switch self {
         case .noSelection: loc("The command needs selected files, but nothing is selected.")
         case .noFolder: loc("The command needs the current folder, but it is not known.")
-        case let .pathHasNewline(path):
-            loc("The path \(path.debugDescription) contains a line break, so it cannot be inserted into a command.")
-        case let .answerHasNewline(name): loc("The answer for «\(name)» contains a line break.")
+        case let .pathHasControlCharacter(path):
+            loc("The path \(path.debugDescription) contains a line break or control character, which Hostdeck does not type into the terminal.")
+        case let .answerHasControlCharacter(name): loc("The answer for «\(name)» contains a line break or control character, which Hostdeck does not type into the terminal.")
         case let .missingAnswer(name): loc("No answer for «\(name)».")
         }
     }
@@ -45,7 +45,7 @@ public enum SnippetTemplate {
         _ command: String, folder: String?, selection: [String], answers: [String: String], shell: ShellKind?
     ) throws(SnippetError) -> String {
         func quote(_ path: String) throws(SnippetError) -> String {
-            if path.contains(where: \.isNewline) { throw .pathHasNewline(path) }
+            if hasControlCharacter(path) { throw .pathHasControlCharacter(path) }
             return shell == .fish ? RemotePath.fishQuote(path) : RemotePath.shellQuote(path)
         }
         var out = ""
@@ -62,11 +62,19 @@ public enum SnippetTemplate {
                 out += quoted.joined(separator: " ")
             case let .question(name):
                 guard let answer = answers[name] else { throw .missingAnswer(name) }
-                if answer.contains(where: \.isNewline) { throw .answerHasNewline(name) }
+                if hasControlCharacter(answer) { throw .answerHasControlCharacter(name) }
                 out += answer
             }
         }
         return out
+    }
+
+    /// Controls (including tab), DEL, C1 controls and line separators: the terminal or readline
+    /// acts on them even inside quotes, and remote file names are not trusted.
+    private static func hasControlCharacter(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            $0.value < 0x20 || (0x7f...0x9f).contains($0.value) || $0.value == 0x2028 || $0.value == 0x2029
+        }
     }
 
     private static func tokens(_ command: String) -> [Token] {
