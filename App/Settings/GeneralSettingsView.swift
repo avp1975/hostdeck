@@ -14,7 +14,7 @@ struct GeneralSettingsView: View {
         @Bindable var preferences = model.preferences
         Form {
             Picker("Appearance", selection: $preferences.appearance) {
-                Text("System").tag(AppAppearance.system)
+                Text("System appearance").tag(AppAppearance.system)
                 Text("Light").tag(AppAppearance.light)
                 Text("Dark").tag(AppAppearance.dark)
             }

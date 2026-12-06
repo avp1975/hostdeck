@@ -2865,6 +2865,22 @@
         }
       }
     },
+    "System appearance" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системне"
+          }
+        }
+      }
+    },
     "System Monospaced" : {
       "localizations" : {
         "uk" : {

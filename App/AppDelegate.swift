@@ -18,14 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Sets the app-wide look from the preference and re-arms itself for the next change, so every
     /// window, sheet, editor and terminal follows at once, with or without a window open.
     private func applyAppearance() {
-        guard NSApp != nil else { return }
         observesAppearance = true
         let choice = withObservationTracking {
             model.preferences.appearance
         } onChange: { [weak self] in
             Task { @MainActor in self?.applyAppearance() }
         }
-        NSApp.appearance = switch choice {
+        NSApplication.shared.appearance = switch choice {
         case .system: nil
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
