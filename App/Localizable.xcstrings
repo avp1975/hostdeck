@@ -789,16 +789,6 @@
         }
       }
     },
-    "All servers" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Усі сервери"
-          }
-        }
-      }
-    },
     "Appearance" : {
       "localizations" : {
         "uk" : {
@@ -1071,7 +1061,7 @@
         }
       }
     },
-    "Chosen servers" : {
+    "Chosen Servers" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
@@ -2243,6 +2233,16 @@
         }
       }
     },
+    "Inserted, not run: Hostdeck runs snippets only in bash, zsh or fish with “Track the terminal's folder” on (Settings → Terminal)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вставлено, але не виконано: Hostdeck виконує сніпети лише в bash, zsh або fish з увімкненим «Стежити за папкою термінала» (Параметри → Термінал)"
+          }
+        }
+      }
+    },
     "Inserted, not run: a program is running or the prompt isn't ready" : {
       "localizations" : {
         "uk" : {
@@ -2729,6 +2729,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Через sudo не змінено. Сервер відмовив у зміні для %@; об’єкти, змінені до відмови, лишаються зміненими."
+          }
+        }
+      }
+    },
+    "Not inserted: no connection to the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вставлено: немає з’єднання із сервером"
           }
         }
       }

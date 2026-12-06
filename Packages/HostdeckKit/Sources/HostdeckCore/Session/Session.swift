@@ -926,7 +926,8 @@ public final class Session: Identifiable {
     /// With no shell yet, one still opening (the caller has shown the terminal, which opens it)
     /// or one with Hostdeck's prompt hook that has not reached its first prompt, it first waits
     /// up to `snippetPromptWait` for the prompt; when that runs out the text is pasted without
-    /// Enter (and later snippets no longer wait for that shell). The wait is ended (`.cancelled`,
+    /// Enter (and later snippets no longer wait for that shell). A shell opened without the
+    /// prompt hook ends the wait as soon as it is open (the text then goes without Enter). The wait is ended (`.cancelled`,
     /// nothing pasted) by the user's typing, a drop, closing the tab, a failure to open the
     /// shell, another snippet, or the task's cancellation. Without a shell or a paste route
     /// nothing is written (the text is never typed into the shell around the terminal view).
@@ -941,7 +942,9 @@ public final class Session: Identifiable {
 
         if shell == nil || isOpeningTerminal || shellAwaitsFirstPrompt {
             let start = terminalClock()
-            while !canTypeIntoTerminal {
+            // A shell without the prompt hook never reports a prompt: once it is open, waiting
+            // longer cannot help.
+            while !canTypeIntoTerminal, shell == nil || isOpeningTerminal || shellAwaitsFirstPrompt {
                 if terminalClock() - start >= Self.snippetPromptWait {
                     shellAwaitsFirstPrompt = false
                     break

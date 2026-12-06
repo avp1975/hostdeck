@@ -112,10 +112,12 @@ public final class TerminalController: NSObject {
 
     /// Text from the app (a snippet), pasted the way the user's paste goes (`asPaste`): through
     /// SwiftTerm's paste, bracketed when the program turned bracketed paste on, counted as typing.
-    /// false, with nothing sent, when the view cannot paste it safely (`pasteSafely`).
+    /// The view then scrolls to the bottom, where the text appears, should the user have scrolled
+    /// up. false, with nothing sent, when the view cannot paste it safely (`pasteSafely`).
     private func pasteFromApp(_ text: String) -> Bool {
         var pasted = false
         view.asPaste { pasted = view.pasteSafely(text) }
+        if pasted { view.scroll(toPosition: 1) }
         return pasted
     }
 

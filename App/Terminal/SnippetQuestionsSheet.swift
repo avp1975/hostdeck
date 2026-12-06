@@ -17,7 +17,7 @@ struct SnippetQuestionsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(verbatim: request.snippet.name)
+            Text(verbatim: request.snippet.name.isEmpty ? String(localized: "Untitled Snippet") : request.snippet.name)
                 .font(.headline)
             Form {
                 ForEach(Array(request.questions.enumerated()), id: \.offset) { index, name in
@@ -46,6 +46,8 @@ struct SnippetQuestionsSheet: View {
     }
 
     private func send() {
+        // Return in a field also triggers the default button: only the first one sends.
+        guard isShown else { return }
         let values = Dictionary(
             zip(request.questions, answers).map { ($0, $1) }, uniquingKeysWith: { first, _ in first })
         close()
@@ -56,7 +58,11 @@ struct SnippetQuestionsSheet: View {
         }
     }
 
+    private var isShown: Bool {
+        if case .snippetQuestions(let shown)? = model.sheet { shown.id == request.id } else { false }
+    }
+
     private func close() {
-        if case .snippetQuestions(let shown)? = model.sheet, shown.id == request.id { model.sheet = nil }
+        if isShown { model.sheet = nil }
     }
 }

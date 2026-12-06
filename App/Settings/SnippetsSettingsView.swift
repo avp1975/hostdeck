@@ -9,7 +9,7 @@ import SwiftUI
 struct SnippetsSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: Snippet.ID?
-    /// Snippets switched to "Chosen servers" before any server was ticked (until then they are
+    /// Snippets switched to "Chosen Servers" before any server was ticked (until then they are
     /// still offered on every server).
     @State private var choosingServers: Set<Snippet.ID> = []
 
@@ -163,8 +163,8 @@ struct SnippetsSettingsView: View {
         let servers = model.tree.allServers().filter { $0.server.proto.supportsTerminal }
         Section {
             Picker("Servers", selection: scope) {
-                Text("All servers").tag(ServerScope.all)
-                Text("Chosen servers").tag(ServerScope.chosen)
+                Text("All Servers").tag(ServerScope.all)
+                Text("Chosen Servers").tag(ServerScope.chosen)
             }
             if scope.wrappedValue == .chosen {
                 if servers.isEmpty {
@@ -211,7 +211,7 @@ struct SnippetsSettingsView: View {
                     if !snippet.wrappedValue.serverIDs.contains(serverID) { snippet.wrappedValue.serverIDs.append(serverID) }
                 } else {
                     snippet.wrappedValue.serverIDs.removeAll { $0 == serverID }
-                    // Unticking the last one keeps "Chosen servers" until "All servers" is picked.
+                    // Unticking the last one keeps "Chosen Servers" until "All Servers" is picked.
                     if snippet.wrappedValue.serverIDs.isEmpty { choosingServers.insert(snippet.wrappedValue.id) }
                 }
             })

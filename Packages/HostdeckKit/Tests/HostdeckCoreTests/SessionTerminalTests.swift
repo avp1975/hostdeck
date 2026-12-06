@@ -873,6 +873,31 @@ import Testing
         #expect(recorder.texts == ["uptime"])
     }
 
+    /// A shell opened without Hostdeck's prompt hook (sh, tcsh, or folder tracking off) never
+    /// reports a prompt: a snippet sent while it opens is pasted, without Enter, as soon as it is
+    /// open, not after the whole wait.
+    @Test(arguments: [("/bin/sh", true), ("/usr/local/bin/tcsh", true), ("/bin/bash", false)])
+    func shellWithoutPromptHookIsNotWaitedForWhileOpening(_ loginShell: String, _ tracking: Bool) async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = loginShell
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        manager.trackTerminalFolder = { tracking }
+        let connection = try #require(factory.lastConnection)
+        connection.openShellDelay = .milliseconds(100)
+        _ = Self.manualClock(session)  // a wait would never end by itself
+        let recorder = Self.pasteRoute(session)
+        let opening = Task { await session.openTerminal(cols: 80, rows: 24) }
+        #expect(await waitUntil { session.isOpeningTerminal })
+        let delivery = Task { await session.deliverSnippet("uptime", run: true) }
+        await opening.value
+        try #require(session.shell != nil)
+        #expect(await waitUntil { recorder.texts == ["uptime"] })
+        // Not delivered (or still waiting): end the wait so the test cannot hang.
+        if recorder.texts.isEmpty { delivery.cancel() }
+        #expect(await delivery.value == .insertedNotRun)
+    }
+
     @Test func afterATimeOutTheSameShellIsNotWaitedFor() async throws {
         let (manager, session, _, clock, recorder, delivery) =
             try await deliveryWhileOpening("uptime", run: true)

@@ -87,7 +87,13 @@ extension AppModel {
     /// (opening a shell when there is none) and pastes the text. Enter follows only for
     /// "Run immediately" at a settled prompt; otherwise a hint says why it did not.
     func sendSnippet(_ snippet: Snippet, in session: Session, context: SnippetContext, answers: [String: String]) {
-        guard session.state == .connected, manager.session(session.id) != nil else { return }
+        guard session.state == .connected, manager.session(session.id) != nil else {
+            // The connection went while the questions were asked.
+            if shownSession === session {
+                showHint(String(localized: "Not inserted: no connection to the server"), systemImage: "exclamationmark.triangle")
+            }
+            return
+        }
         let text: String
         do throws(SnippetError) {
             text = try SnippetTemplate.expand(
@@ -111,8 +117,13 @@ extension AppModel {
             case .ran, .inserted:
                 break
             case .insertedNotRun:
+                // Without the prompt hook (sh, tcsh, or folder tracking off) the prompt is never
+                // known to be ready.
+                let unhooked = session.shell != nil && session.terminalShellKind == nil
                 showHint(
-                    String(localized: "Inserted, not run: a program is running or the prompt isn't ready"),
+                    unhooked
+                        ? String(localized: "Inserted, not run: Hostdeck runs snippets only in bash, zsh or fish with “Track the terminal's folder” on (Settings → Terminal)")
+                        : String(localized: "Inserted, not run: a program is running or the prompt isn't ready"),
                     systemImage: "info.circle")
             case .refusedMultiline:
                 showHint(

@@ -12,6 +12,25 @@ import Testing
         #expect(unknown == "ls '/a b'")
     }
 
+    /// A Return left at the end of the command field does not make a one-line command a
+    /// multi-line paste (refused by shells without bracketed paste); lines inside are kept.
+    @Test func trailingLineEndsAndBlankLinesAreDropped() throws {
+        let cases: [(String, String)] = [
+            ("uptime\n", "uptime"),
+            ("uptime\r\n", "uptime"),
+            ("df -h\n\n  \n\t\n", "df -h"),
+            ("ls \n", "ls "),
+            ("echo a\necho b\n", "echo a\necho b"),
+            ("  \necho a", "  \necho a"),
+            ("tail {?File}\u{2028}", "tail x"),
+            ("\n\n", ""),
+        ]
+        for (command, expected) in cases {
+            let out = try SnippetTemplate.expand(command, folder: nil, selection: [], answers: ["File": "x"], shell: nil)
+            #expect(out == expected, "\(command.debugDescription)")
+        }
+    }
+
     @Test func fishQuotingForSelection() throws {
         let out = try SnippetTemplate.expand(
             "rm {selection}", folder: nil, selection: ["dir\\", "it's"], answers: [:], shell: .fish)
