@@ -4,9 +4,18 @@ public enum SudoMode: Sendable { case none, noPassword, withPassword }
 
 /// POSIX scripts that change permissions and ownership on the server. Symbolic links are
 /// never followed or changed.
+///
+/// The tools' error messages are bounded: a refused `chown -R` on a big tree writes a line per
+/// file, more than a command may write. They are collected in a temporary file (descriptor 3),
+/// and only the first `errorLines` lines (at most `errorBytes` bytes), followed by the first
+/// permission refusal, reach standard error. Without a temporary file they go to standard error
+/// as they are. Standard input is never read (sudo reads its password from it).
 public enum AttributeScript {
+    static let errorLines = 20
+    static let errorBytes = 8192
+
     public static func script(for change: AttributeChange, items: [RemoteItem]) -> String {
-        var lines = ["rc=0"]
+        var lines = ["rc=0", #"e=$(mktemp 2>/dev/null) && [ -n "$e" ] && exec 3>"$e" || { e=; exec 3>&2; }"#]
         let q = RemotePath.shellQuote
         let owner = change.owner.flatMap { OwnerName.isValid($0) ? $0 : nil }
         let group = change.group.flatMap { OwnerName.isValid($0) ? $0 : nil }
@@ -18,9 +27,9 @@ public enum AttributeScript {
             let r = change.recursive && isDir ? "-R " : ""
             if let owner {
                 let spec = group.map { "\(owner):\($0)" } ?? owner
-                lines.append("chown \(r)-- \(spec) \(path) || rc=1")
+                lines.append("chown \(r)-- \(spec) \(path) 2>&3 || rc=1")
             } else if let group {
-                lines.append("chgrp \(r)-- \(group) \(path) || rc=1")
+                lines.append("chgrp \(r)-- \(group) \(path) 2>&3 || rc=1")
             }
             // chown clears setuid/setgid, so chmod runs after it.
             if let edit = change.permissions, edit.isChanged {
@@ -30,19 +39,22 @@ public enum AttributeScript {
                     let old = item.permissions ?? Permissions(mode: 0)
                     let new = edit.applied(to: old)
                     if item.permissions == nil || new != old {
-                        lines.append("chmod -- \(chmodMode(new, directory: item.kind == .directory)) \(path) || rc=1")
+                        lines.append("chmod -- \(chmodMode(new, directory: item.kind == .directory)) \(path) 2>&3 || rc=1")
                     }
                 }
             }
             if change.recursive && isDir {
                 if let m = change.innerFileMode {
-                    lines.append("find -P -- \(path) -mindepth 1 ! -type l -type f -exec chmod -- \(chmodMode(m, directory: false)) {} + || rc=1")
+                    lines.append("find -P -- \(path) -mindepth 1 ! -type l -type f -exec chmod -- \(chmodMode(m, directory: false)) {} + 2>&3 || rc=1")
                 }
                 if let m = change.innerFolderMode {
-                    lines.append("find -P -- \(path) -mindepth 1 ! -type l -type d -exec chmod -- \(chmodMode(m, directory: true)) {} + || rc=1")
+                    lines.append("find -P -- \(path) -mindepth 1 ! -type l -type d -exec chmod -- \(chmodMode(m, directory: true)) {} + 2>&3 || rc=1")
                 }
             }
         }
+        lines.append("exec 3>&-")
+        lines.append(#"if [ -n "$e" ]; then head -n \#(errorLines) "$e" | head -c \#(errorBytes) >&2; "# +
+                     #"grep -E 'Operation not permitted|Permission denied' "$e" | head -n 1 >&2; rm -f -- "$e"; fi"#)
         lines.append("[ \"$rc\" = 0 ]")
         return lines.joined(separator: "\n")
     }

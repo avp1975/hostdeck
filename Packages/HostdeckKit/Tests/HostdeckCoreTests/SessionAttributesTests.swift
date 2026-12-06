@@ -245,8 +245,8 @@ import Testing
         let run = try #require(factory.lastConnection?.commandRuns.first)
         let script = try #require(run.script)
         #expect(script.hasPrefix("LC_ALL=C; export LC_ALL; "))
-        #expect(script.contains("chown -R -- www-data:web '/d/top' || rc=1"))
-        #expect(script.contains("chown -- www-data:web '/d/a' || rc=1"))
+        #expect(script.contains("chown -R -- www-data:web '/d/top' 2>&3 || rc=1"))
+        #expect(script.contains("chown -- www-data:web '/d/a' 2>&3 || rc=1"))
         // Permissions go over SFTP, never in the command.
         #expect(!script.contains("chmod"))
         #expect(run.input.isEmpty)

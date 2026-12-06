@@ -124,4 +124,26 @@ final class AttributesStandTests {
             #expect(failures.first?.reason.userMessage.contains("nosuchgroup") == true, "\(failures)")
         }
     }
+
+    /// `chown -R` refused on a big tree writes a line per file: far more than a command may
+    /// write (1 MiB). The script keeps only the first lines, so the refusal still asks for sudo.
+    @Test func refusedChownOfBigTreeAsksForSudo() async throws {
+        try await withSession { session, helper, base, _ in
+            let q = RemotePath.shellQuote
+            // 5000 files with 200-character names: about 1.4 MiB of "Operation not permitted" lines.
+            try await sh(helper, """
+                set -e; mkdir -- \(q(base))/big; cd -- \(q(base))/big
+                i=0; while [ $i -lt 5000 ]; do i=$((i+1)); : > "$(printf '%0200d' $i)"; done
+                """)
+            try await session.refresh()
+            let big = try #require(session.items.first { $0.name == "big" })
+            let change = AttributeChange(owner: stand.sudoUser, recursive: true)
+            #expect(try await session.changeAttributes([big], change, progress: { _ in }) == .needsSudo)
+            #expect(session.canChangeOwner)
+            #expect(try await sh(helper, "stat -c '%U' -- \(q(base))/big") == "\(stand.user)\n")
+            // Nothing left behind in the temporary folder.
+            #expect(try await sh(helper, "find /tmp -maxdepth 1 -user \(stand.user) -name 'tmp.*' | wc -l")
+                .trimmingCharacters(in: .whitespacesAndNewlines) == "0")
+        }
+    }
 }

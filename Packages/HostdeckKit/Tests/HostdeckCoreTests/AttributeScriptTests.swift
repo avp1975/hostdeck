@@ -78,6 +78,82 @@ struct AttributeScriptTests {
         #expect(!script.contains("-L"))
     }
 
+    @Test func toolErrorsGoToATemporaryFile() {
+        var c = AttributeChange(owner: "a", recursive: true, innerFileMode: Permissions(octal: "644"))
+        c.group = "b"
+        let dir = RemoteItem(path: "/d", name: "d", kind: .directory, permissions: Permissions(octal: "755"))
+        let script = AttributeScript.script(for: c, items: [dir])
+        #expect(script.contains("chown -R -- a:b '/d' 2>&3 || rc=1"))
+        #expect(script.contains("-exec chmod -- 644 {} + 2>&3 || rc=1"))
+        // Every tool line sends its errors to descriptor 3; nothing reads standard input.
+        for line in script.split(separator: "\n") where line.hasPrefix("chown") || line.hasPrefix("find") {
+            #expect(line.contains(" 2>&3 "), "\(line)")
+        }
+        #expect(!script.contains("<"))
+        #expect(script.hasSuffix("[ \"$rc\" = 0 ]"))
+    }
+
+    /// Runs `script` with /bin/sh, with `tools` (name → shell body) first in PATH.
+    private func run(_ script: String, tools: [String: String]) throws -> (status: Int32, stderr: String, temp: [String]) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hostdeck-script-\(UUID().uuidString)")
+        let bin = dir.appendingPathComponent("bin"), tmp = dir.appendingPathComponent("tmp")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (name, body) in tools {
+            let url = bin.appendingPathComponent(name)
+            try ("#!/bin/sh\n" + body).write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script]
+        process.environment = ["PATH": bin.path + ":/usr/bin:/bin", "TMPDIR": tmp.path + "/", "LC_ALL": "C"]
+        let errors = Pipe()
+        process.standardError = errors
+        process.standardOutput = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let left = try FileManager.default.contentsOfDirectory(atPath: tmp.path)
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self), left)
+    }
+
+    @Test func manyErrorsAreCutToTheFirstLinesAndTheRefusal() throws {
+        // A refused `chgrp -R` on a big tree: one line per file, far more than a command may write.
+        let chgrp = """
+            i=0; while [ $i -lt 20000 ]; do i=$((i+1)); echo "chgrp: changing group of 'f$i': Operation not permitted" >&2; done
+            exit 1
+            """
+        var c = AttributeChange(group: "staff", recursive: true)
+        c.owner = nil
+        let dir = RemoteItem(path: "/d", name: "d", kind: .directory)
+        let result = try run(AttributeScript.script(for: c, items: [dir]), tools: ["chgrp": chgrp])
+        #expect(result.status == 1)
+        #expect(result.stderr.utf8.count <= 9 * 1024)
+        #expect(result.stderr.hasPrefix("chgrp: changing group of 'f1': Operation not permitted\n"))
+        #expect(result.temp.isEmpty)
+
+        // A refusal after other errors is still reported.
+        let mixed = """
+            i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo "chgrp: invalid thing $i" >&2; done
+            echo "chgrp: changing group of 'x': Operation not permitted" >&2
+            exit 1
+            """
+        let late = try run(AttributeScript.script(for: c, items: [dir]), tools: ["chgrp": mixed])
+        #expect(late.status == 1)
+        #expect(late.stderr.contains("chgrp: invalid thing 1\n"))
+        #expect(!late.stderr.contains("chgrp: invalid thing 100\n"))
+        #expect(late.stderr.contains("chgrp: changing group of 'x': Operation not permitted"))
+
+        // Success: nothing written, status 0, the temporary file removed.
+        let fine = try run(AttributeScript.script(for: c, items: [dir]), tools: ["chgrp": "exit 0"])
+        #expect(fine.status == 0)
+        #expect(fine.stderr.isEmpty)
+        #expect(fine.temp.isEmpty)
+    }
+
     @Test func wrappedIsLoginShellAgnostic() throws {
         let plain = AttributeScript.wrapped("echo hi", sudo: .none)
         #expect(plain.range(of: #"^sh -c 'eval "\$\(printf %s [A-Za-z0-9+/=]+ \| base64 -d\)"'$"#, options: .regularExpression) != nil)
