@@ -14,17 +14,6 @@ public enum AttributeScript {
             // chmod and chown follow links, so a link item is left alone entirely.
             if case .symlink = item.kind { continue }
             let path = q(item.path)
-            if let edit = change.permissions, edit.isChanged {
-                // Without known permissions the result of a bit edit cannot be computed;
-                // only a whole-mode octal override can still be applied.
-                if item.permissions != nil || edit.octal != nil {
-                    let old = item.permissions ?? Permissions(mode: 0)
-                    let new = edit.applied(to: old)
-                    if item.permissions == nil || new != old {
-                        lines.append("chmod -- \(chmodMode(new)) \(path) || rc=1")
-                    }
-                }
-            }
             let isDir = item.kind == .directory
             let r = change.recursive && isDir ? "-R " : ""
             if let owner {
@@ -33,12 +22,24 @@ public enum AttributeScript {
             } else if let group {
                 lines.append("chgrp \(r)-- \(group) \(path) || rc=1")
             }
+            // chown clears setuid/setgid, so chmod runs after it.
+            if let edit = change.permissions, edit.isChanged {
+                // Without known permissions the result of a bit edit cannot be computed;
+                // only a whole-mode octal override can still be applied.
+                if item.permissions != nil || edit.octal != nil {
+                    let old = item.permissions ?? Permissions(mode: 0)
+                    let new = edit.applied(to: old)
+                    if item.permissions == nil || new != old {
+                        lines.append("chmod -- \(chmodMode(new, directory: item.kind == .directory)) \(path) || rc=1")
+                    }
+                }
+            }
             if change.recursive && isDir {
                 if let m = change.innerFileMode {
-                    lines.append("find -P -- \(path) -mindepth 1 ! -type l -type f -exec chmod -- \(chmodMode(m)) {} + || rc=1")
+                    lines.append("find -P -- \(path) -mindepth 1 ! -type l -type f -exec chmod -- \(chmodMode(m, directory: false)) {} + || rc=1")
                 }
                 if let m = change.innerFolderMode {
-                    lines.append("find -P -- \(path) -mindepth 1 ! -type l -type d -exec chmod -- \(chmodMode(m)) {} + || rc=1")
+                    lines.append("find -P -- \(path) -mindepth 1 ! -type l -type d -exec chmod -- \(chmodMode(m, directory: true)) {} + || rc=1")
                 }
             }
         }
@@ -46,9 +47,12 @@ public enum AttributeScript {
         return lines.joined(separator: "\n")
     }
 
-    /// Three digits when no special bit is set, four otherwise.
-    private static func chmodMode(_ p: Permissions) -> String {
+    /// Files: three digits when no special bit is set, four otherwise. Directories: always
+    /// five digits, because GNU chmod keeps a directory's setuid/setgid bits for any
+    /// shorter numeric mode.
+    private static func chmodMode(_ p: Permissions, directory: Bool) -> String {
         let s = p.octalString
+        if directory { return "0" + s }
         return p.mode & 0o7000 == 0 ? String(s.dropFirst()) : s
     }
 

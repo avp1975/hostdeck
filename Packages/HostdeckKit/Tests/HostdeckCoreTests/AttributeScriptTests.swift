@@ -34,6 +34,29 @@ struct AttributeScriptTests {
         #expect(script.contains("chown -- deploy '/a'"))
     }
 
+    @Test func chownComesBeforeChmodSoSpecialBitsSurvive() {
+        var edit = PermissionsEdit(originals: [Permissions(octal: "755")])
+        edit.setOctalText("4755")
+        var c = AttributeChange(permissions: edit)
+        c.owner = "nobody"
+        let script = AttributeScript.script(for: c, items: [file("/s", "755")])
+        let chown = script.range(of: "chown -- nobody '/s'")
+        let chmod = script.range(of: "chmod -- 4755 '/s'")
+        #expect(chown != nil && chmod != nil)
+        if let a = chown, let b = chmod { #expect(a.lowerBound < b.lowerBound) }
+    }
+
+    @Test func directoriesGetFiveDigitModeSoSpecialBitsClear() {
+        var edit = PermissionsEdit(originals: [Permissions(octal: "2775")])
+        edit.setOctalText("0755")
+        let dir = RemoteItem(path: "/d", name: "d", kind: .directory, permissions: Permissions(octal: "2775"))
+        let script = AttributeScript.script(for: AttributeChange(permissions: edit), items: [dir])
+        #expect(script.contains("chmod -- 00755 '/d'"))
+        var edit2 = PermissionsEdit(originals: [Permissions(octal: "644")])
+        edit2.setOctalText("0600")
+        #expect(AttributeScript.script(for: AttributeChange(permissions: edit2), items: [file("/f", "644")]).contains("chmod -- 600 '/f'"))
+    }
+
     @Test func ownerAndGroupForms() {
         var c = AttributeChange()
         c.owner = "a"; c.group = "b"
@@ -50,7 +73,7 @@ struct AttributeScriptTests {
         let dir = RemoteItem(path: "/srv/app", name: "app", kind: .directory, permissions: Permissions(octal: "755"))
         let script = AttributeScript.script(for: c, items: [dir])
         #expect(script.contains("chown -R -- www-data '/srv/app'"))
-        #expect(script.contains("find -P -- '/srv/app' -mindepth 1 ! -type l -type d -exec chmod -- 755 {} +"))
+        #expect(script.contains("find -P -- '/srv/app' -mindepth 1 ! -type l -type d -exec chmod -- 00755 {} +"))
         #expect(!script.contains("-type f"))
         #expect(!script.contains("-L"))
     }
