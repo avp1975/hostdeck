@@ -19,7 +19,6 @@
 "The server did not open an SFTP session." = "The server did not open an SFTP session.";
 "The server did not run the command." = "The server did not run the command.";
 "The server does not allow connections through it (AllowTcpForwarding)." = "The server does not allow connections through it (AllowTcpForwarding).";
-"The server refused to run the command." = "The server refused to run the command.";
 "The terminal session has ended." = "The terminal session has ended.";
 "pseudo-terminal (PTY) allocation is not allowed" = "pseudo-terminal (PTY) allocation is not allowed";
 "starting a shell is not allowed" = "starting a shell is not allowed";

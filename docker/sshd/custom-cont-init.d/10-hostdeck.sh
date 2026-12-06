@@ -1,5 +1,6 @@
 #!/bin/sh
-# Hostdeck integration-test setup: sftp-only user without TTY, two sudo users. Idempotent.
+# Hostdeck integration-test setup: sftp-only user without TTY, two sudo users, a second group for
+# tester. Idempotent.
 set -eu
 
 if ! id sftponly >/dev/null 2>&1; then
@@ -16,6 +17,10 @@ echo "sudoer:sudopass" | chpasswd
 echo "nopasswd:secret" | chpasswd
 printf '%s\n' 'sudoer ALL=(ALL:ALL) ALL' 'nopasswd ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/hostdeck
 chmod 440 /etc/sudoers.d/hostdeck
+
+# tester also belongs to a second group, so it can change the group of its own files without sudo.
+getent group hostdeck >/dev/null 2>&1 || addgroup hostdeck
+addgroup tester hostdeck 2>/dev/null || true
 
 CONF=/config/sshd/sshd_config
 mkdir -p /config/sshd

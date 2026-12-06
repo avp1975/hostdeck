@@ -167,6 +167,10 @@ extension RemoteError {
     public static func notRegularFile(_ path: String) -> RemoteError {
         .other(loc("\(path) is not a regular file: Hostdeck opens regular files only."))
     }
+
+    /// The server refused to run a command (`exec`): the account may not run commands, or the
+    /// server forbids them.
+    public static var commandRefused: RemoteError { .other(loc("The server refused to run the command.")) }
 }
 
 /// How `RemoteFileSystem.openWrite` treats an existing file.

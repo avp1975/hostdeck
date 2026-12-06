@@ -35,6 +35,8 @@ struct Stand {
     let sudoPassword = itEnv["HOSTDECK_IT_SUDO_PASSWORD"] ?? "sudopass"
     /// In sudoers with `NOPASSWD: ALL`; signs in with the stand's keys too.
     let nopasswdUser = itEnv["HOSTDECK_IT_NOPASSWD_USER"] ?? "nopasswd"
+    /// A group tester belongs to besides its own (changing a file's group needs no sudo then).
+    let testerSecondGroup = itEnv["HOSTDECK_IT_SECOND_GROUP"] ?? "hostdeck"
     /// The second sshd, reachable only from inside the stand's network (a jump server's target);
     /// same users and keys. Its host name is also its container's `hostname`.
     let innerHost = itEnv["HOSTDECK_IT_INNER_HOST"] ?? "hostdeck-it-sshd-inner"

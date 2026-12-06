@@ -112,3 +112,14 @@
 "its jump server is skipped" = "його проміжний сервер пропущено";
 "a jump server in the chain already has another jump server" = "у проміжного сервера в ланцюжку вже є інший проміжний сервер";
 "jump servers loop or are too many" = "проміжні сервери утворюють петлю або їх забагато";
+
+/* Changing permissions, owner and group */
+"Invalid user or group name." = "Неприпустиме ім’я користувача або групи.";
+"The owner and group cannot be changed over FTP." = "Через FTP не можна змінити власника й групу.";
+"This account cannot run commands on the server, so the owner and group cannot be changed." = "Цей обліковий запис не може виконувати команди на сервері, тому власника й групу змінити не можна.";
+"Symbolic links are left unchanged (changing one would change the item it points to)." = "Символьні посилання не змінюються (зміна посилання змінила б те, на що воно вказує).";
+"The current permissions are unknown, so only a full octal value can be applied." = "Поточні права доступу невідомі, тож можна застосувати лише повний вісімковий код.";
+"The server did not finish changing the owner and group in time. The command may still be running on the server." = "Сервер не встиг змінити власника й групу. Команда, можливо, ще виконується на сервері.";
+"The owner or group was not changed: %@" = "Власника або групу не змінено: %@";
+"The owner or group was not changed (exit status %@)." = "Власника або групу не змінено (код завершення %@).";
+"The server refused to run the command." = "Сервер відмовився виконати команду.";

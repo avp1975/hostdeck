@@ -19,7 +19,6 @@
 "The server did not open an SFTP session." = "Сервер не відкрив сеанс SFTP.";
 "The server did not run the command." = "Сервер не виконав команду.";
 "The server does not allow connections through it (AllowTcpForwarding)." = "Сервер не дозволяє з’єднань через себе (AllowTcpForwarding).";
-"The server refused to run the command." = "Сервер відмовився виконати команду.";
 "The terminal session has ended." = "Сеанс термінала завершено.";
 "pseudo-terminal (PTY) allocation is not allowed" = "виділення псевдотермінала (PTY) заборонено";
 "starting a shell is not allowed" = "запуск оболонки заборонено";

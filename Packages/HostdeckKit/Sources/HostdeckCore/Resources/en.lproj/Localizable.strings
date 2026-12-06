@@ -112,3 +112,14 @@
 "its jump server is skipped" = "its jump server is skipped";
 "a jump server in the chain already has another jump server" = "a jump server in the chain already has another jump server";
 "jump servers loop or are too many" = "jump servers loop or are too many";
+
+/* Changing permissions, owner and group */
+"Invalid user or group name." = "Invalid user or group name.";
+"The owner and group cannot be changed over FTP." = "The owner and group cannot be changed over FTP.";
+"This account cannot run commands on the server, so the owner and group cannot be changed." = "This account cannot run commands on the server, so the owner and group cannot be changed.";
+"Symbolic links are left unchanged (changing one would change the item it points to)." = "Symbolic links are left unchanged (changing one would change the item it points to).";
+"The current permissions are unknown, so only a full octal value can be applied." = "The current permissions are unknown, so only a full octal value can be applied.";
+"The server did not finish changing the owner and group in time. The command may still be running on the server." = "The server did not finish changing the owner and group in time. The command may still be running on the server.";
+"The owner or group was not changed: %@" = "The owner or group was not changed: %@";
+"The owner or group was not changed (exit status %@)." = "The owner or group was not changed (exit status %@).";
+"The server refused to run the command." = "The server refused to run the command.";

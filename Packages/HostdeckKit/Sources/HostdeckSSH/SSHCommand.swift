@@ -15,7 +15,7 @@ import Synchronization
 /// - The channel is created on the connection's event loop, and everything about it happens
 ///   there (`ExecChannelHandler`).
 /// - `exec` is sent with `want_reply`; a refusal (of the channel or of `exec`) is
-///   `.other("The server refused to run the command.")`.
+///   `RemoteError.commandRefused`.
 /// - Once `exec` is accepted, `input` is written and the channel's output is closed (EOF), queued
 ///   behind the input. A command that ends without reading its input is not an error.
 /// - The result comes when the server closes the channel: `exit-status` gives that status,
@@ -27,7 +27,7 @@ import Synchronization
 ///   once; the server then hangs the command's channel up.
 /// - Errors never carry the command's input or output.
 enum SSHCommand {
-    static var refusedMessage: String { loc("The server refused to run the command.") }
+    static var refusedMessage: String { RemoteError.commandRefused.userMessage }
     static var tooMuchOutputMessage: String { loc("The command wrote too much output (more than 1 MB).") }
 
     /// `dedicatedLoop`: the connection's own event loop, if it has one: kept running until the

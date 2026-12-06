@@ -117,6 +117,8 @@ final class FakeConnection: RemoteConnection {
         var commands: [String] = []
         var commandOutput: Result<String, RemoteError>?
         var commandDelay: Duration?
+        var commandRuns: [FakeCommandRun] = []
+        var commandHandler: (@Sendable (String) -> Result<CommandResult, RemoteError>)?
         var transferFS: FakeFileSystem?
         var editingFS: FakeFileSystem?
         var keepAliveScript: [RemoteError?] = []
@@ -229,6 +231,27 @@ final class FakeConnection: RemoteConnection {
         return try result.get()
     }
 
+    /// Every `runCommand(_:input:timeout:)` call so far, in order.
+    var commandRuns: [FakeCommandRun] { state.withLock { $0.commandRuns } }
+
+    /// Answers `runCommand(_:input:timeout:)` (called on the command's task, after
+    /// `commandDelay`); nil: it refuses like a connection without commands.
+    var commandHandler: (@Sendable (String) -> Result<CommandResult, RemoteError>)? {
+        get { state.withLock { $0.commandHandler } }
+        set { state.withLock { $0.commandHandler = newValue } }
+    }
+
+    func runCommand(_ command: String, input: [UInt8], timeout: Duration) async throws(RemoteError) -> CommandResult {
+        let (delay, handler) = state.withLock { s in
+            s.commandRuns.append(FakeCommandRun(command: command, input: input, timeout: timeout))
+            return (s.commandDelay, s.commandHandler)
+        }
+        try await fakeDelay(delay)
+        if isClosed { throw .connectionLost }
+        guard let handler else { throw .shellUnavailable(reason: "no commands") }
+        return try handler(command).get()
+    }
+
     // Keepalive
 
     /// Results of the next `keepAlive` calls, in order (nil = answered); after that
@@ -303,6 +326,20 @@ final class FakeConnection: RemoteConnection {
     func replayDisconnectHandler() {
         let handler = state.withLock { $0.onDisconnect }
         handler?()
+    }
+}
+
+/// One `runCommand(_:input:timeout:)` call.
+struct FakeCommandRun: Sendable {
+    var command: String
+    var input: [UInt8]
+    var timeout: Duration
+
+    /// The POSIX script inside an `AttributeScript.wrapped` command (base64-decoded); nil otherwise.
+    var script: String? {
+        guard let start = command.range(of: "printf %s "), let end = command.range(of: " | base64 -d") else { return nil }
+        return Data(base64Encoded: String(command[start.upperBound..<end.lowerBound]))
+            .map { String(decoding: $0, as: UTF8.self) }
     }
 }
 

@@ -95,6 +95,10 @@ public final class Session: Identifiable {
     /// Bumped by every successful automatic reconnect; the app shows «Connection restored».
     public private(set) var connectionRestoredCount = 0
 
+    /// The server refused a command in this tab (an account without a shell, such as an SFTP-only
+    /// login): the owner and group cannot be changed here (`canChangeOwner`).
+    var commandsRefused = false
+
     /// Uploads and downloads of this tab. They run on the current connection's transfer file
     /// system (looked up for every job, so reconnects are followed); a drop fails the running
     /// jobs («Connection lost»), closing the tab cancels them.
@@ -340,7 +344,7 @@ public final class Session: Identifiable {
         try? await refresh()
     }
 
-    private func connectedFileSystem() throws(RemoteError) -> RemoteFileSystem {
+    func connectedFileSystem() throws(RemoteError) -> RemoteFileSystem {
         try ensureConnected()
         guard let fs = fileSystem else { throw .connectionLost }
         return fs
