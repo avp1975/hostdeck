@@ -4,8 +4,8 @@ import HostdeckTerminal
 import SwiftUI
 
 /// The strip over a terminal's output: what it is (icon and title), the shell's folder or why it
-/// cannot be typed into (status), and the "Show in Files", maximize and hide buttons. Its free area is a handle: dragging it
-/// moves the divider above the panel.
+/// cannot be typed into (status), and the Snippets, "Show in Files", maximize and hide buttons. Its free area is a
+/// handle: dragging it moves the divider above the panel.
 struct TerminalHeader: View {
     let session: Session
     let controller: TerminalController
@@ -44,6 +44,7 @@ struct TerminalHeader: View {
                 .frame(minWidth: 24, maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .pointerStyle(session.terminalMaximized ? nil : .rowResize)
+            snippetsButton(focused: focused)
             Button {
                 model.showTerminalFolderInFiles(session)
             } label: {
@@ -84,5 +85,30 @@ struct TerminalHeader: View {
                 .onChanged { onDrag($0.translation.height) }
                 .onEnded { _ in onDragEnd() })
         .accessibilityElement(children: .contain)
+    }
+
+    /// Opens the snippet list (`SnippetPicker`) under the header.
+    private func snippetsButton(focused: Bool) -> some View {
+        let connected = session.state == .connected
+        let shown = Binding(
+            get: { model.snippetPickerSessionID == session.id },
+            set: { if !$0, model.snippetPickerSessionID == session.id { model.snippetPickerSessionID = nil } })
+        return Button {
+            model.toggleSnippetPicker(session)
+        } label: {
+            // The strip's colour is set for all its parts, so the disabled look is explicit.
+            Image(systemName: "text.insert")
+                .foregroundStyle(!connected ? AnyShapeStyle(.tertiary)
+                    : focused ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+        }
+        .disabled(!connected)
+        .help(String(localized: "Snippets (⌥⌘S)"))
+        .accessibilityLabel(Text("Snippets"))
+        .popover(isPresented: shown, arrowEdge: .bottom) {
+            SnippetPicker(session: session)
+                .environment(model)
+        }
+        // Hidden panel or another tab shown: the list does not come back by itself later.
+        .onDisappear { if model.snippetPickerSessionID == session.id { model.snippetPickerSessionID = nil } }
     }
 }

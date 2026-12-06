@@ -38,6 +38,17 @@ struct GoToFolderRequest: Identifiable {
     let session: Session
 }
 
+/// Opens `SnippetQuestionsSheet`: the values of a snippet's `{?Name}` placeholders, asked
+/// before it goes to the terminal. The folder and the selection were taken when it was chosen.
+struct SnippetQuestionsRequest: Identifiable {
+    let id = UUID()
+    let session: Session
+    let snippet: Snippet
+    /// Each name once, in the order of first use.
+    let questions: [String]
+    let context: AppModel.SnippetContext
+}
+
 /// Sheets the user opens. A pending prompt waits until such a sheet is closed.
 enum LocalSheet: Identifiable {
     case editor(EditorRequest)
@@ -45,6 +56,7 @@ enum LocalSheet: Identifiable {
     case switcher(id: UUID)
     case permissions(PermissionsRequest)
     case goToFolder(GoToFolderRequest)
+    case snippetQuestions(SnippetQuestionsRequest)
 
     var id: UUID {
         switch self {
@@ -53,6 +65,7 @@ enum LocalSheet: Identifiable {
         case .switcher(let id): id
         case .permissions(let request): request.id
         case .goToFolder(let request): request.id
+        case .snippetQuestions(let request): request.id
         }
     }
 }

@@ -197,8 +197,9 @@ public final class Session: Identifiable {
     /// The question for the login shell of a connection (`connectionID`); its answer is nil when
     /// the shell is not one Hostdeck can set up or the question failed.
     @ObservationIgnored private var loginShellQuestion: (connectionID: Int, answer: Task<ShellKind?, Never>)?
-    /// The running shell's login shell, when it was asked for (the typed `cd` is quoted for it).
-    @ObservationIgnored private var terminalShellKind: ShellKind?
+    /// The running shell's login shell, when it was asked for (the typed `cd` and the paths in a
+    /// snippet are quoted for it); nil without a shell or when it is not known.
+    @ObservationIgnored public private(set) var terminalShellKind: ShellKind?
     /// The snippet waiting for the shell's prompt (`deliverSnippet`); at most one at a time.
     @ObservationIgnored private var snippetWait: SnippetWait?
     /// The running shell has Hostdeck's prompt hook and is still starting: its first prompt has

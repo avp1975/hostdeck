@@ -752,6 +752,10 @@ extension FileTableView {
             menu.addItem(action(String(localized: "Copy Path"), key: "c", modifiers: [.command, .option], enabled: browser.canCopyPath) {
                 browser.copyPath()
             })
+            if let snippets = snippetItem() {
+                menu.addItem(.separator())
+                menu.addItem(snippets)
+            }
             menu.addItem(.separator())
             menu.addItem(action(String(localized: "Download To…"), key: "d", modifiers: [.command, .shift], enabled: browser.canDownload) {
                 browser.chooseFolderAndDownload()
@@ -806,6 +810,24 @@ extension FileTableView {
                 item.state = tableColumn.isHidden ? .off : .on
                 menu.addItem(item)
             }
+        }
+
+        /// "Run Snippet ▸" with the tab's snippets that use `{selection}`; nil (no item) when
+        /// there are none, which is always so on an FTP tab.
+        private func snippetItem() -> NSMenuItem? {
+            let browser = browser
+            let snippets = browser.selectionSnippets
+            guard !snippets.isEmpty else { return nil }
+            let item = NSMenuItem(title: String(localized: "Run Snippet"), action: nil, keyEquivalent: "")
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            for snippet in snippets {
+                let title = snippet.name.isEmpty ? String(localized: "Untitled Snippet") : snippet.name
+                submenu.addItem(action(title, enabled: browser.canRunSnippet) { browser.runSnippet(snippet) })
+            }
+            item.submenu = submenu
+            item.isEnabled = browser.canRunSnippet
+            return item
         }
 
         /// "Open in Terminal" `folder`; off on an FTP tab, with the reason as its tooltip.

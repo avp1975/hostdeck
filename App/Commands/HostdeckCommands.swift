@@ -1,4 +1,5 @@
 import AppKit
+import HostdeckCore
 import SwiftUI
 
 /// The File menu's own items, which replace the standard "New Window" and "Close"/"Save".
@@ -42,6 +43,7 @@ struct HostdeckCommands: Commands {
     let model: AppModel
     @Bindable var updates: UpdateController
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
@@ -124,6 +126,31 @@ struct HostdeckCommands: Commands {
             Button("Show in Files") { model.showTerminalFolderInFiles() }
                 .disabled(session?.terminalFolder == nil)
                 .optionalHelp(unavailable ?? session?.terminalFolderUnavailableReason)
+            Divider()
+            Button("Choose Snippet…") { model.showSnippetPicker() }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(!model.canShowSnippetPicker)
+                .optionalHelp(unavailable)
+            snippetsMenu(session)
+        }
+    }
+
+    /// The shown tab's snippets (bound to its server first; off while it is not connected), then
+    /// "Edit Snippets…", which is always there.
+    private func snippetsMenu(_ session: Session?) -> some View {
+        let snippets = session.map(model.offeredSnippets(in:)) ?? []
+        return Menu("Snippets") {
+            ForEach(snippets) { snippet in
+                Button(snippet.name.isEmpty ? String(localized: "Untitled Snippet") : snippet.name) {
+                    if let session = model.terminalSession { model.runSnippet(snippet, in: session) }
+                }
+                .disabled(!model.canShowSnippetPicker)
+            }
+            if !snippets.isEmpty { Divider() }
+            Button("Edit Snippets…") {
+                model.settingsTab = .snippets
+                openSettings()
+            }
         }
     }
 

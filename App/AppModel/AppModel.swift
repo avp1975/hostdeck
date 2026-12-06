@@ -40,6 +40,8 @@ final class AppModel {
     let certificates: CertificateTrustStore
     /// Quick-look and editor windows of remote files (Space, ↩), one per file.
     let quickLooks = QuickLookWindows()
+    /// Command snippets (Settings → Snippets), in `snippets.json` next to `servers.json`.
+    let snippetStore = SnippetStore(directory: ServerStore.defaultFileURL.deletingLastPathComponent())
     /// nil when `servers.json` could not be read. Then nothing may change the catalog, so the
     /// file is never overwritten; quick connect (`user@host`) still works.
     let catalog: ServerCatalog?
@@ -72,6 +74,12 @@ final class AppModel {
     var connectFocusRequest = 0
     var sheet: LocalSheet?
     var alert: AppAlert?
+    /// The tab whose snippet list is open over its terminal header.
+    var snippetPickerSessionID: UUID?
+    /// The tab the settings window shows.
+    var settingsTab: SettingsTab = .general
+    /// Bumped by every snippet sent to a terminal: only the latest one reports how it went.
+    @ObservationIgnored var snippetDeliveryGeneration = 0
     var columnVisibility: NavigationSplitViewVisibility = .all
 
     init() {
@@ -141,6 +149,7 @@ final class AppModel {
         syncEditorFont()
         syncMaxParallelTransfers()
         quickLooks.editorFont = { [weak self] in self?.preferredEditorFont ?? CodeTextView.font }
+        forgetMissingSnippetServers()
         autoImportSSHConfigIfNeeded()
     }
 
@@ -619,6 +628,7 @@ final class AppModel {
             try catalog.deleteServer(id)
             TerminalHeightStore(minimum: Double(TerminalSplitView.minPaneHeight)).forget(id)
             recentServers.forget(id)
+            snippetStore.forgetServers([id])
             syncAutoReconnect()
         } catch {
             alert = AppAlert(title: String(localized: "Could not delete the server"), message: UserFacing.message(error))

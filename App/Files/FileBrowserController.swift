@@ -340,6 +340,17 @@ final class FileBrowserController {
         model?.openInTerminal(folder, in: session)
     }
 
+    /// "Run Snippet" in the context menu: the tab's snippets that use `{selection}` (none on
+    /// an FTP tab).
+    var selectionSnippets: [Snippet] { model?.selectionSnippets(in: session) ?? [] }
+    var canRunSnippet: Bool { canOperate && !selectedItems.isEmpty && session.server.proto.supportsTerminal }
+
+    /// Runs `snippet` on the selection in this tab's terminal (see `AppModel.runSnippet`).
+    func runSnippet(_ snippet: Snippet) {
+        guard canRunSnippet else { return }
+        model?.runSnippet(snippet, in: session)
+    }
+
     // MARK: Transfers
 
     /// ⇧⌘U, the toolbar, "Upload Here…": files and folders chosen on the Mac go into the

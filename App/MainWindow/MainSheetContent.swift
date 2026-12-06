@@ -29,6 +29,8 @@ struct MainSheetContent: View {
             PermissionsSheet(request: request)
         case .local(.goToFolder(let request)):
             GoToFolderSheet(request: request)
+        case .local(.snippetQuestions(let request)):
+            SnippetQuestionsSheet(request: request)
         case .prompt(let prompt):
             promptView(prompt)
         }

@@ -81,7 +81,7 @@ extension AppModel {
 
     /// The first time the panel is shown a shell opens in the shown folder; later (after
     /// `exit`, a refusal or a drop) the panel offers "New Terminal" with the reason instead.
-    private func showTerminal(_ session: Session) {
+    func showTerminal(_ session: Session) {
         let terminal = terminal(for: session)
         session.terminalVisible = true
         if session.shell == nil, !terminal.hasOpened { terminal.open() }
