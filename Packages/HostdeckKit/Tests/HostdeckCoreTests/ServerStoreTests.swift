@@ -89,6 +89,35 @@ import Testing
         #expect(decoded == server)
     }
 
+    /// Every field of a server survives the round trip, and each one has its own key: a field
+    /// added later without a key in the hand-written coding fails here.
+    @Test func everyFieldRoundTrips() throws {
+        let server = Server(
+            name: "db", proto: .sftp, host: "db.internal", port: 2222, user: "deploy",
+            auth: .agent(publicKey: Data([1, 2, 3])), initialPath: "/srv", nameEncoding: .utf8,
+            jumpServerID: UUID(),
+            portForwards: [PortForward(localPort: 13306, port: 3306),
+                           PortForward(localPort: 16379, host: "cache.internal", port: 6379, startOnConnect: false)])
+        let data = try JSONEncoder().encode(server)
+        #expect(try JSONDecoder().decode(Server.self, from: data) == server)
+
+        let keys = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any]).keys
+        let fields = Mirror(reflecting: server).children.compactMap(\.label)
+        #expect(Set(keys) == Set(fields))
+        #expect(fields.count == 11)
+    }
+
+    /// A server saved before jump servers and port forwards decodes without them and is written
+    /// back with exactly its old keys.
+    @Test func oldServerReencodesWithoutNewFields() throws {
+        let json = #"{ "id" : "0C6B1E7A-3F1D-4C55-9B8E-0A4E2D9C1F01", "name" : "w", "proto" : "sftp", "host" : "h", "port" : 22, "user" : "u", "auth" : { "password" : {} }, "initialPath" : "/srv" }"#
+        let server = try JSONDecoder().decode(Server.self, from: Data(json.utf8))
+        #expect(server.jumpServerID == nil && server.portForwards.isEmpty && server.nameEncoding == nil)
+        let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(server)) as? NSDictionary
+        let original = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? NSDictionary
+        #expect(written != nil && written == original)
+    }
+
     @Test func oldCatalogDecodesWithoutForwards() throws {
         let json = #"{ "id" : "0C6B1E7A-3F1D-4C55-9B8E-0A4E2D9C1F01", "name" : "w", "proto" : "sftp", "host" : "h", "port" : 22, "user" : "u", "auth" : { "password" : {} } }"#
         let server = try JSONDecoder().decode(Server.self, from: Data(json.utf8))
