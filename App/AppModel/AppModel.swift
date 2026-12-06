@@ -605,7 +605,49 @@ final class AppModel {
         if let sessionID = request.replacingSession, let old = manager.session(sessionID) {
             replace(old, with: server)
         }
+        applyForwardRules(of: server)
         return outcome
+    }
+
+    /// The saved forward rules of `server` go to its open tabs at once (new rules start, removed
+    /// ones close, changed ones restart), `first` first, so a new rule that starts on connect runs
+    /// there and other tabs show it as active elsewhere. A tab whose server was edited otherwise
+    /// keeps its rules: they would reach the old host.
+    private func applyForwardRules(of server: Server, first: Session? = nil) {
+        let tabs = manager.sessions.filter { session in
+            guard session.server.id == server.id, case .current = freshness(of: session) else { return false }
+            return true
+        }
+        if let first, tabs.contains(where: { $0 === first }) { first.setForwardRules(server.portForwards) }
+        for tab in tabs where tab !== first { tab.setForwardRules(server.portForwards) }
+    }
+
+    /// Whether "Add Forward…" in `session` saves the rule into its server: not for a quick-connect
+    /// tab, nor for one whose server was edited or removed (the rule lasts until the tab closes).
+    func savesForwards(of session: Session) -> Bool {
+        guard case .current = freshness(of: session) else { return false }
+        return tree.server(session.server.id) != nil
+    }
+
+    /// "Add Forward…" in a tab: the rule is saved into the tab's server, given to its open tabs
+    /// and started in this one now (also when it does not start on connect); see `savesForwards`
+    /// for the tabs that keep it only until they close. Returns an error text when the server
+    /// could not be saved (nothing was added then).
+    func addForward(_ rule: PortForward, in session: Session) -> String? {
+        guard savesForwards(of: session), var server = tree.server(session.server.id) else {
+            session.addTemporaryForward(rule)
+            return nil
+        }
+        server.portForwards.append(rule)
+        if let message = tryMutateCatalog({ tree in
+            guard tree.server(server.id) != nil else { throw ServerTreeError.notFound }
+            tree.update(server)
+        }) {
+            return message
+        }
+        applyForwardRules(of: server, first: session)
+        if !rule.startOnConnect { session.setForward(rule.id, enabled: true) }
+        return nil
     }
 
     func duplicate(_ server: Server) {

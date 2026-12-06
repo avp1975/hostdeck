@@ -73,6 +73,12 @@ struct FileBrowserView: View {
                 TransfersButton(browser: browser)
             }
         }
+        // Forwards ride on the SSH connection: SFTP tabs only.
+        if session.server.proto.supportsTerminal {
+            ToolbarItem(placement: .primaryAction) {
+                ForwardsIndicator(session: session)
+            }
+        }
         ToolbarItemGroup(placement: .primaryAction) {
             ProgressView()
                 .controlSize(.small)

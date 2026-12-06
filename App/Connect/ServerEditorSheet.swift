@@ -29,6 +29,8 @@ struct ServerEditorSheet: View {
     @State private var initialPath: String
     @State private var nameEncoding: NameEncoding
     @State private var parent: UUID?
+    /// The port forward rules (saved for SFTP only).
+    @State private var forwards: [ForwardDraft]
     @FocusState private var hostFocused: Bool
     @State private var error: String?
     @State private var warning: String?
@@ -57,6 +59,7 @@ struct ServerEditorSheet: View {
         _initialPath = State(initialValue: server.initialPath ?? "")
         _nameEncoding = State(initialValue: server.nameEncoding ?? .auto)
         _parent = State(initialValue: request.parent)
+        _forwards = State(initialValue: server.portForwards.map(ForwardDraft.init))
     }
 
     var body: some View {
@@ -170,6 +173,9 @@ struct ServerEditorSheet: View {
                             .formFooter()
                     }
                 }
+                if proto.supportsTerminal {
+                    PortForwardsSection(drafts: $forwards)
+                }
             }
             // The look of the Settings window; the sheet's own background shows through, so the
             // title and the buttons sit on the same surface as the sections.
@@ -260,6 +266,7 @@ struct ServerEditorSheet: View {
     private var canSave: Bool {
         !nameNeedsHint && ServerAddress.isPlainHost(trimmed(host)) && !trimmed(user).isEmpty && (1...65535).contains(port)
             && (!logsInWithKeyFile || !trimmed(keyPath).isEmpty)
+            && (!proto.supportsTerminal || ForwardDraft.problem(forwards.map(\.rule)) == nil)
     }
 
     private var edited: Server {
@@ -273,7 +280,9 @@ struct ServerEditorSheet: View {
             auth: editedAuth,
             initialPath: trimmed(initialPath).isEmpty ? nil : trimmed(initialPath),
             nameEncoding: editedNameEncoding,
-            jumpServerID: proto.supportsKeyAuth ? jumpSelection.wrappedValue : nil)
+            jumpServerID: proto.supportsKeyAuth ? jumpSelection.wrappedValue : nil,
+            // Forwards ride on the SSH connection: FTP and FTPS keep none.
+            portForwards: proto.supportsTerminal ? forwards.compactMap(\.rule) : [])
     }
 
     private var editedAuth: AuthKind {

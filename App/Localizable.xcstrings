@@ -287,6 +287,58 @@
         }
       }
     },
+    "%lld connections" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld connection"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld connections"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld з’єднання"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld з’єднання"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld з’єднань"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld з’єднання"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld files" : {
       "localizations" : {
         "en" : {
@@ -653,6 +705,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Перервати й вийти"
+          }
+        }
+      }
+    },
+    "Active in another tab" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Активна в іншій вкладці"
+          }
+        }
+      }
+    },
+    "Add" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додати"
+          }
+        }
+      }
+    },
+    "Add Forward" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додати переадресацію"
+          }
+        }
+      }
+    },
+    "Add Forward…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додати переадресацію…"
           }
         }
       }
@@ -1175,6 +1267,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Під’єднатися…"
+          }
+        }
+      }
+    },
+    "Copy %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скопіювати %@"
+          }
+        }
+      }
+    },
+    "Copy Address" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скопіювати адресу"
           }
         }
       }
@@ -2081,6 +2193,16 @@
         }
       }
     },
+    "Idle" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очікує з’єднань"
+          }
+        }
+      }
+    },
     "If the key is encrypted, its passphrase will be requested when connecting." : {
       "localizations" : {
         "uk" : {
@@ -2287,6 +2409,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Завантаження…"
+          }
+        }
+      }
+    },
+    "Local port" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Локальний порт"
+          }
+        }
+      }
+    },
+    "Local port %lld is used by more than one rule." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Локальний порт %lld використовується в кількох правилах."
           }
         }
       }
@@ -2501,6 +2643,16 @@
         }
       }
     },
+    "No forwards" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає переадресацій"
+          }
+        }
+      }
+    },
     "No group" : {
       "localizations" : {
         "uk" : {
@@ -2667,6 +2819,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вісімковий код:"
+          }
+        }
+      }
+    },
+    "Off" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вимкнено"
           }
         }
       }
@@ -2871,6 +3033,36 @@
         }
       }
     },
+    "Port Forwarding" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переадресація портів"
+          }
+        }
+      }
+    },
+    "Port Forwarding — %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переадресація портів — %@"
+          }
+        }
+      }
+    },
+    "Ports must be from 1 to 65535, and the host must not be empty or contain spaces." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Порти мають бути від 1 до 65535, а хост — непорожнім і без пробілів."
+          }
+        }
+      }
+    },
     "Preparing… · started at %@" : {
       "localizations" : {
         "uk" : {
@@ -2997,6 +3189,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Оновити (⌘R)"
+          }
+        }
+      }
+    },
+    "Remove Forward" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видалити переадресацію"
           }
         }
       }
@@ -3441,12 +3643,32 @@
         }
       }
     },
+    "Start on connect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запускати під час під’єднання"
+          }
+        }
+      }
+    },
     "Started at %@" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Початок: %@"
+          }
+        }
+      }
+    },
+    "Starting…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запуск…"
           }
         }
       }
@@ -3917,6 +4139,16 @@
         }
       }
     },
+    "This forward lasts until the tab closes and is not saved into the server." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ця переадресація діятиме, доки вкладку не закрито, і не зберігається в налаштуваннях сервера."
+          }
+        }
+      }
+    },
     "This may mean the server is being impersonated." : {
       "localizations" : {
         "uk" : {
@@ -4203,6 +4435,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Під час відкриття: %@."
+          }
+        }
+      }
+    },
+    "While the tab is connected, connections to 127.0.0.1:<local port> on this Mac go through the server to the host and port as the server sees them." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поки вкладку під’єднано, з’єднання з 127.0.0.1:<локальний порт> на цьому Mac ідуть через сервер до хоста й порту, як їх бачить сервер."
           }
         }
       }
