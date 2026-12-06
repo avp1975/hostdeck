@@ -160,6 +160,37 @@ import Testing
         withExtendedLifetime(manager) {}
     }
 
+    /// Without bracketed paste every line end would run what is before it: text with lines is
+    /// refused (nothing sent, not counted as typing) instead of being run line by line.
+    @Test(arguments: ["echo a\necho b", "echo a\r\necho b", "echo a\recho b", "echo a\u{2028}echo b",
+                      "echo a\u{2029}echo b", "ls\n"])
+    func linesAreRefusedWithoutBracketedPaste(_ text: String) async throws {
+        let (manager, controller, shell, token) = try await openShell()
+        let session = controller.session
+        settledPrompt(controller, token)
+        let before = shell.writes.count
+
+        #expect(await session.deliverSnippet(text, run: false) == .refusedMultiline)
+        #expect(await session.deliverSnippet(text, run: true) == .refusedMultiline)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(shell.writes.count == before)
+        #expect(session.canTypeIntoTerminal)
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func singleLineIsPastedWithoutBracketedPaste() async throws {
+        let (manager, controller, shell, token) = try await openShell()
+        let session = controller.session
+        settledPrompt(controller, token)
+        let before = shell.writes.count
+
+        #expect(await session.deliverSnippet("df -h", run: false) == .inserted)
+        #expect(await waitUntil { shell.writes.count == before + 1 })
+        #expect(shell.writes.last == Array("df -h".utf8))
+        #expect(!session.canTypeIntoTerminal)
+        withExtendedLifetime(manager) {}
+    }
+
     @Test func snippetsStopWhenTheViewIsReleased() async throws {
         let (manager, controller, shell, token) = try await openShell()
         let session = controller.session

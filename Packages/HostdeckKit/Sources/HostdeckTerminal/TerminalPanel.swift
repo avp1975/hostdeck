@@ -17,7 +17,8 @@ import SwiftUI
 /// `CurrentDir=`, OSC 7) go to the session as the view parses them; what the user types or
 /// pastes counts as typing (`Session.noteTerminalInput`), the terminal's own answers to the
 /// program's queries do not (`HostdeckTerminalView.onTerminalSend`, `onPaste`). Text the app
-/// pastes (a snippet, `Session.terminalPaste`) goes the same way as the user's paste.
+/// pastes (a snippet, `Session.terminalPaste`) goes the same way as the user's paste, but text
+/// with a line end is refused while bracketed paste is off.
 @MainActor
 public final class TerminalController: NSObject {
     public let session: Session
@@ -63,7 +64,7 @@ public final class TerminalController: NSObject {
             session?.noteTerminalInput(bytes)
         }
         session.terminalPaste = { [weak self] text in
-            self?.pasteFromApp(text)
+            self?.pasteFromApp(text) ?? false
         }
         view.contextMenu = { [weak self] in self?.contextMenu() }
         trackShellReports()
@@ -109,10 +110,13 @@ public final class TerminalController: NSObject {
         return menu
     }
 
-    /// Text from the app (a snippet), pasted the way the user's paste goes: through SwiftTerm's
-    /// paste (bracketed when the program turned bracketed paste on), counted as typing.
-    private func pasteFromApp(_ text: String) {
-        view.asPaste { view.pasteText(text) }
+    /// Text from the app (a snippet), pasted the way the user's paste goes (`asPaste`): through
+    /// SwiftTerm's paste, bracketed when the program turned bracketed paste on, counted as typing.
+    /// false, with nothing sent, when the view cannot paste it safely (`pasteSafely`).
+    private func pasteFromApp(_ text: String) -> Bool {
+        var pasted = false
+        view.asPaste { pasted = view.pasteSafely(text) }
+        return pasted
     }
 
     /// The tab closed and this view is being dropped: the session no longer pastes into it.
@@ -328,6 +332,23 @@ public final class HostdeckTerminalView: TerminalView {
         pasteDepth += 1
         defer { pasteDepth -= 1 }
         paste()
+    }
+
+    /// The line ends a shell or a line editor may act on.
+    private static let lineEnds: Set<Unicode.Scalar> = ["\n", "\r", "\u{2028}", "\u{2029}"]
+
+    /// Pastes `text` like SwiftTerm's paste, but never relaxes its safety check: without bracketed
+    /// paste every line end would run what is before it (the user's own ⌘V is let through
+    /// anyway), so text with a line end is refused unless the program turned bracketed paste on,
+    /// and so is anything SwiftTerm rejects. true when the text was sent.
+    func pasteSafely(_ text: String) -> Bool {
+        guard let terminal = parsingTerminal else { return false }
+        let hasLineEnd = text.unicodeScalars.contains { Self.lineEnds.contains($0) }
+        let result = terminal.terminalLock.withLock { () -> TerminalPasteResult in
+            if hasLineEnd && !terminal.bracketedPasteMode { return .rejected }
+            return terminal.paste(TerminalPasteRequest(text: text))
+        }
+        return result == .textSent
     }
 
     /// The `Terminal` this view parses with. SwiftTerm keeps it internal; its OSC handler

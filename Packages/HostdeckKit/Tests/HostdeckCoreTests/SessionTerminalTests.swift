@@ -736,6 +736,7 @@ import Testing
             let bytes = Array(text.utf8)
             session?.noteTerminalInput(bytes)
             session?.sendToTerminal(bytes)
+            return true
         }
         return recorder
     }
@@ -989,6 +990,23 @@ import Testing
         await session.openTerminal(cols: 80, rows: 24)
         #expect(await delivery.value == .cancelled)
         #expect(recorder.texts.isEmpty)
+    }
+
+    /// The paste route refuses text it cannot paste safely (lines while bracketed paste is off).
+    @Test(arguments: [true, false])
+    func refusedPasteWritesNothing(_ run: Bool) async throws {
+        let (manager, session, shell, _, _, _) = try await shellAtPrompt()
+        defer { withExtendedLifetime(manager) {} }
+        var offered: [String] = []
+        session.terminalPaste = { text in
+            offered.append(text)
+            return false
+        }
+        #expect(await session.deliverSnippet("echo a\necho b", run: run) == .refusedMultiline)
+        #expect(offered == ["echo a\necho b"])
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(shell.writes.count == 1)
+        #expect(session.canTypeIntoTerminal)
     }
 
     @Test func withoutPasteRouteNothingIsWritten() async throws {

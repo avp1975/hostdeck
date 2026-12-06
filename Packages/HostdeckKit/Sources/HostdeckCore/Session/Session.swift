@@ -21,6 +21,10 @@ public enum SnippetDelivery: Sendable, Equatable {
     /// settled prompt (a program runs, text is on the line, or the first prompt did not come in
     /// time).
     case insertedNotRun
+    /// Nothing was pasted or typed: the paste route refused the text, which holds a line end
+    /// while the program has not turned bracketed paste on (each line end would run the text
+    /// before it).
+    case refusedMultiline
     /// Nothing was pasted: the wait was ended (typing, a drop, the tab closed, another snippet,
     /// the task cancelled), or there is no shell or terminal view to paste into.
     case cancelled
@@ -110,9 +114,10 @@ public final class Session: Identifiable {
     /// Pastes text from the app (a snippet) into the terminal view the way the user's paste
     /// goes: bracketed when the program turned bracketed paste on, and counted as typing
     /// (`noteTerminalInput`) at once. The pasted bytes reach `sendToTerminal` from the main
-    /// queue, before anything queued on it later. Set by the terminal view's controller; nil
-    /// without a terminal view.
-    @ObservationIgnored public var terminalPaste: (@MainActor (String) -> Void)?
+    /// queue, before anything queued on it later. false, with nothing pasted or counted, when
+    /// the text holds a line end and bracketed paste is off. Set by the terminal view's
+    /// controller; nil without a terminal view.
+    @ObservationIgnored public var terminalPaste: (@MainActor (String) -> Bool)?
     /// Bumped by every successful automatic reconnect; the app shows «Connection restored».
     public private(set) var connectionRestoredCount = 0
 
@@ -910,6 +915,8 @@ public final class Session: Identifiable {
     /// nothing pasted) by the user's typing, a drop, closing the tab, a failure to open the
     /// shell, another snippet, or the task's cancellation. Without a shell or a paste route
     /// nothing is written (the text is never typed into the shell around the terminal view).
+    /// Text with a line end while bracketed paste is off is refused by the paste route
+    /// (`.refusedMultiline`, nothing written).
     public func deliverSnippet(_ text: String, run: Bool) async -> SnippetDelivery {
         cancelSnippetWait()
         guard server.proto.supportsTerminal, !isClosed, state == .connected else { return .cancelled }
@@ -931,7 +938,7 @@ public final class Session: Identifiable {
         guard !wait.cancelled, !Task.isCancelled, shell != nil, let terminalPaste else { return .cancelled }
         let pressReturn = run && canTypeIntoTerminal
         let generation = shellGeneration
-        terminalPaste(text)
+        guard terminalPaste(text) else { return .refusedMultiline }
         guard pressReturn else { return run ? .insertedNotRun : .inserted }
 
         // The paste's bytes are on their way; anything typed meanwhile, or a new shell, means
