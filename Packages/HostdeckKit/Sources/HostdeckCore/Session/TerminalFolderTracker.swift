@@ -12,31 +12,55 @@ import Foundation
 ///   prompt (fish 4, terminal integrations) is drawn after Hostdeck's, while output that could
 ///   carry a mark (`cat` of a file) always follows typing or a `C`. Folder reports leave it as
 ///   it is. Without a token it is never set.
-/// - Type-ahead: after a keyed mark the first line end the user sends is the line the shell
-///   reads (its command starts). Any line ended after that, before the next keyed mark, waits
-///   in the terminal's input and is read at a later prompt, by the shell or by the program it
-///   starts. Each keyed mark consumes one such line and does not set `isAtPrompt` while one is
-///   left, nor while text after the last line end is on the line. Ctrl-C drops everything (the
-///   terminal flushes its input on an interrupt); Ctrl-U drops only the text after the last
-///   line end. A program reading lines itself (an editor, a password prompt) is counted as
-///   type-ahead too: typing then stays blocked until Ctrl-C or the shell has drained the count.
+/// - Type-ahead: the hook also prints a keyed `C` when the shell starts a command line it read.
+///   The non-empty lines the user sends (a line end after other bytes since the last line end
+///   or mark) are counted; each keyed `C` takes one off. A keyed `A` sets `isAtPrompt` only when
+///   none is left and no text follows the last line end, then starts the count afresh: a line
+///   that a program read itself (a `sudo` password, vim's `:wq`, a here-doc line, newlines of a
+///   bracketed paste) blocks at most the prompt after it. Ctrl-C drops the count and the text
+///   (the terminal flushes its input on an interrupt); Ctrl-U drops the text only.
+/// - A shell without command marks (bash before 4.4 has no `PS0`): after the user's first line
+///   `isAtPrompt` is never set, as a line typed ahead could not be told from an idle prompt.
+/// - `canTypeCommand` also waits `settleDelay` after the prompt: a line typed ahead is read at
+///   once, and its `C` follows the `A` within that time.
 public struct TerminalFolderTracker: Sendable {
-    private let token: String?
-    public private(set) var folder: String?
-    /// The last event was a prompt mark with this token, and nothing was typed since.
-    public private(set) var isAtPrompt = false
-    /// The shell is reading the user's line at a keyed prompt: the next line end starts a command.
-    private var readingLine = false
-    /// Lines ended while no keyed prompt was reading one: they wait in the terminal's input.
-    private var queuedLines: Int
-    /// Text typed after the last line end.
-    private var partialLine = false
+    /// How long a prompt must stay quiet before a command may be typed into it.
+    public static let settleDelay: Duration = .milliseconds(300)
 
-    /// `queuedLines`: lines already written to the shell before its first keyed prompt that it
-    /// reads at a later one (a command queued behind a setup line).
-    public init(token: String?, queuedLines: Int = 0) {
+    private let token: String?
+    private let clock: @Sendable () -> ContinuousClock.Instant
+    public private(set) var folder: String?
+    /// The last event was a prompt mark with this token, with no line left to read, and nothing
+    /// was typed since.
+    public private(set) var isAtPrompt = false
+    /// When `isAtPrompt` was set.
+    private var promptStart: ContinuousClock.Instant?
+    /// Non-empty lines sent since the last keyed prompt mark that no keyed command mark has
+    /// taken off yet.
+    private var pendingLines: Int
+    /// Bytes other than line ends since the last line end or mark: the next line end counts.
+    private var lineHasText = false
+    /// Text after the last line end that was not cleared (Ctrl-C, Ctrl-U): it is still on the
+    /// line the shell reads next.
+    private var textOnLine = false
+    /// The user has sent a non-empty line.
+    private var userSentLine = false
+    /// A command mark with this token was seen: the shell reports its commands.
+    private var sawCommandMark = false
+
+    /// `pendingLines`: lines Hostdeck wrote that the shell reads after its first keyed prompt
+    /// (the opening `cd`, behind the setup line). `clock`: the time source for `settleDelay`.
+    public init(token: String?, pendingLines: Int = 0,
+                clock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.token = token
-        self.queuedLines = max(queuedLines, 0)
+        self.pendingLines = max(pendingLines, 0)
+        self.clock = clock
+    }
+
+    /// `isAtPrompt`, and the prompt has been quiet for `settleDelay`: a command may be typed.
+    public var canTypeCommand: Bool {
+        guard isAtPrompt, let promptStart else { return false }
+        return clock() - promptStart >= Self.settleDelay
     }
 
     /// An OSC sequence with its payload (the bytes after `code;`): 7, 1337 and 133; others are ignored.
@@ -66,22 +90,28 @@ public struct TerminalFolderTracker: Sendable {
     }
 
     /// The user typed or pasted `bytes` into the terminal: the shell is no longer known to wait
-    /// at its prompt. The first line end after a keyed prompt is the line the shell reads; later
-    /// ones are queued (type-ahead), as is text after the last line end.
+    /// at its prompt, and each non-empty line counts (type-ahead).
     public mutating func userTyped(_ bytes: some Sequence<UInt8>) {
         isAtPrompt = false
         for byte in bytes {
             switch byte {
             case 0x0D, 0x0A:  // Return, newline
-                if readingLine { readingLine = false } else { queuedLines += 1 }
-                partialLine = false
-            case 0x03:  // Ctrl-C: the terminal flushes its input; a prompt keeps reading
-                queuedLines = 0
-                partialLine = false
-            case 0x15:  // Ctrl-U: clears the line being typed, not lines already ended
-                partialLine = false
+                if lineHasText {
+                    pendingLines += 1
+                    userSentLine = true
+                }
+                lineHasText = false
+                textOnLine = false
+            case 0x03:  // Ctrl-C: the terminal flushes its input
+                pendingLines = 0
+                lineHasText = false
+                textOnLine = false
+            case 0x15:  // Ctrl-U: clears the line being typed
+                lineHasText = false
+                textOnLine = false
             default:
-                partialLine = true
+                lineHasText = true
+                textOnLine = true
             }
         }
     }
@@ -91,28 +121,29 @@ public struct TerminalFolderTracker: Sendable {
         folder = path
     }
 
-    /// `A[;key=value…]` starts a prompt; `C` starts a command. Other kinds change nothing.
+    /// `A[;key=value…]` starts a prompt; `C[;key=value…]` starts a command. Other kinds change
+    /// nothing.
     private mutating func promptMark(_ text: String) {
         let fields = text.split(separator: ";", omittingEmptySubsequences: false)
+        let keys = fields.dropFirst().filter { $0.hasPrefix("hostdeck=") }
+        let keyed = token.map { token in keys.contains { $0 == "hostdeck=\(token)" } } ?? false
         switch fields.first {
         case "A":
-            let keys = fields.dropFirst().filter { $0.hasPrefix("hostdeck=") }
             if keys.isEmpty { return }  // unkeyed: never sets, keeps a prompt already reached
-            let key = token.map { "hostdeck=\($0)" }
-            guard let key, keys.contains(where: { $0 == key }) else {
+            guard keyed else {
                 isAtPrompt = false
                 return
             }
-            if queuedLines > 0 {  // the shell reads a line typed ahead
-                queuedLines -= 1
-                readingLine = false
-                isAtPrompt = false
-            } else {
-                readingLine = true
-                isAtPrompt = !partialLine
-            }
+            isAtPrompt = pendingLines == 0 && !textOnLine && (sawCommandMark || !userSentLine)
+            promptStart = isAtPrompt ? clock() : nil
+            pendingLines = 0
+            lineHasText = false
         case "C":
             isAtPrompt = false
+            guard keyed else { return }
+            pendingLines = max(pendingLines - 1, 0)
+            lineHasText = false
+            sawCommandMark = true
         default:
             break
         }

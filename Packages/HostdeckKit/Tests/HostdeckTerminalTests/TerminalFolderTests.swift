@@ -8,8 +8,11 @@ import Testing
 /// The terminal view's part of folder tracking: the shell's reports in its output reach the
 /// session, and only what the user types counts as typing.
 @MainActor @Suite(.english) struct TerminalFolderTests {
+    /// The session's prompt tracking runs on this clock, which moves only when told to.
+    private let clock = StepClock()
+
     /// A connected session (bash login shell) with its terminal controller and an open shell,
-    /// past the prompt drawn after the setup line (the opening `cd` line has been read).
+    /// past the prompt drawn after the setup line and the shell reading the opening `cd` line.
     private func openShell() async throws -> (SessionManager, TerminalController, RecordingShell, String) {
         let factory = StubConnectionFactory()
         factory.connection.answerLoginShell("/bin/bash")
@@ -22,6 +25,8 @@ import Testing
         await manager.connect(server, forceNew: false)
         let session = try #require(manager.sessions.first)
         try #require(session.state == .connected)
+        let clock = clock
+        session.terminalClock = { clock.now }
         let controller = TerminalController(session: session)
         controller.open()
         #expect(await waitUntil { session.shell != nil })
@@ -29,17 +34,26 @@ import Testing
         let text = shell.writtenText
         let range = try #require(text.range(of: "hostdeck=[0-9a-f]+", options: .regularExpression))
         let token = String(text[range].dropFirst("hostdeck=".count))
-        controller.view.feed(text: Self.mark(token))
+        controller.view.feed(text: Self.mark(token) + Self.commandMark(token))
+        clock.advance(TerminalFolderTracker.settleDelay)
         #expect(!session.canTypeIntoTerminal)
         return (manager, controller, shell, token)
     }
 
     private static func mark(_ token: String) -> String { "\u{1B}]133;A;hostdeck=\(token)\u{7}" }
+    private static func commandMark(_ token: String) -> String { "\u{1B}]133;C;hostdeck=\(token)\u{7}" }
+
+    /// Hostdeck's prompt mark in the output, and the prompt then staying quiet long enough.
+    private func settledPrompt(_ controller: TerminalController, _ token: String) {
+        controller.view.feed(text: Self.mark(token))
+        clock.advance(TerminalFolderTracker.settleDelay)
+    }
 
     @Test func promptMarkIsHandledWhileTheOutputIsParsed() async throws {
         let (manager, controller, _, token) = try await openShell()
         let session = controller.session
         controller.view.feed(text: "abc" + Self.mark(token))
+        clock.advance(TerminalFolderTracker.settleDelay)
         // At once: the mark is handled during parsing, not later on another queue.
         #expect(session.canTypeIntoTerminal)
         // Hostdeck's handling replaces SwiftTerm's own (which starts a new line before a prompt).
@@ -82,7 +96,7 @@ import Testing
     @Test func terminalAnswersAreNotTyping() async throws {
         let (manager, controller, shell, token) = try await openShell()
         let session = controller.session
-        controller.view.feed(text: Self.mark(token))
+        settledPrompt(controller, token)
         let before = shell.writes.count
         // Queries a shell like fish sends at every prompt: device attributes, cursor position.
         controller.view.feed(text: "\u{1B}[c\u{1B}[6n")
@@ -95,7 +109,7 @@ import Testing
     @Test func userInputIsTyping() async throws {
         let (manager, controller, shell, token) = try await openShell()
         let session = controller.session
-        controller.view.feed(text: Self.mark(token))
+        settledPrompt(controller, token)
         try #require(session.canTypeIntoTerminal)
         controller.view.send(txt: "l")
         #expect(!session.canTypeIntoTerminal)
@@ -106,14 +120,14 @@ import Testing
     @Test func pasteIsTyping() async throws {
         let (manager, controller, shell, token) = try await openShell()
         let session = controller.session
-        controller.view.feed(text: Self.mark(token))
+        settledPrompt(controller, token)
         try #require(session.canTypeIntoTerminal)
         // SwiftTerm's own paste route (the general pasteboard is left alone in tests).
         controller.view.asPaste { controller.view.pasteText("rm -rf ") }
         #expect(!session.canTypeIntoTerminal)
         #expect(await waitUntil { shell.writtenText.hasSuffix("rm -rf ") })
         // The pasted text is still on the line at the next prompt.
-        controller.view.feed(text: Self.mark(token))
+        settledPrompt(controller, token)
         #expect(!session.canTypeIntoTerminal)
         withExtendedLifetime(manager) {}
     }
@@ -129,13 +143,14 @@ import Testing
     @Test func typeAheadKeystrokesKeepTheNextPrompt() async throws {
         let (manager, controller, _, token) = try await openShell()
         let session = controller.session
-        controller.view.feed(text: Self.mark(token))
+        settledPrompt(controller, token)
         controller.view.send(txt: "sleep 5\r")
+        controller.view.feed(text: Self.commandMark(token))
         controller.view.send(txt: "rm -rf ") // typed while `sleep` runs
-        controller.view.feed(text: Self.mark(token))
+        settledPrompt(controller, token)
         #expect(!session.canTypeIntoTerminal)
         controller.view.send(txt: "\u{3}") // Ctrl-C clears the line
-        controller.view.feed(text: Self.mark(token))
+        settledPrompt(controller, token)
         #expect(session.canTypeIntoTerminal)
         withExtendedLifetime(manager) {}
     }
@@ -165,6 +180,15 @@ import Testing
         #expect(shown == 1)
         withExtendedLifetime(manager) {}
     }
+}
+
+/// A clock that moves only when told to.
+private final class StepClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = ContinuousClock.now
+
+    var now: ContinuousClock.Instant { lock.withLock { current } }
+    func advance(_ duration: Duration) { lock.withLock { current += duration } }
 }
 
 @MainActor

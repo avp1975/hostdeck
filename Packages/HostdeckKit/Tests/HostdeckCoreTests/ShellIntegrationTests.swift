@@ -41,6 +41,9 @@ import Testing
         let setup = ShellIntegration.setupLine(kind, token: Self.token)
         #expect(RemoteShellCommand.isSafeForTerminal(setup))  // no newline, no control characters
         #expect(setup.contains("hostdeck=\(Self.token)"))
+        // The prompt mark and the command mark, both keyed.
+        #expect(setup.contains("133;A;hostdeck=\(Self.token)"))
+        #expect(setup.contains("133;C;hostdeck=\(Self.token)"))
         #expect(!setup.hasPrefix(" "))  // the opening line adds the leading space
         // `!` would be history expansion in interactive bash and zsh.
         #expect(!setup.contains("!"))
@@ -136,6 +139,32 @@ import Testing
         #expect(!(try String(contentsOf: history, encoding: .utf8)).contains("hostdeck="))
     }
 
+    /// The command mark goes in front of the server's own PS0, which stays. (This Mac's bash 3.2
+    /// has no PS0 and prints no command marks; the value is still set.)
+    @Test func bashKeepsExistingPS0() throws {
+        let dir = try TempDir()
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: dir.path, setup: ShellIntegration.setupLine(.bash, token: Self.token)))
+        let run = try LocalShell.bash.run(line + #"printf 'PS0=[%s]\n' "$PS0""# + "\nexit\n", in: dir,
+                                          environment: ["PS0": "KEEP"])
+        #expect(run.visibleText.contains(#"PS0=[\e]133;C;hostdeck=\#(Self.token)\aKEEP]"#), "\(run.visibleText)")
+        #expect(run.tracker(token: Self.token).folder == dir.path)
+        #expect(run.errors.isEmpty, "\(run.errors)")
+    }
+
+    /// A read-only PS0: no command marks, but the rest of the line runs, without an error.
+    @Test func bashReadonlyPS0StillTracksTheFolder() throws {
+        let dir = try TempDir()
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: dir.path, setup: ShellIntegration.setupLine(.bash, token: Self.token)))
+        let run = try LocalShell.bash.run("readonly PS0=x\n" + line + "true\nexit\n", in: dir)
+        let tracker = run.tracker(token: Self.token)
+        #expect(tracker.folder == dir.path)
+        #expect(tracker.isAtPrompt)
+        #expect(!run.errorText.contains("readonly variable"), "\(run.errorText)")
+        #expect(run.errors.isEmpty, "\(run.errors)")
+    }
+
     /// bash-preexec (atuin, iTerm2's shell integration…) arms its DEBUG trap with
     /// `__bp_interactive_mode`, the last prompt command: the hook must run before it, or the trap
     /// fires for the hook instead of the next real command. The user's hooks still see `$?`.
@@ -151,7 +180,8 @@ import Testing
         let text = run.visibleText
         #expect(text.contains("PREEXEC[false]"), "\(text)")
         #expect(text.contains("PREEXEC[echo real]"), "\(text)")
-        #expect(!text.contains("PREEXEC[printf"), "\(text)")
+        // Never for the prompt hook (the setup line itself is a command line like any other).
+        #expect(!text.contains(#"PREEXEC[printf "\e]1337"#), "\(text)")
         #expect(text.contains("STATUS=1"), "\(text)")  // after `false`
         #expect(run.errors.isEmpty, "\(run.errors)")
     }
@@ -176,6 +206,17 @@ import Testing
         try reportsFolder(.zsh, name)
     }
 
+    /// zsh marks every command line it runs: the opening `cd`, `true` and `exit`, each after a
+    /// prompt mark.
+    @Test func zshMarksCommands() throws {
+        let dir = try TempDir()
+        let line = try #require(RemoteShellCommand.openingLine(
+            cd: dir.path, setup: ShellIntegration.setupLine(.zsh, token: Self.token)))
+        let run = try LocalShell.zsh.run(line + "true\nexit\n", in: dir)
+        #expect(run.keyedMarks(token: Self.token) == ["A", "C", "A", "C", "A", "C"])
+        #expect(run.errors.isEmpty, "\(run.errors)")
+    }
+
     @Test func zshKeepsExistingPrecmd() throws {
         let dir = try TempDir()
         let line = try #require(RemoteShellCommand.openingLine(
@@ -183,7 +224,7 @@ import Testing
         // What a .zshrc would have done before Hostdeck types its line.
         let rc = "mine() { print PRECMD_RAN }; precmd_functions=(mine)\n"
         let run = try LocalShell.zsh.run(rc + line + "true\nexit\n", in: dir)
-        let tracker = run.tracker(token: Self.token)
+        let tracker = run.tracker(token: Self.token, beforeExit: true)
         #expect(tracker.folder == dir.path)
         #expect(tracker.isAtPrompt)
         #expect(run.textAfterFirstFolderReport.contains("PRECMD_RAN"))
@@ -211,7 +252,7 @@ import Testing
         // raised by hand (the setup's handler is what runs either way).
         let prompt = kind == .fish ? "emit fish_prompt\n" : ""
         let run = try shell.run(line + prompt + "exit\n", in: dir)
-        let tracker = run.tracker(token: Self.token)
+        let tracker = run.tracker(token: Self.token, beforeExit: true)
         #expect(tracker.folder == folder)
         #expect(tracker.isAtPrompt)
         #expect(run.errors.isEmpty, "\(run.errors)")
@@ -261,10 +302,25 @@ private struct LocalShell {
         /// Every OSC sequence of the output, in order.
         var oscs: [(code: Int, payload: ArraySlice<UInt8>)] { OSCScanner.sequences(in: output) }
 
-        func tracker(token: String) -> TerminalFolderTracker {
+        /// A tracker fed every OSC sequence; `beforeExit`: without the command mark of the final
+        /// `exit` (shells with command marks print one for it).
+        func tracker(token: String, beforeExit: Bool = false) -> TerminalFolderTracker {
+            var sequences = oscs
+            if beforeExit, let last = sequences.last, last.code == 133,
+               String(decoding: last.payload, as: UTF8.self) == "C;hostdeck=\(token)" {
+                sequences.removeLast()
+            }
             var tracker = TerminalFolderTracker(token: token)
-            for (code, payload) in oscs { tracker.handleOSC(code: code, payload: payload) }
+            for (code, payload) in sequences { tracker.handleOSC(code: code, payload: payload) }
             return tracker
+        }
+
+        /// The kinds (`A`, `C`) of the OSC 133 marks carrying `token`, in order.
+        func keyedMarks(token: String) -> [String] {
+            oscs.filter { $0.code == 133 }
+                .map { String(decoding: $0.payload, as: UTF8.self) }
+                .filter { $0.hasSuffix(";hostdeck=\(token)") }
+                .map { String($0.prefix(1)) }
         }
 
         /// The output with escape sequences removed.

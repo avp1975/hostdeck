@@ -331,9 +331,27 @@ import Testing
     /// A prompt mark carrying `token`, as the prompt setup prints it.
     private static func mark(_ token: String) -> ArraySlice<UInt8> { payload("A;hostdeck=\(token)") }
 
-    /// The prompt drawn after the setup line, while the opening `cd` line still waits to be read.
+    /// A command mark carrying `token`: the shell started a command line it read.
+    private static func commandMark(_ token: String) -> ArraySlice<UInt8> { payload("C;hostdeck=\(token)") }
+
+    /// The prompt drawn after the setup line, while the opening `cd` line still waits, and the
+    /// shell reading that line.
     private static func setupPrompt(_ session: Session, _ token: String) {
         session.noteTerminalOSC(code: 133, payload: mark(token))
+        session.noteTerminalOSC(code: 133, payload: commandMark(token))
+    }
+
+    /// The session's prompt tracking runs on a clock that moves only when told to.
+    private static func manualClock(_ session: Session) -> ManualClock {
+        let clock = ManualClock()
+        session.terminalClock = { clock.now }
+        return clock
+    }
+
+    /// Hostdeck's prompt mark, and the prompt then staying quiet for the settle delay.
+    private static func settledPrompt(_ session: Session, _ token: String, _ clock: ManualClock) {
+        session.noteTerminalOSC(code: 133, payload: mark(token))
+        clock.advance(TerminalFolderTracker.settleDelay)
     }
 
     static let noReportReason = "The shell hasn't reported its folder yet."
@@ -345,6 +363,7 @@ import Testing
         factory.loginShell = loginShell
         let (manager, session) = try await connected(factory)
         defer { withExtendedLifetime(manager) {} }
+        let clock = Self.manualClock(session)
         await session.openTerminal(cols: 80, rows: 24)
         let shell = try fakeShell(session)
         let token = try Self.token(in: shell)
@@ -357,11 +376,14 @@ import Testing
         #expect(!session.canTypeIntoTerminal)
 
         // The tracker uses the token that was typed. The prompt after the setup line still has
-        // the `cd` line queued; the one after it is where the user types.
+        // the `cd` line waiting; the one after it is where the user types.
         session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/a"))
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        Self.settledPrompt(session, token, clock)
         #expect(!session.canTypeIntoTerminal)
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
         session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(!session.canTypeIntoTerminal)  // not settled yet
+        clock.advance(TerminalFolderTracker.settleDelay)
         #expect(session.terminalFolder == "/a")
         #expect(session.terminalFolderUnavailableReason == nil)
         #expect(session.canTypeIntoTerminal)
@@ -470,6 +492,7 @@ import Testing
         factory.loginShell = "/bin/bash"
         let (manager, session) = try await connected(factory)
         defer { withExtendedLifetime(manager) {} }
+        let clock = Self.manualClock(session)
         await session.openTerminal(cols: 80, rows: 24)
         let shell = try fakeShell(session)
         let token = try Self.token(in: shell)
@@ -478,23 +501,26 @@ import Testing
         #expect(!session.canTypeIntoTerminal)
 
         session.noteTerminalOSC(code: 133, payload: Self.payload("A"))
+        clock.advance(TerminalFolderTracker.settleDelay)
         #expect(!session.canTypeIntoTerminal)
-        session.noteTerminalOSC(code: 133, payload: Self.mark("0123456789abcdef"))
+        Self.settledPrompt(session, "0123456789abcdef", clock)
         #expect(!session.canTypeIntoTerminal)
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        Self.settledPrompt(session, token, clock)
         #expect(session.canTypeIntoTerminal)
         session.noteTerminalInput(Array("ls\r".utf8))
         #expect(!session.canTypeIntoTerminal)
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
+        Self.settledPrompt(session, token, clock)
         session.noteTerminalOSC(code: 133, payload: Self.payload("C"))
         #expect(!session.canTypeIntoTerminal)
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        Self.settledPrompt(session, token, clock)
         #expect(session.canTypeIntoTerminal)
 
         // Typed while a command runs: the text waits on the next prompt's line.
         session.noteTerminalInput(Array("sleep 1\r".utf8))
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
         session.noteTerminalInput(Array("rm -rf ".utf8))
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        Self.settledPrompt(session, token, clock)
         #expect(!session.canTypeIntoTerminal)
         #expect(!session.typeCdIntoTerminal("/srv"))
     }
@@ -504,6 +530,7 @@ import Testing
         factory.loginShell = "/bin/bash"
         let (manager, session) = try await connected(factory)
         defer { withExtendedLifetime(manager) {} }
+        let clock = Self.manualClock(session)
         await session.openTerminal(cols: 80, rows: 24)
         let shell = try fakeShell(session)
         let token = try Self.token(in: shell)
@@ -514,6 +541,9 @@ import Testing
         Self.setupPrompt(session, token)
         #expect(!session.typeCdIntoTerminal("/srv"))
         session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        // A prompt that has not settled: a line typed ahead may still be read.
+        #expect(!session.typeCdIntoTerminal("/srv"))
+        clock.advance(TerminalFolderTracker.settleDelay)
         // A path that is not safe for the terminal is never typed.
         #expect(!session.typeCdIntoTerminal("/srv/x\u{3}y"))
         #expect(session.canTypeIntoTerminal)
@@ -526,8 +556,9 @@ import Testing
         #expect(!session.typeCdIntoTerminal("/other"))
         try await Task.sleep(for: .milliseconds(20))
         #expect(shell.writes.count == 2)
-        // The typed `cd` is a completed line: the prompt after it counts again.
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        // The shell runs the typed `cd`: the prompt after it counts again.
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
+        Self.settledPrompt(session, token, clock)
         #expect(session.canTypeIntoTerminal)
     }
 
@@ -536,25 +567,65 @@ import Testing
         factory.loginShell = "/bin/bash"
         let (manager, session) = try await connected(factory)
         defer { withExtendedLifetime(manager) {} }
+        let clock = Self.manualClock(session)
         await session.openTerminal(cols: 80, rows: 24)
         let shell = try fakeShell(session)
         let token = try Self.token(in: shell)
         Self.setupPrompt(session, token)
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        Self.settledPrompt(session, token, clock)
         try #require(session.canTypeIntoTerminal)
 
         // `sleep 30` runs while `vim notes` is typed ahead; the prompt after `sleep` reads
         // `vim notes`, which then owns the terminal: no `cd` may be typed into it.
         session.noteTerminalInput(Array("sleep 30\r".utf8))
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
         session.noteTerminalInput(Array("vim notes\r".utf8))
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        Self.settledPrompt(session, token, clock)
         #expect(!session.canTypeIntoTerminal)
+        #expect(!session.typeCdIntoTerminal("/srv"))
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))  // vim starts
+        clock.advance(.seconds(5))
         #expect(!session.typeCdIntoTerminal("/srv"))
         try await Task.sleep(for: .milliseconds(20))
         #expect(shell.writes.count == 1)
-        // Vim exits; the prompt after it has nothing queued.
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        // `:wq` is read by vim: the prompt after it is skipped, the next one counts.
+        session.noteTerminalInput(Array(":wq\r".utf8))
+        Self.settledPrompt(session, token, clock)
+        #expect(!session.canTypeIntoTerminal)
+        session.noteTerminalInput(Array("ls\r".utf8))
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
+        Self.settledPrompt(session, token, clock)
         #expect(session.canTypeIntoTerminal)
+    }
+
+    /// A `sudo` password is read by `sudo`, not the shell: it blocks only the prompt after it.
+    @Test func sudoPasswordBlocksOnlyOnePrompt() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        let clock = Self.manualClock(session)
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let token = try Self.token(in: shell)
+        let opening = shell.writtenText
+        Self.setupPrompt(session, token)
+        Self.settledPrompt(session, token, clock)
+        try #require(session.canTypeIntoTerminal)
+
+        session.noteTerminalInput(Array("sudo ls\r".utf8))
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
+        session.noteTerminalInput(Array("password\r".utf8))
+        Self.settledPrompt(session, token, clock)
+        #expect(!session.typeCdIntoTerminal("/srv"))
+        session.noteTerminalInput(Array("ls\r".utf8))
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(!session.typeCdIntoTerminal("/srv"))  // not settled yet
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(session.typeCdIntoTerminal("/srv"))
+        #expect(await waitUntil { shell.writes.count == 2 })
+        #expect(shell.writtenText == opening + " cd -- '/srv'\r")
     }
 
     @Test func folderTrackingEndsWithTheShell() async throws {
@@ -562,12 +633,13 @@ import Testing
         factory.loginShell = "/bin/bash"
         let (manager, session) = try await connected(factory)
         defer { withExtendedLifetime(manager) {} }
+        let clock = Self.manualClock(session)
         await session.openTerminal(cols: 80, rows: 24)
         let shell = try fakeShell(session)
         session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/srv"))
         let token = try Self.token(in: shell)
         Self.setupPrompt(session, token)
-        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        Self.settledPrompt(session, token, clock)
         try #require(session.canTypeIntoTerminal)
         shell.finish() // `exit`
         #expect(await waitUntil { session.shell == nil })
@@ -582,11 +654,12 @@ import Testing
         let factory = FakeConnectionFactory()
         factory.loginShell = "/bin/bash"
         let (manager, session) = try await connected(factory)
+        let clock = Self.manualClock(session)
         await session.openTerminal(cols: 80, rows: 24)
         let firstToken = try Self.token(in: try fakeShell(session))
         session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/srv"))
         Self.setupPrompt(session, firstToken)
-        session.noteTerminalOSC(code: 133, payload: Self.mark(firstToken))
+        Self.settledPrompt(session, firstToken, clock)
         try #require(session.canTypeIntoTerminal)
 
         factory.lastConnection?.simulateDisconnect()
@@ -606,10 +679,10 @@ import Testing
         #expect(factory.connections.count == 2)
         #expect(factory.lastConnection?.commands == [ShellIntegration.detectCommand])
         #expect(session.terminalFolder == nil)
-        session.noteTerminalOSC(code: 133, payload: Self.mark(firstToken))
+        Self.settledPrompt(session, firstToken, clock)
         #expect(!session.canTypeIntoTerminal)
         Self.setupPrompt(session, secondToken)
-        session.noteTerminalOSC(code: 133, payload: Self.mark(secondToken))
+        Self.settledPrompt(session, secondToken, clock)
         #expect(session.canTypeIntoTerminal)
         withExtendedLifetime(manager) {}
     }

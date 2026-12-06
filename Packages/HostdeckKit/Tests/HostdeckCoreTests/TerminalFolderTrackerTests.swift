@@ -1,5 +1,15 @@
+import Foundation
 import Testing
 @testable import HostdeckCore
+
+/// A clock that moves only when told to.
+final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = ContinuousClock.now
+
+    var now: ContinuousClock.Instant { lock.withLock { current } }
+    func advance(_ duration: Duration) { lock.withLock { current += duration } }
+}
 
 @Suite(.english) struct TerminalFolderTrackerTests {
     private let token = "0123456789abcdef"
@@ -7,6 +17,11 @@ import Testing
     private func osc(_ tracker: inout TerminalFolderTracker, _ code: Int, _ payload: String) {
         tracker.handleOSC(code: code, payload: ArraySlice(Array(payload.utf8)))
     }
+
+    /// Hostdeck's prompt mark (`A`) and command mark (`C`) with this session's token.
+    private func prompt(_ tracker: inout TerminalFolderTracker) { osc(&tracker, 133, "A;hostdeck=\(token)") }
+    private func command(_ tracker: inout TerminalFolderTracker) { osc(&tracker, 133, "C;hostdeck=\(token)") }
+    private func typed(_ tracker: inout TerminalFolderTracker, _ text: String) { tracker.userTyped(Array(text.utf8)) }
 
     @Test func osc7SetsFolderDecoded() {
         var tracker = TerminalFolderTracker(token: token)
@@ -110,10 +125,11 @@ import Testing
 
     @Test func typingClearsPrompt() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("ls\r".utf8))
+        prompt(&tracker)
+        typed(&tracker, "ls\r")
         #expect(!tracker.isAtPrompt)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        command(&tracker)
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
     }
 
@@ -121,25 +137,28 @@ import Testing
 
     @Test func typeAheadBlocksPrompt() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("ls\r".utf8))
-        tracker.userTyped(Array("rm -rf ".utf8)) // typed while `ls` runs
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        prompt(&tracker)
+        typed(&tracker, "ls\r")
+        command(&tracker)
+        typed(&tracker, "rm -rf ") // typed while `ls` runs
+        prompt(&tracker)
         #expect(!tracker.isAtPrompt)
         // Once that line is run (or cleared), the next prompt is clean.
-        tracker.userTyped(Array("x\r".utf8))
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        typed(&tracker, "x\r")
+        command(&tracker)
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
     }
 
     /// The line typed at the prompt is the command the shell runs: the next prompt is clean.
     @Test func completedLineAllowsPrompt() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("l".utf8))
-        tracker.userTyped(Array("s".utf8))
-        tracker.userTyped(Array("\r".utf8))
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        prompt(&tracker)
+        typed(&tracker, "l")
+        typed(&tracker, "s")
+        typed(&tracker, "\r")
+        command(&tracker)
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
     }
 
@@ -147,108 +166,244 @@ import Testing
     /// then runs it (`vim`): that prompt must not count.
     @Test func typeAheadLineBlocksPrompt() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("sleep 5\r".utf8))
-        tracker.userTyped(Array("vim\r".utf8)) // typed while `sleep` runs
-        osc(&tracker, 133, "A;hostdeck=\(token)") // the shell reads `vim` and starts it
+        prompt(&tracker)
+        typed(&tracker, "sleep 5\r")
+        command(&tracker)
+        typed(&tracker, "vim\r") // typed while `sleep` runs
+        prompt(&tracker) // the shell reads `vim` and starts it
+        #expect(!tracker.isAtPrompt)
+        command(&tracker)
         #expect(!tracker.isAtPrompt)
     }
 
-    @Test func queuedLinesBlockUntilConsumed() {
+    /// A line read by the program, not the shell, blocks only the prompt after it.
+    @Test func sudoPasswordBlocksOnlyOnePrompt() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("sleep 30\r".utf8))
-        tracker.userTyped(Array("a\rb\r".utf8))
-        osc(&tracker, 133, "A;hostdeck=\(token)") // runs `a`
+        prompt(&tracker)
+        typed(&tracker, "sudo ls\r")
+        command(&tracker)
+        typed(&tracker, "password\r") // read by `sudo`
+        prompt(&tracker)
         #expect(!tracker.isAtPrompt)
-        osc(&tracker, 133, "A;hostdeck=\(token)") // runs `b`
+        typed(&tracker, "ls\r")
+        command(&tracker)
+        prompt(&tracker)
+        #expect(tracker.isAtPrompt)
+        typed(&tracker, "pwd\r")
+        command(&tracker)
+        prompt(&tracker)
+        #expect(tracker.isAtPrompt)
+    }
+
+    /// A line typed ahead is read as soon as the prompt is drawn: its command mark follows the
+    /// prompt mark within the settle delay, so no command is typed in between.
+    @Test func queuedLineReadAfterPromptClearsIt() {
+        let clock = ManualClock()
+        var tracker = TerminalFolderTracker(token: token, clock: { clock.now })
+        prompt(&tracker)
+        typed(&tracker, "sleep 30\r")
+        command(&tracker)
+        typed(&tracker, "a\rb\r") // both typed while `sleep` runs
+        prompt(&tracker) // reads `a`
         #expect(!tracker.isAtPrompt)
-        osc(&tracker, 133, "A;hostdeck=\(token)") // nothing left
+        command(&tracker)
+        prompt(&tracker) // the count starts afresh: `b` is read right after this prompt
+        command(&tracker)
+        clock.advance(.seconds(1))
+        #expect(!tracker.isAtPrompt)
+        #expect(!tracker.canTypeCommand)
+        prompt(&tracker)
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(tracker.canTypeCommand)
+    }
+
+    /// Bracketed paste: the shell puts the pasted newlines into its edit buffer, yet each counts.
+    @Test func bracketedPasteNewlinesSelfHeal() {
+        var tracker = TerminalFolderTracker(token: token)
+        prompt(&tracker)
+        typed(&tracker, "\u{1B}[200~echo a\necho b\n\u{1B}[201~\r")
+        command(&tracker)
+        prompt(&tracker)
+        #expect(!tracker.isAtPrompt)
+        typed(&tracker, "ls\r")
+        command(&tracker)
+        prompt(&tracker)
+        #expect(tracker.isAtPrompt)
+    }
+
+    /// Continuation lines (PS2) make one command of several lines.
+    @Test func ps2LinesSelfHeal() {
+        var tracker = TerminalFolderTracker(token: token)
+        prompt(&tracker)
+        typed(&tracker, "for i in 1 2\r")
+        typed(&tracker, "do echo $i\r")
+        typed(&tracker, "done\r")
+        command(&tracker)
+        prompt(&tracker)
+        #expect(!tracker.isAtPrompt)
+        typed(&tracker, "ls\r")
+        command(&tracker)
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
     }
 
     @Test func emptyReturnKeepsPrompt() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("\r".utf8))
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        prompt(&tracker)
+        typed(&tracker, "\r")
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
-        tracker.userTyped(Array("\r".utf8))
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        typed(&tracker, "ls\r")
+        command(&tracker)
+        prompt(&tracker)
+        typed(&tracker, "\r")
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
     }
 
     @Test func multiLinePasteQueuesLines() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("a\nb\n".utf8)) // `a` runs, `b` waits
-        osc(&tracker, 133, "A;hostdeck=\(token)") // runs `b`
+        prompt(&tracker)
+        typed(&tracker, "a\nb\n") // `a` runs, `b` waits
+        command(&tracker)
+        prompt(&tracker) // reads `b`
         #expect(!tracker.isAtPrompt)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        command(&tracker)
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
     }
 
     @Test func ctrlCClearsTypeAhead() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("rm -rf \u{3}".utf8))
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        prompt(&tracker)
+        typed(&tracker, "rm -rf \u{3}")
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
-        tracker.userTyped(Array("rm -rf \u{15}".utf8)) // Ctrl-U
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        typed(&tracker, "rm -rf \u{15}") // Ctrl-U
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
         // Ctrl-C also drops the lines typed ahead (the terminal flushes its input on SIGINT).
-        tracker.userTyped(Array("sleep 30\r".utf8))
-        tracker.userTyped(Array("a\rb\r\u{3}".utf8))
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        #expect(tracker.isAtPrompt)
-    }
-
-    @Test func ctrlCAtThePromptKeepsItReading() {
-        // zsh redraws its prompt after Ctrl-C without its prompt hook: the next line is still
-        // the one the shell reads, not type-ahead.
-        var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("rm -rf \u{3}".utf8))
-        tracker.userTyped(Array("ls\r".utf8))
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        typed(&tracker, "sleep 30\r")
+        command(&tracker)
+        typed(&tracker, "a\rb\r\u{3}")
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
     }
 
     @Test func ctrlUClearsOnlyThePartialLine() {
         var tracker = TerminalFolderTracker(token: token)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        tracker.userTyped(Array("sleep 30\r".utf8))
-        tracker.userTyped(Array("vim\rrm -rf \u{15}".utf8)) // `vim` still waits
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        prompt(&tracker)
+        typed(&tracker, "sleep 30\r")
+        command(&tracker)
+        typed(&tracker, "vim\rrm -rf \u{15}") // `vim` still waits
+        prompt(&tracker)
         #expect(!tracker.isAtPrompt)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        command(&tracker)
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
+    }
+
+    /// bash before 4.4 prints no command marks: after the user's first line an idle prompt
+    /// cannot be told from one that reads a line typed ahead.
+    @Test func noCommandMarksMeansCopyAfterFirstLine() {
+        var tracker = TerminalFolderTracker(token: token)
+        prompt(&tracker)
+        #expect(tracker.isAtPrompt) // nothing sent yet
+        typed(&tracker, "\r")
+        prompt(&tracker)
+        #expect(tracker.isAtPrompt) // an empty line is not a command
+        typed(&tracker, "ls\r")
+        prompt(&tracker)
+        #expect(!tracker.isAtPrompt)
+        typed(&tracker, "\r")
+        prompt(&tracker)
+        #expect(!tracker.isAtPrompt)
+        typed(&tracker, "\u{3}")
+        prompt(&tracker)
+        #expect(!tracker.isAtPrompt)
+        // Once the shell has reported a command, its prompts count again.
+        typed(&tracker, "ls\r")
+        command(&tracker)
+        prompt(&tracker)
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func settleDelayBeforeTyping() {
+        let clock = ManualClock()
+        var tracker = TerminalFolderTracker(token: token, clock: { clock.now })
+        #expect(!tracker.canTypeCommand)
+        prompt(&tracker)
+        #expect(tracker.isAtPrompt)
+        #expect(!tracker.canTypeCommand)
+        clock.advance(TerminalFolderTracker.settleDelay - .milliseconds(1))
+        #expect(!tracker.canTypeCommand)
+        clock.advance(.milliseconds(1))
+        #expect(tracker.canTypeCommand)
+        // A folder report keeps it; a keystroke ends it.
+        osc(&tracker, 7, "file://h/tmp")
+        #expect(tracker.canTypeCommand)
+        typed(&tracker, "\r")
+        #expect(!tracker.canTypeCommand)
+        // A new prompt waits again.
+        prompt(&tracker)
+        #expect(!tracker.canTypeCommand)
+        clock.advance(.seconds(5))
+        #expect(tracker.canTypeCommand)
+        command(&tracker)
+        #expect(!tracker.canTypeCommand)
+    }
+
+    /// A command mark without this session's token (the shell's own, or `cat` of a file) ends
+    /// the prompt but counts no line, and does not stand for the shell's command reports.
+    @Test func unkeyedCommandMarkClearsPrompt() {
+        var tracker = TerminalFolderTracker(token: token)
+        prompt(&tracker)
+        osc(&tracker, 133, "C")
+        #expect(!tracker.isAtPrompt)
+        prompt(&tracker)
+        osc(&tracker, 133, "C;hostdeck=fedcba9876543210")
+        #expect(!tracker.isAtPrompt)
+        prompt(&tracker)
+        typed(&tracker, "ls\r")
+        osc(&tracker, 133, "C")
+        prompt(&tracker)
+        #expect(!tracker.isAtPrompt)
+        typed(&tracker, "\r")
+        osc(&tracker, 133, "C;aid=1")
+        prompt(&tracker)
+        #expect(!tracker.isAtPrompt)
     }
 
     /// The opening write holds the prompt setup and then the `cd` line: the first prompt (after
-    /// the setup) comes while the `cd` line still waits.
-    @Test func openingCdLineIsQueued() {
-        var tracker = TerminalFolderTracker(token: token, queuedLines: 1)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        #expect(!tracker.isAtPrompt)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
-        #expect(tracker.isAtPrompt)
+    /// the setup) comes while the `cd` line still waits, with or without command marks.
+    @Test func openingCdLineIsPending() {
+        var withMarks = TerminalFolderTracker(token: token, pendingLines: 1)
+        prompt(&withMarks)
+        #expect(!withMarks.isAtPrompt)
+        command(&withMarks)
+        prompt(&withMarks)
+        #expect(withMarks.isAtPrompt)
+        var withoutMarks = TerminalFolderTracker(token: token, pendingLines: 1)
+        prompt(&withoutMarks)
+        #expect(!withoutMarks.isAtPrompt)
+        prompt(&withoutMarks)
+        #expect(withoutMarks.isAtPrompt) // Hostdeck's own line is not the user's first
     }
 
-    @Test func lineTypedBeforeTheFirstPromptIsQueued() {
+    @Test func lineTypedBeforeTheFirstPromptBlocksIt() {
         var tracker = TerminalFolderTracker(token: token)
-        tracker.userTyped(Array("ls\r".utf8)) // typed while the shell was starting
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        typed(&tracker, "ls\r") // typed while the shell was starting
+        prompt(&tracker)
         #expect(!tracker.isAtPrompt)
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        command(&tracker)
+        prompt(&tracker)
         #expect(tracker.isAtPrompt)
     }
 
     @Test func textBeforeTheFirstPromptBlocksIt() {
         var tracker = TerminalFolderTracker(token: token)
-        tracker.userTyped(Array("cd /etc".utf8)) // typed while the shell was starting
-        osc(&tracker, 133, "A;hostdeck=\(token)")
+        typed(&tracker, "cd /etc") // typed while the shell was starting
+        prompt(&tracker)
         #expect(!tracker.isAtPrompt)
     }
 

@@ -72,6 +72,12 @@ final class TerminalFolderStandTests {
                 "\(output.text)")
         try await shell.write(Array("cd /tmp\n".utf8))
         #expect(await output.wait { _ in tracker().folder == "/tmp" && tracker().isAtPrompt }, "\(output.text)")
+        // bash 4.4+ prints the command mark (PS0) for each command line it reads: the opening `cd`
+        // and `cd /tmp`.
+        let commandMarks = Self.oscs(in: output.bytesSoFar).filter {
+            $0.0 == 133 && String(decoding: $0.1, as: UTF8.self) == "C;hostdeck=\(token)"
+        }
+        #expect(commandMarks.count == 2, "\(output.text)")
         // The setup line did not stay in the history (the stand's bash records lines starting
         // with a space): of this session's lines with the token, only the `grep` itself is left.
         try await shell.write(Array("history | grep -c 'hostdeck=\(token)' || true\n".utf8))
@@ -109,7 +115,8 @@ final class TerminalFolderStandTests {
         #expect(await output.waitForLine("PREEXEC[false]"), "\(output.lines)")
         #expect(await output.waitForLine("PREEXEC[echo real]"), "\(output.lines)")
         #expect(await output.waitForLine("STATUS=1"), "\(output.lines)")
-        #expect(!output.lines.contains { $0.hasPrefix("PREEXEC[printf") }, "\(output.lines)")
+        // Never for the prompt hook (the setup line itself is a command line like any other).
+        #expect(!output.lines.contains { $0.hasPrefix(#"PREEXEC[printf "\e]1337"#) }, "\(output.lines)")
         #expect(Self.tracker(output, token).folder == "/tmp")
         await shell.close()
         await connection.close()

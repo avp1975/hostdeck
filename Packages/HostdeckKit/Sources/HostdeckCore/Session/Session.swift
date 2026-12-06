@@ -69,8 +69,11 @@ public final class Session: Identifiable {
     /// shell. After `sudo -i`, `ssh` or `vim` it is still the folder of the last prompt.
     public private(set) var terminalFolder: String?
     /// The running shell waits at Hostdeck's prompt (a prompt mark with this shell's token was
-    /// the last event) and nothing was typed since: «Open in Terminal» may type a `cd` into it.
-    public var canTypeIntoTerminal: Bool { shell != nil && terminalAtPrompt }
+    /// the last event, with no line typed ahead), nothing was typed since, and the prompt has
+    /// been quiet for `TerminalFolderTracker.settleDelay`: «Open in Terminal» may type a `cd`.
+    public var canTypeIntoTerminal: Bool {
+        shell != nil && terminalAtPrompt && folderTracker?.canTypeCommand == true
+    }
     /// Why «Show in Files» is off: nil once the folder is known.
     public var terminalFolderUnavailableReason: String? {
         guard terminalFolder == nil else { return nil }
@@ -152,6 +155,8 @@ public final class Session: Identifiable {
     @ObservationIgnored private var folderTracker: TerminalFolderTracker?
     /// `folderTracker.isAtPrompt`, observable (changed only when it changes).
     private var terminalAtPrompt = false
+    /// The time source of the terminal's prompt tracking (replaced in tests).
+    @ObservationIgnored package var terminalClock: @Sendable () -> ContinuousClock.Instant = { .now }
     /// The question for the login shell of a connection (`connectionID`); its answer is nil when
     /// the shell is not one Hostdeck can set up or the question failed.
     @ObservationIgnored private var loginShellQuestion: (connectionID: Int, answer: Task<ShellKind?, Never>)?
@@ -764,8 +769,8 @@ public final class Session: Identifiable {
         }
         // The shell's first keyed prompt follows the setup line; any line after it is still
         // waiting to be read then.
-        let queuedLines = max((opening?.filter { $0 == "\n" }.count ?? 0) - 1, 0)
-        install(opened, token: setup == nil ? nil : token, queuedLines: queuedLines)
+        let pendingLines = max((opening?.filter { $0 == "\n" }.count ?? 0) - 1, 0)
+        install(opened, token: setup == nil ? nil : token, pendingLines: pendingLines)
         if unsafeTarget { terminalNotice = RemoteShellCommand.unsafeFolderNotice }
     }
 
@@ -844,14 +849,14 @@ public final class Session: Identifiable {
     }
 
     /// `token`: the session token of the prompt hook typed into the shell; nil without one.
-    /// `queuedLines`: lines already written that the shell reads after its first keyed prompt.
-    private func install(_ newShell: RemoteShell, token: String?, queuedLines: Int = 0) {
+    /// `pendingLines`: lines already written that the shell reads after its first keyed prompt.
+    private func install(_ newShell: RemoteShell, token: String?, pendingLines: Int = 0) {
         shellGeneration += 1
         let generation = shellGeneration
         shell = newShell
         hadShell = true
         terminalNotice = nil
-        folderTracker = TerminalFolderTracker(token: token, queuedLines: queuedLines)
+        folderTracker = TerminalFolderTracker(token: token, pendingLines: pendingLines, clock: terminalClock)
 
         let (input, continuation) = AsyncStream.makeStream(of: TerminalInput.self)
         shellInput = continuation
