@@ -99,9 +99,10 @@ extension RemoteShellCommand {
     /// canonical mode (the shell not yet reading) cuts a line at its limit, 1024 bytes on macOS.
     /// The leading spaces keep the lines out of the history where the shell ignores such lines;
     /// `clear` wipes them off the screen.
-    public static func openingLine(cd path: String?, setup: String?) -> String? {
-        guard let setup else { return path.flatMap(cd) }
+    /// `shell`: the login shell when known, for the `cd`'s quoting.
+    public static func openingLine(cd path: String?, setup: String?, shell: ShellKind? = nil) -> String? {
+        guard let setup else { return path.flatMap { cd($0, shell: shell) } }
         guard let path else { return " \(setup); clear\n" }
-        return cd(path).map { " \(setup)\n" + $0 }
+        return cd(path, shell: shell).map { " \(setup)\n" + $0 }
     }
 }

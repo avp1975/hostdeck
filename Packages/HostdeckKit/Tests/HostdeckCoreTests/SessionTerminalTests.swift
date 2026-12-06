@@ -368,7 +368,7 @@ import Testing
         let shell = try fakeShell(session)
         let token = try Self.token(in: shell)
         let line = try #require(RemoteShellCommand.openingLine(
-            cd: "/a", setup: ShellIntegration.setupLine(kind, token: token)))
+            cd: "/a", setup: ShellIntegration.setupLine(kind, token: token), shell: kind))
         #expect(shell.writes == [Array(line.utf8)])
         #expect(factory.lastConnection?.commands == [ShellIntegration.detectCommand])
         #expect(session.terminalFolder == nil)
@@ -560,6 +560,26 @@ import Testing
         session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
         Self.settledPrompt(session, token, clock)
         #expect(session.canTypeIntoTerminal)
+    }
+
+    /// fish reads `\\` and `\'` as escapes inside single quotes: the opening and the typed `cd`
+    /// are quoted for it.
+    @Test func cdQuotedForFish() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/usr/bin/fish"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        let clock = Self.manualClock(session)
+        await session.openTerminal(at: #"/srv/x\"#, cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let token = try Self.token(in: shell)
+        let opening = shell.writtenText
+        #expect(opening.hasSuffix(#" cd -- '/srv/x\\' && clear"# + "\n"))
+        Self.setupPrompt(session, token)
+        Self.settledPrompt(session, token, clock)
+        #expect(session.typeCdIntoTerminal(#"/srv/it's\"#))
+        #expect(await waitUntil { shell.writes.count == 2 })
+        #expect(shell.writtenText == opening + #" cd -- '/srv/it\'s\\'"# + "\r")
     }
 
     @Test func lineTypedAheadIsNotTypedInto() async throws {

@@ -20,15 +20,21 @@ public enum RemoteShellCommand {
     }
 
     /// The line written into a new shell to enter `path`; nil when the path is not safe for the
-    /// terminal (`isSafeForTerminal`) — then nothing may be written.
-    public static func cd(_ path: String) -> String? {
+    /// terminal (`isSafeForTerminal`) — then nothing may be written. `shell`: the login shell
+    /// when known (fish quotes differently); nil quotes for sh, bash and zsh.
+    public static func cd(_ path: String, shell: ShellKind? = nil) -> String? {
         guard isSafeForTerminal(path) else { return nil }
-        return " cd -- \(RemotePath.shellQuote(path)) && clear\n"
+        return " cd -- \(quote(path, for: shell)) && clear\n"
     }
 
-    /// The command «Open in Terminal» copies for the user to paste; nil like `cd`.
-    public static func copyableCd(_ path: String) -> String? {
+    /// The command «Open in Terminal» copies for the user to paste, or types for `shell`; nil
+    /// like `cd`.
+    public static func copyableCd(_ path: String, shell: ShellKind? = nil) -> String? {
         guard isSafeForTerminal(path) else { return nil }
-        return "cd -- \(RemotePath.shellQuote(path))"
+        return "cd -- \(quote(path, for: shell))"
+    }
+
+    private static func quote(_ path: String, for shell: ShellKind?) -> String {
+        shell == .fish ? RemotePath.fishQuote(path) : RemotePath.shellQuote(path)
     }
 }

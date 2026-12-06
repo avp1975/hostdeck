@@ -9,7 +9,8 @@ import Testing
     private static let token = "0123456789abcdef"
     /// "Report" in Ukrainian (written with escapes: no Cyrillic in the sources).
     private static let cyrillicName = "\u{0417}\u{0432}\u{0456}\u{0442}"
-    private static let folderNames = ["my site", "it's", "100%done", cyrillicName]
+    /// The last one has a backslash before a quote and at the end (escapes in fish's quotes).
+    private static let folderNames = ["my site", "it's", "100%done", cyrillicName, #"a\'b\"#]
 
     // MARK: ShellKind
 
@@ -247,7 +248,7 @@ import Testing
         let folder = dir.url.appendingPathComponent(name).path
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
         let line = try #require(RemoteShellCommand.openingLine(
-            cd: folder, setup: ShellIntegration.setupLine(kind, token: Self.token)))
+            cd: folder, setup: ShellIntegration.setupLine(kind, token: Self.token), shell: kind))
         // fish fires `fish_prompt` only when reading from a terminal; fed from a pipe, the event is
         // raised by hand (the setup's handler is what runs either way).
         let prompt = kind == .fish ? "emit fish_prompt\n" : ""

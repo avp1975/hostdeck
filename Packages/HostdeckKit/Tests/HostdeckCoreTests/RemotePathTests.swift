@@ -30,6 +30,27 @@ struct RemotePathTests {
         #expect(RemotePath.shellQuote("a\nb") == "'a\nb'")
     }
 
+    /// In fish, `\\` and `\'` are escapes inside single quotes.
+    @Test func fishQuoteEscapes() {
+        #expect(RemotePath.fishQuote("it's") == #"'it\'s'"#)
+        #expect(RemotePath.fishQuote(#"a\b"#) == #"'a\\b'"#)
+        #expect(RemotePath.fishQuote(#"ends\"#) == #"'ends\\'"#)
+        #expect(RemotePath.fishQuote(#"a\'b"#) == #"'a\\\'b'"#)
+        #expect(RemotePath.fishQuote("plain") == "'plain'")
+    }
+
+    @Test func cdCommandForFish() {
+        #expect(RemoteShellCommand.cd(#"/srv/it's\"#, shell: .fish) == #" cd -- '/srv/it\'s\\' && clear"# + "\n")
+        #expect(RemoteShellCommand.copyableCd(#"/srv/a\b"#, shell: .fish) == #"cd -- '/srv/a\\b'"#)
+        // bash and zsh keep their quoting; a backslash is literal there.
+        #expect(RemoteShellCommand.copyableCd(#"/srv/a\b'"#, shell: .bash) == #"cd -- '/srv/a\b'\'''"#)
+        #expect(RemoteShellCommand.copyableCd(#"/srv/a\b'"#, shell: .zsh) == RemoteShellCommand.copyableCd(#"/srv/a\b'"#))
+        #expect(RemoteShellCommand.openingLine(cd: #"/srv/x\"#, setup: "SETUP", shell: .fish)
+                == " SETUP\n" + RemoteShellCommand.cd(#"/srv/x\"#, shell: .fish)!)
+        #expect(RemoteShellCommand.openingLine(cd: #"/srv/x\"#, setup: nil, shell: .fish)
+                == RemoteShellCommand.cd(#"/srv/x\"#, shell: .fish))
+    }
+
     @Test func cdCommandFormat() {
         #expect(RemoteShellCommand.cd("/var/www/it's") == " cd -- '/var/www/it'\\''s' && clear\n")
         #expect(RemoteShellCommand.copyableCd("/var/www/it's") == "cd -- '/var/www/it'\\''s'")

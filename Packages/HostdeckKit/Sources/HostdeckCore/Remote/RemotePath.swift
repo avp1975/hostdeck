@@ -30,6 +30,12 @@ public enum RemotePath {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    /// Single-quoted for fish, where `\\` and `\'` are escapes inside single quotes: `\`
+    /// becomes `\\` and `'` becomes `\'`.
+    public static func fishQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'") + "'"
+    }
+
     /// A typed path («Go to Folder…», «Start Folder»): absolute, `~` or `~/…` (with
     /// `home`), or relative to `base`; `.` and `..` are resolved, repeated and trailing slashes
     /// dropped. Spaces are part of the name and kept; only a trailing line break (from a paste)

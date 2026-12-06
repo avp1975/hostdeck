@@ -161,6 +161,8 @@ public final class Session: Identifiable {
     /// The question for the login shell of a connection (`connectionID`); its answer is nil when
     /// the shell is not one Hostdeck can set up or the question failed.
     @ObservationIgnored private var loginShellQuestion: (connectionID: Int, answer: Task<ShellKind?, Never>)?
+    /// The running shell's login shell, when it was asked for (the typed `cd` is quoted for it).
+    @ObservationIgnored private var terminalShellKind: ShellKind?
     /// Output is fed to `onTerminalOutput` in batches of at most this many bytes, one batch per
     /// main-actor turn, so keystrokes (Ctrl-C) are not queued behind a burst like `cat big.log`.
     static let outputBatchLimit = 256 * 1024
@@ -753,8 +755,9 @@ public final class Session: Identifiable {
             return
         }
         let token = ShellIntegration.makeToken()
-        let setup = await detection?.value.map { ShellIntegration.setupLine($0, token: token) }
-        let opening = RemoteShellCommand.openingLine(cd: cdTarget, setup: setup)
+        let kind = await detection?.value
+        let setup = kind.map { ShellIntegration.setupLine($0, token: token) }
+        let opening = RemoteShellCommand.openingLine(cd: cdTarget, setup: setup, shell: kind)
         do {
             // The opening line goes first, before any keystroke can be queued (none can: no
             // shell yet).
@@ -771,7 +774,7 @@ public final class Session: Identifiable {
         // The shell's first keyed prompt follows the setup line; any line after it is still
         // waiting to be read then.
         let pendingLines = max((opening?.filter { $0 == "\n" }.count ?? 0) - 1, 0)
-        install(opened, token: setup == nil ? nil : token, pendingLines: pendingLines)
+        install(opened, token: setup == nil ? nil : token, shellKind: kind, pendingLines: pendingLines)
         if unsafeTarget { terminalNotice = RemoteShellCommand.unsafeFolderNotice }
     }
 
@@ -823,11 +826,13 @@ public final class Session: Identifiable {
     }
 
     /// «Open in Terminal» while the shell waits at Hostdeck's prompt (`canTypeIntoTerminal`):
-    /// types ` cd -- '<path>'` and Enter, which counts as typing (no second `cd` before the next
+    /// types ` cd -- '<path>'` (quoted for the login shell) and Enter, which counts as typing (no second `cd` before the next
     /// prompt). false, with nothing typed, when it may not or the path is not safe for the
     /// terminal; the caller then copies the command instead.
     public func typeCdIntoTerminal(_ path: String) -> Bool {
-        guard canTypeIntoTerminal, let command = RemoteShellCommand.copyableCd(path) else { return false }
+        guard canTypeIntoTerminal, let command = RemoteShellCommand.copyableCd(path, shell: terminalShellKind) else {
+            return false
+        }
         let line = Array(" \(command)\r".utf8)
         sendToTerminal(line)
         noteTerminalInput(line)
@@ -851,10 +856,11 @@ public final class Session: Identifiable {
 
     /// `token`: the session token of the prompt hook typed into the shell; nil without one.
     /// `pendingLines`: lines already written that the shell reads after its first keyed prompt.
-    private func install(_ newShell: RemoteShell, token: String?, pendingLines: Int = 0) {
+    private func install(_ newShell: RemoteShell, token: String?, shellKind: ShellKind? = nil, pendingLines: Int = 0) {
         shellGeneration += 1
         let generation = shellGeneration
         shell = newShell
+        terminalShellKind = shellKind
         hadShell = true
         terminalNotice = nil
         folderTracker = TerminalFolderTracker(token: token, pendingLines: pendingLines, clock: terminalClock)
@@ -935,6 +941,7 @@ public final class Session: Identifiable {
         let old = shell
         shellGeneration += 1
         shell = nil
+        terminalShellKind = nil
         folderTracker = nil
         terminalFolder = nil
         terminalAtPrompt = false
