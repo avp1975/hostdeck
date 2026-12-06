@@ -748,12 +748,11 @@ public final class Session: Identifiable {
         }
         let token = ShellIntegration.makeToken()
         let setup = await detection?.value.map { ShellIntegration.setupLine($0, token: token) }
+        let opening = RemoteShellCommand.openingLine(cd: cdTarget, setup: setup)
         do {
             // The opening line goes first, before any keystroke can be queued (none can: no
             // shell yet).
-            if let line = RemoteShellCommand.openingLine(cd: cdTarget, setup: setup) {
-                try await opened.write(Array(line.utf8))
-            }
+            if let opening { try await opened.write(Array(opening.utf8)) }
         } catch {
             await opened.close()
             reportTerminalFailure(error, connectionID: id)
@@ -763,7 +762,10 @@ public final class Session: Identifiable {
             await opened.close()
             return
         }
-        install(opened, token: setup == nil ? nil : token)
+        // The shell's first keyed prompt follows the setup line; any line after it is still
+        // waiting to be read then.
+        let queuedLines = max((opening?.filter { $0 == "\n" }.count ?? 0) - 1, 0)
+        install(opened, token: setup == nil ? nil : token, queuedLines: queuedLines)
         if unsafeTarget { terminalNotice = RemoteShellCommand.unsafeFolderNotice }
     }
 
@@ -842,13 +844,14 @@ public final class Session: Identifiable {
     }
 
     /// `token`: the session token of the prompt hook typed into the shell; nil without one.
-    private func install(_ newShell: RemoteShell, token: String?) {
+    /// `queuedLines`: lines already written that the shell reads after its first keyed prompt.
+    private func install(_ newShell: RemoteShell, token: String?, queuedLines: Int = 0) {
         shellGeneration += 1
         let generation = shellGeneration
         shell = newShell
         hadShell = true
         terminalNotice = nil
-        folderTracker = TerminalFolderTracker(token: token)
+        folderTracker = TerminalFolderTracker(token: token, queuedLines: queuedLines)
 
         let (input, continuation) = AsyncStream.makeStream(of: TerminalInput.self)
         shellInput = continuation

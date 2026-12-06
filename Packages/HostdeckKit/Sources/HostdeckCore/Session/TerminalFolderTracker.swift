@@ -12,20 +12,31 @@ import Foundation
 ///   prompt (fish 4, terminal integrations) is drawn after Hostdeck's, while output that could
 ///   carry a mark (`cat` of a file) always follows typing or a `C`. Folder reports leave it as
 ///   it is. Without a token it is never set.
-/// - Type-ahead: text typed while a command runs stays in the shell's line editor and shows up
-///   at the next prompt. So a keyed mark does not set `isAtPrompt` while the input since the
-///   last keyed mark left text on the line: bytes after its last line end (`\r`, `\n`) or line
-///   clear (Ctrl-C, Ctrl-U), or no line end at all. Input that ends with one (`ls\r`) is clean.
+/// - Type-ahead: after a keyed mark the first line end the user sends is the line the shell
+///   reads (its command starts). Any line ended after that, before the next keyed mark, waits
+///   in the terminal's input and is read at a later prompt, by the shell or by the program it
+///   starts. Each keyed mark consumes one such line and does not set `isAtPrompt` while one is
+///   left, nor while text after the last line end is on the line. Ctrl-C drops everything (the
+///   terminal flushes its input on an interrupt); Ctrl-U drops only the text after the last
+///   line end. A program reading lines itself (an editor, a password prompt) is counted as
+///   type-ahead too: typing then stays blocked until Ctrl-C or the shell has drained the count.
 public struct TerminalFolderTracker: Sendable {
     private let token: String?
     public private(set) var folder: String?
     /// The last event was a prompt mark with this token, and nothing was typed since.
     public private(set) var isAtPrompt = false
-    /// The user's input since the last keyed prompt mark left text on the line.
-    private var inputPending = false
+    /// The shell is reading the user's line at a keyed prompt: the next line end starts a command.
+    private var readingLine = false
+    /// Lines ended while no keyed prompt was reading one: they wait in the terminal's input.
+    private var queuedLines: Int
+    /// Text typed after the last line end.
+    private var partialLine = false
 
-    public init(token: String?) {
+    /// `queuedLines`: lines already written to the shell before its first keyed prompt that it
+    /// reads at a later one (a command queued behind a setup line).
+    public init(token: String?, queuedLines: Int = 0) {
         self.token = token
+        self.queuedLines = max(queuedLines, 0)
     }
 
     /// An OSC sequence with its payload (the bytes after `code;`): 7, 1337 and 133; others are ignored.
@@ -55,13 +66,22 @@ public struct TerminalFolderTracker: Sendable {
     }
 
     /// The user typed or pasted `bytes` into the terminal: the shell is no longer known to wait
-    /// at its prompt, and text left after the last line end stays on the line (type-ahead).
+    /// at its prompt. The first line end after a keyed prompt is the line the shell reads; later
+    /// ones are queued (type-ahead), as is text after the last line end.
     public mutating func userTyped(_ bytes: some Sequence<UInt8>) {
         isAtPrompt = false
         for byte in bytes {
             switch byte {
-            case 0x0D, 0x0A, 0x03, 0x15: inputPending = false  // Return, newline, Ctrl-C, Ctrl-U
-            default: inputPending = true
+            case 0x0D, 0x0A:  // Return, newline
+                if readingLine { readingLine = false } else { queuedLines += 1 }
+                partialLine = false
+            case 0x03:  // Ctrl-C: the terminal flushes its input; a prompt keeps reading
+                queuedLines = 0
+                partialLine = false
+            case 0x15:  // Ctrl-U: clears the line being typed, not lines already ended
+                partialLine = false
+            default:
+                partialLine = true
             }
         }
     }
@@ -79,8 +99,18 @@ public struct TerminalFolderTracker: Sendable {
             let keys = fields.dropFirst().filter { $0.hasPrefix("hostdeck=") }
             if keys.isEmpty { return }  // unkeyed: never sets, keeps a prompt already reached
             let key = token.map { "hostdeck=\($0)" }
-            let keyed = key.map { key in keys.contains { $0 == key } } ?? false
-            isAtPrompt = keyed && !inputPending
+            guard let key, keys.contains(where: { $0 == key }) else {
+                isAtPrompt = false
+                return
+            }
+            if queuedLines > 0 {  // the shell reads a line typed ahead
+                queuedLines -= 1
+                readingLine = false
+                isAtPrompt = false
+            } else {
+                readingLine = true
+                isAtPrompt = !partialLine
+            }
         case "C":
             isAtPrompt = false
         default:

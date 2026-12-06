@@ -132,6 +132,7 @@ import Testing
         #expect(tracker.isAtPrompt)
     }
 
+    /// The line typed at the prompt is the command the shell runs: the next prompt is clean.
     @Test func completedLineAllowsPrompt() {
         var tracker = TerminalFolderTracker(token: token)
         osc(&tracker, 133, "A;hostdeck=\(token)")
@@ -140,8 +141,49 @@ import Testing
         tracker.userTyped(Array("\r".utf8))
         osc(&tracker, 133, "A;hostdeck=\(token)")
         #expect(tracker.isAtPrompt)
-        // A pasted line ending in a newline is a completed line too.
-        tracker.userTyped(Array("make\n".utf8))
+    }
+
+    /// A whole line typed while a command runs is read by the shell at the next prompt, which
+    /// then runs it (`vim`): that prompt must not count.
+    @Test func typeAheadLineBlocksPrompt() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("sleep 5\r".utf8))
+        tracker.userTyped(Array("vim\r".utf8)) // typed while `sleep` runs
+        osc(&tracker, 133, "A;hostdeck=\(token)") // the shell reads `vim` and starts it
+        #expect(!tracker.isAtPrompt)
+    }
+
+    @Test func queuedLinesBlockUntilConsumed() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("sleep 30\r".utf8))
+        tracker.userTyped(Array("a\rb\r".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)") // runs `a`
+        #expect(!tracker.isAtPrompt)
+        osc(&tracker, 133, "A;hostdeck=\(token)") // runs `b`
+        #expect(!tracker.isAtPrompt)
+        osc(&tracker, 133, "A;hostdeck=\(token)") // nothing left
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func emptyReturnKeepsPrompt() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("\r".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+        tracker.userTyped(Array("\r".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func multiLinePasteQueuesLines() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("a\nb\n".utf8)) // `a` runs, `b` waits
+        osc(&tracker, 133, "A;hostdeck=\(token)") // runs `b`
+        #expect(!tracker.isAtPrompt)
         osc(&tracker, 133, "A;hostdeck=\(token)")
         #expect(tracker.isAtPrompt)
     }
@@ -153,6 +195,52 @@ import Testing
         osc(&tracker, 133, "A;hostdeck=\(token)")
         #expect(tracker.isAtPrompt)
         tracker.userTyped(Array("rm -rf \u{15}".utf8)) // Ctrl-U
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+        // Ctrl-C also drops the lines typed ahead (the terminal flushes its input on SIGINT).
+        tracker.userTyped(Array("sleep 30\r".utf8))
+        tracker.userTyped(Array("a\rb\r\u{3}".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func ctrlCAtThePromptKeepsItReading() {
+        // zsh redraws its prompt after Ctrl-C without its prompt hook: the next line is still
+        // the one the shell reads, not type-ahead.
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("rm -rf \u{3}".utf8))
+        tracker.userTyped(Array("ls\r".utf8))
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func ctrlUClearsOnlyThePartialLine() {
+        var tracker = TerminalFolderTracker(token: token)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        tracker.userTyped(Array("sleep 30\r".utf8))
+        tracker.userTyped(Array("vim\rrm -rf \u{15}".utf8)) // `vim` still waits
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(!tracker.isAtPrompt)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+    }
+
+    /// The opening write holds the prompt setup and then the `cd` line: the first prompt (after
+    /// the setup) comes while the `cd` line still waits.
+    @Test func openingCdLineIsQueued() {
+        var tracker = TerminalFolderTracker(token: token, queuedLines: 1)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(!tracker.isAtPrompt)
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(tracker.isAtPrompt)
+    }
+
+    @Test func lineTypedBeforeTheFirstPromptIsQueued() {
+        var tracker = TerminalFolderTracker(token: token)
+        tracker.userTyped(Array("ls\r".utf8)) // typed while the shell was starting
+        osc(&tracker, 133, "A;hostdeck=\(token)")
+        #expect(!tracker.isAtPrompt)
         osc(&tracker, 133, "A;hostdeck=\(token)")
         #expect(tracker.isAtPrompt)
     }

@@ -331,6 +331,11 @@ import Testing
     /// A prompt mark carrying `token`, as the prompt setup prints it.
     private static func mark(_ token: String) -> ArraySlice<UInt8> { payload("A;hostdeck=\(token)") }
 
+    /// The prompt drawn after the setup line, while the opening `cd` line still waits to be read.
+    private static func setupPrompt(_ session: Session, _ token: String) {
+        session.noteTerminalOSC(code: 133, payload: mark(token))
+    }
+
     static let noReportReason = "The shell hasn't reported its folder yet."
     static let trackingOffReason = "Turn on “Track the terminal's folder” in Settings → Terminal."
 
@@ -351,8 +356,11 @@ import Testing
         #expect(session.terminalFolderUnavailableReason == Self.noReportReason)
         #expect(!session.canTypeIntoTerminal)
 
-        // The tracker uses the token that was typed.
+        // The tracker uses the token that was typed. The prompt after the setup line still has
+        // the `cd` line queued; the one after it is where the user types.
         session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/a"))
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(!session.canTypeIntoTerminal)
         session.noteTerminalOSC(code: 133, payload: Self.mark(token))
         #expect(session.terminalFolder == "/a")
         #expect(session.terminalFolderUnavailableReason == nil)
@@ -466,6 +474,8 @@ import Testing
         let shell = try fakeShell(session)
         let token = try Self.token(in: shell)
         #expect(!session.canTypeIntoTerminal)
+        Self.setupPrompt(session, token)
+        #expect(!session.canTypeIntoTerminal)
 
         session.noteTerminalOSC(code: 133, payload: Self.payload("A"))
         #expect(!session.canTypeIntoTerminal)
@@ -501,6 +511,8 @@ import Testing
 
         // Not at the prompt: nothing is typed.
         #expect(!session.typeCdIntoTerminal("/srv"))
+        Self.setupPrompt(session, token)
+        #expect(!session.typeCdIntoTerminal("/srv"))
         session.noteTerminalOSC(code: 133, payload: Self.mark(token))
         // A path that is not safe for the terminal is never typed.
         #expect(!session.typeCdIntoTerminal("/srv/x\u{3}y"))
@@ -519,6 +531,32 @@ import Testing
         #expect(session.canTypeIntoTerminal)
     }
 
+    @Test func lineTypedAheadIsNotTypedInto() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let token = try Self.token(in: shell)
+        Self.setupPrompt(session, token)
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        try #require(session.canTypeIntoTerminal)
+
+        // `sleep 30` runs while `vim notes` is typed ahead; the prompt after `sleep` reads
+        // `vim notes`, which then owns the terminal: no `cd` may be typed into it.
+        session.noteTerminalInput(Array("sleep 30\r".utf8))
+        session.noteTerminalInput(Array("vim notes\r".utf8))
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(!session.canTypeIntoTerminal)
+        #expect(!session.typeCdIntoTerminal("/srv"))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(shell.writes.count == 1)
+        // Vim exits; the prompt after it has nothing queued.
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        #expect(session.canTypeIntoTerminal)
+    }
+
     @Test func folderTrackingEndsWithTheShell() async throws {
         let factory = FakeConnectionFactory()
         factory.loginShell = "/bin/bash"
@@ -527,7 +565,10 @@ import Testing
         await session.openTerminal(cols: 80, rows: 24)
         let shell = try fakeShell(session)
         session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/srv"))
-        session.noteTerminalOSC(code: 133, payload: Self.mark(try Self.token(in: shell)))
+        let token = try Self.token(in: shell)
+        Self.setupPrompt(session, token)
+        session.noteTerminalOSC(code: 133, payload: Self.mark(token))
+        try #require(session.canTypeIntoTerminal)
         shell.finish() // `exit`
         #expect(await waitUntil { session.shell == nil })
         #expect(session.terminalFolder == nil)
@@ -544,6 +585,7 @@ import Testing
         await session.openTerminal(cols: 80, rows: 24)
         let firstToken = try Self.token(in: try fakeShell(session))
         session.noteTerminalOSC(code: 1337, payload: Self.payload("CurrentDir=/srv"))
+        Self.setupPrompt(session, firstToken)
         session.noteTerminalOSC(code: 133, payload: Self.mark(firstToken))
         try #require(session.canTypeIntoTerminal)
 
@@ -566,6 +608,7 @@ import Testing
         #expect(session.terminalFolder == nil)
         session.noteTerminalOSC(code: 133, payload: Self.mark(firstToken))
         #expect(!session.canTypeIntoTerminal)
+        Self.setupPrompt(session, secondToken)
         session.noteTerminalOSC(code: 133, payload: Self.mark(secondToken))
         #expect(session.canTypeIntoTerminal)
         withExtendedLifetime(manager) {}

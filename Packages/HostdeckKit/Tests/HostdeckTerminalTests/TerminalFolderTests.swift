@@ -8,7 +8,8 @@ import Testing
 /// The terminal view's part of folder tracking: the shell's reports in its output reach the
 /// session, and only what the user types counts as typing.
 @MainActor @Suite(.english) struct TerminalFolderTests {
-    /// A connected session (bash login shell) with its terminal controller and an open shell.
+    /// A connected session (bash login shell) with its terminal controller and an open shell,
+    /// past the prompt drawn after the setup line (the opening `cd` line has been read).
     private func openShell() async throws -> (SessionManager, TerminalController, RecordingShell, String) {
         let factory = StubConnectionFactory()
         factory.connection.answerLoginShell("/bin/bash")
@@ -27,7 +28,10 @@ import Testing
         let shell = factory.connection.shell
         let text = shell.writtenText
         let range = try #require(text.range(of: "hostdeck=[0-9a-f]+", options: .regularExpression))
-        return (manager, controller, shell, String(text[range].dropFirst("hostdeck=".count)))
+        let token = String(text[range].dropFirst("hostdeck=".count))
+        controller.view.feed(text: Self.mark(token))
+        #expect(!session.canTypeIntoTerminal)
+        return (manager, controller, shell, token)
     }
 
     private static func mark(_ token: String) -> String { "\u{1B}]133;A;hostdeck=\(token)\u{7}" }
