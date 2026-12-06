@@ -243,10 +243,14 @@ extension Session {
     }
 }
 
-/// How `Session.changeAttributesWithSudo` ended. Apart from `.done` (and `.failed` after sudo
-/// ran the change), nothing was changed.
+/// How `Session.changeAttributesWithSudo` ended. Apart from `.done`, `.partial` (and `.failed`
+/// after sudo ran the change), nothing was changed.
 public enum SudoOutcome: Sendable, Equatable {
     case done
+    /// The rest was done (or there was nothing else to do), but these items were left unchanged,
+    /// in part or entirely: selected symbolic links, and items whose permissions are unknown
+    /// when only some bits are edited (their owner and group still change).
+    case partial([AttributeFailure])
     /// sudo wants a password: none was given, or the remembered one no longer works (it was
     /// forgotten).
     case passwordRequired
@@ -287,8 +291,10 @@ extension Session {
     ///   forgotten and the outcome is `.passwordRequired`.
     /// - Otherwise sudo is first tried without a password (`sudo -n`): `.passwordRequired` when
     ///   it wants one, else the change runs with `sudo -n`.
-    /// - Symbolic links are never changed or followed. An invalid owner or group name throws
-    ///   before anything runs; FTP and an account that cannot run commands give `.noShell`.
+    /// - Symbolic links are never changed or followed; a selected link, and the permissions of an
+    ///   item whose permissions are unknown under a bit edit, are reported in `.partial` (without
+    ///   any command when nothing else is left). An invalid owner or group name throws before
+    ///   anything runs; FTP and an account that cannot run commands give `.noShell`.
     /// - Throws `.cancelled` (between commands), `.connectionLost`, and a command that did not end
     ///   in time (it may still be running on the server).
     public func changeAttributesWithSudo(_ items: [RemoteItem], _ change: AttributeChange,
@@ -302,8 +308,9 @@ extension Session {
         _ = try connectedFileSystem()
         guard canChangeOwner else { return .noShell }
         guard let connection else { throw .connectionLost }
+        let skipped = Self.leftUnchanged(items, change)
         let targets = items.filter { !AttributeScript.lines(for: change, item: $0).isEmpty }
-        guard !targets.isEmpty else { return .done }
+        guard !targets.isEmpty else { return skipped.isEmpty ? .done : .partial(skipped) }
 
         let outcome: SudoOutcome
         do {
@@ -313,7 +320,22 @@ extension Session {
             throw error
         }
         try? await refresh()
-        return outcome
+        return outcome == .done && !skipped.isEmpty ? .partial(skipped) : outcome
+    }
+
+    /// The items of `items` that the sudo script leaves (in part) unchanged, and why: the same
+    /// reasons as `changeAttributes` gives.
+    private static func leftUnchanged(_ items: [RemoteItem], _ change: AttributeChange) -> [AttributeFailure] {
+        let edit = change.permissions.flatMap { $0.isChanged ? $0 : nil }
+        return items.compactMap { item in
+            if case .symlink = item.kind {
+                return AttributeFailure(path: item.path, reason: .other(linkLeftUnchangedMessage))
+            }
+            if let edit, edit.octal == nil, item.permissions == nil {
+                return AttributeFailure(path: item.path, reason: .other(unknownPermissionsMessage))
+            }
+            return nil
+        }
     }
 
     private func applyWithSudo(_ targets: [RemoteItem], _ change: AttributeChange, password: String?,

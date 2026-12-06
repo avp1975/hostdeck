@@ -444,7 +444,9 @@ import Testing
                                      innerFileMode: Permissions(mode: 0o640), innerFolderMode: Permissions(mode: 0o750))
         #expect(!session.hasSudoPassword)
         let outcome = try await session.changeAttributesWithSudo(session.items, change, password: Self.sudoPassword)
-        #expect(outcome == .done)
+        // The rest is done; the selected link is reported as left unchanged.
+        #expect(outcome == .partial([AttributeFailure(
+            path: "/d/ln", reason: .other(loc("Symbolic links are left unchanged (changing one would change the item it points to).")))]))
         #expect(session.hasSudoPassword)
 
         // With a password there is no probe: one command, the password on its input only.
@@ -549,6 +551,9 @@ import Testing
              .failed("chown: invalid user: 'nosuch'"), true),
             // A path that reads like a sudo message is still the tool's.
             (Self.sudoAnswer(ran: true, 1, stderr: notFound + "\n"), .failed(notFound), true),
+            // Should the password ever show up in the error output, it is masked.
+            (Self.sudoAnswer(ran: true, 1, stderr: "chown: invalid user: '\(Self.sudoPassword)'\n"),
+             .failed("chown: invalid user: '•••'"), true),
             // The command never ran (an SFTP-only account), or the server refused it.
             (.success(CommandResult(exitStatus: 0, stdout: [], stderr: [])), .noShell, false),
             (.success(CommandResult(exitStatus: 1, stdout: [], stderr: Array("This account is currently not available.\n".utf8))),
@@ -567,6 +572,44 @@ import Testing
             #expect(!"\(outcome)".contains(Self.sudoPassword))
             if expected == .noShell { #expect(!session.canChangeOwner) }
         }
+    }
+
+    @Test func sudoReportsTheItemsItLeftUnchanged() async throws {
+        let factory = FakeConnectionFactory()
+        let session = try await connected(
+            factory, [Self.link("/d/ln"), Self.file("/d/u", nil), Self.file("/d/a", 0o644)])
+        let connection = try #require(factory.lastConnection)
+        connection.commandHandler = { _ in Self.sudoAnswer(ran: true) }
+        let items = try ["/d/ln", "/d/u", "/d/a"].map { try item(session, $0) }
+        let change = AttributeChange(permissions: groupWrite(items), owner: "www-data")
+        let outcome = try await session.changeAttributesWithSudo(items, change, password: nil)
+        // The link is left alone; of /d/u only the owner changes (its permissions are unknown).
+        #expect(outcome == .partial([
+            AttributeFailure(path: "/d/ln", reason: .other(loc("Symbolic links are left unchanged (changing one would change the item it points to)."))),
+            AttributeFailure(path: "/d/u", reason: .other(loc("The current permissions are unknown, so only a full octal value can be applied."))),
+        ]))
+        let script = try #require(connection.commandRuns.last.flatMap(Self.sudoScript))
+        #expect(script.contains("chown -- www-data '/d/u' 2>&3 || rc=1"))
+        #expect(!script.contains("chmod -- 664 '/d/u'") && !script.contains("chmod -- 0664 '/d/u'"))
+        #expect(script.contains("chmod -- 664 '/d/a' 2>&3 || rc=1"))
+        #expect(!script.contains("/d/ln"))
+
+        // Nothing left to do: the report, without any command.
+        let before = connection.commandRuns.count
+        let unchanged = try ["/d/ln", "/d/u"].map { try item(session, $0) }
+        let none = try await session.changeAttributesWithSudo(
+            unchanged, AttributeChange(permissions: groupWrite(unchanged)), password: Self.sudoPassword)
+        #expect(none == .partial([
+            AttributeFailure(path: "/d/ln", reason: .other(loc("Symbolic links are left unchanged (changing one would change the item it points to)."))),
+            AttributeFailure(path: "/d/u", reason: .other(loc("The current permissions are unknown, so only a full octal value can be applied."))),
+        ]))
+        #expect(connection.commandRuns.count == before)
+        #expect(!session.hasSudoPassword)
+
+        // A failed command stays a failure.
+        connection.commandHandler = { _ in Self.sudoAnswer(ran: true, 1, stderr: "chown: invalid user: 'www-data'\n") }
+        let failed = try await session.changeAttributesWithSudo(items, change, password: nil)
+        #expect(failed == .failed("chown: invalid user: 'www-data'"))
     }
 
     @Test func sudoTimeoutSaysTheCommandMayStillRun() async throws {
@@ -605,6 +648,12 @@ import Testing
         for run in runs {
             #expect(!run.command.contains(Self.sudoPassword))
             #expect(run.script?.contains(Self.sudoPassword) == false)
+            // Nor a part of it, nor its shell-quoted form.
+            for fragment in ["Pa55 w", RemotePath.shellQuote(Self.sudoPassword)] {
+                #expect(!run.command.contains(fragment))
+                #expect(run.script?.contains(fragment) == false)
+                #expect(Self.sudoScript(run)?.contains(fragment) == false)
+            }
             #expect(run.input == Array((Self.sudoPassword + "\n").utf8))
         }
         // Every item is in exactly one command.
