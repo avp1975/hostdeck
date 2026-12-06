@@ -121,6 +121,7 @@ public struct TerminalFolderTracker: Sendable {
                 textOnLine = false
             case 0x03:  // Ctrl-C: the terminal flushes its input
                 pendingLines = 0
+                openingLines = 0
                 lineHasText = false
                 textOnLine = false
             case 0x15:  // Ctrl-U: clears the line being typed
