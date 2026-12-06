@@ -22,7 +22,8 @@ struct ServerEditorSheet: View {
     @State private var agentKeys: [SSHAgentKey] = []
     /// Why the agent's keys could not be listed; saving is still allowed.
     @State private var agentProblem: String?
-    /// The chosen jump server. A saved id whose server is gone stays as it is until the picker is used.
+    /// The chosen jump server. A saved id that is no longer a candidate shows as "None" and is
+    /// dropped on save (`jumpSelection`).
     @State private var jump: UUID?
     @State private var password = ""
     @State private var initialPath: String
@@ -122,7 +123,10 @@ struct ServerEditorSheet: View {
                     }
                 } footer: {
                     if logsInWithAgent {
-                        if let agentProblem { Text(agentProblem).formFooter(warning: true) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let agentProblem { Text(agentProblem).formFooter(warning: true) }
+                            if let agentSecretNotice { Text(agentSecretNotice).formFooter() }
+                        }
                     } else {
                         Text(authFooter)
                             .formFooter()
@@ -224,7 +228,8 @@ struct ServerEditorSheet: View {
         JumpChain.candidates(for: request.server, among: model.tree.allServers().map(\.server))
     }
 
-    /// A saved id without a server (deleted since) shows as "None" and stays saved until the picker is used.
+    /// A saved id that is not a candidate (its server deleted, now FTP, or now leading back here)
+    /// shows as "None", and "None" is what is saved.
     private var jumpSelection: Binding<UUID?> {
         Binding(
             get: { jumpCandidates.contains { $0.id == jump } ? jump : nil },
@@ -268,7 +273,7 @@ struct ServerEditorSheet: View {
             auth: editedAuth,
             initialPath: trimmed(initialPath).isEmpty ? nil : trimmed(initialPath),
             nameEncoding: editedNameEncoding,
-            jumpServerID: proto.supportsKeyAuth ? jump : nil)
+            jumpServerID: proto.supportsKeyAuth ? jumpSelection.wrappedValue : nil)
     }
 
     private var editedAuth: AuthKind {
@@ -288,6 +293,16 @@ struct ServerEditorSheet: View {
     /// Saving drops the stored secret when the address, user or login method changes.
     private var dropsStoredSecret: Bool {
         !request.isNew && (edited.identity != request.server.identity || edited.auth != request.server.auth)
+    }
+
+    /// Switching to the agent from a method with a saved secret: that secret is deleted on save.
+    private var agentSecretNotice: String? {
+        guard dropsStoredSecret else { return nil }
+        switch request.server.auth {
+        case .keyFile: return String(localized: "The sign-in method changed: the saved key passphrase will be deleted.")
+        case .password: return String(localized: "The sign-in method changed: the saved password will be deleted.")
+        case .agent: return nil
+        }
     }
 
     private var authFooter: String {
@@ -378,7 +393,7 @@ struct ServerEditorSheet: View {
             let socket = choice.socketPath(
                 home: NSHomeDirectory(), environment: ProcessInfo.processInfo.environment,
                 launchctlSocket: AppModel.launchdAgentSocket)
-            guard let socket else { return .failure(.agentUnavailable(path: "SSH_AUTH_SOCK")) }
+            guard let socket else { return .failure(choice.missingSocketError) }
             do throws(RemoteError) { return .success(try SSHAgentClient(socketPath: socket).identities()) } catch { return .failure(error) }
         }.value
         // The blocking call cannot be cancelled: an answer that arrives after the method was changed

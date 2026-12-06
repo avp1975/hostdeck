@@ -3135,12 +3135,32 @@
         }
       }
     },
+    "The sign-in method changed: the saved key passphrase will be deleted." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спосіб входу змінено: збережену парольну фразу ключа буде видалено."
+          }
+        }
+      }
+    },
     "The sign-in method changed: the saved key passphrase will be deleted. You can enter a password here or when connecting." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Спосіб входу змінено: збережену парольну фразу ключа буде видалено. Пароль можна ввести тут або під час під’єднання."
+          }
+        }
+      }
+    },
+    "The sign-in method changed: the saved password will be deleted." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спосіб входу змінено: збережений пароль буде видалено."
           }
         }
       }
