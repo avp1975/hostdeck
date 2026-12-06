@@ -89,6 +89,38 @@ import Testing
         #expect(decoded == server)
     }
 
+    @Test func oldCatalogDecodesWithoutForwards() throws {
+        let json = #"{ "id" : "0C6B1E7A-3F1D-4C55-9B8E-0A4E2D9C1F01", "name" : "w", "proto" : "sftp", "host" : "h", "port" : 22, "user" : "u", "auth" : { "password" : {} } }"#
+        let server = try JSONDecoder().decode(Server.self, from: Data(json.utf8))
+        #expect(server.portForwards.isEmpty)
+    }
+
+    @Test func emptyForwardsLeftOutOfJSON() throws {
+        var server = Server(name: "w", host: "h", user: "u")
+        #expect(try !String(decoding: JSONEncoder().encode(server), as: UTF8.self).contains("portForwards"))
+        server.portForwards = [PortForward(localPort: 13306, port: 3306)]
+        let decoded = try JSONDecoder().decode(Server.self, from: JSONEncoder().encode(server))
+        #expect(decoded == server)
+        #expect(decoded.portForwards[0].host == "localhost" && decoded.portForwards[0].startOnConnect)
+    }
+
+    @Test func forwardsDoNotMakeServerEdited() {
+        let a = Server(name: "w", host: "h", user: "u")
+        var b = a
+        b.portForwards = [PortForward(localPort: 1, port: 2)]
+        #expect(a != b && a.sameConnection(as: b) && b.sameConnection(as: a))
+        b.host = "other"
+        #expect(!a.sameConnection(as: b))
+    }
+
+    @Test func forwardValidity() {
+        #expect(PortForward(localPort: 1, port: 65535).isValid)
+        #expect(!PortForward(localPort: 0, port: 80).isValid)
+        #expect(!PortForward(localPort: 80, port: 65536).isValid)
+        #expect(!PortForward(localPort: 80, host: "", port: 80).isValid)
+        #expect(!PortForward(localPort: 80, host: "a b", port: 80).isValid)
+    }
+
     @Test func missingFileLoadsEmptyTree() throws {
         let store = ServerStore(fileURL: tempURL())
         let t = try store.load()
@@ -102,7 +134,7 @@ import Testing
         #expect(!server.name.contains(secret) && !server.host.contains(secret))
         let fields = Mirror(reflecting: server).children.compactMap(\.label)
         #expect(Set(fields) == ["id", "name", "proto", "host", "port", "user", "auth", "initialPath", "nameEncoding",
-                                "jumpServerID"])
+                                "jumpServerID", "portForwards"])
         var t = ServerTree(roots: [])
         t.addServer(server, parent: nil)
         let json = String(decoding: try JSONEncoder().encode(t), as: UTF8.self)

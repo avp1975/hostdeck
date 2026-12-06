@@ -61,6 +61,8 @@ public struct Server: Codable, Identifiable, Hashable, Sendable {
     /// The saved SFTP server this one is reached through (`ProxyJump`); nil = directly. Left out
     /// of the JSON when nil, so catalogs read by earlier versions stay as they were.
     public var jumpServerID: UUID?
+    /// Local port forwards (`-L`) of this server; left out of the JSON when empty.
+    public var portForwards: [PortForward]
 
     public init(
         id: UUID = UUID(),
@@ -72,7 +74,8 @@ public struct Server: Codable, Identifiable, Hashable, Sendable {
         auth: AuthKind = .password,
         initialPath: String? = nil,
         nameEncoding: NameEncoding? = nil,
-        jumpServerID: UUID? = nil
+        jumpServerID: UUID? = nil,
+        portForwards: [PortForward] = []
     ) {
         self.id = id
         self.name = name
@@ -84,6 +87,49 @@ public struct Server: Codable, Identifiable, Hashable, Sendable {
         self.initialPath = initialPath
         self.nameEncoding = nameEncoding
         self.jumpServerID = jumpServerID
+        self.portForwards = portForwards
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, proto, host, port, user, auth, initialPath, nameEncoding, jumpServerID, portForwards
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        proto = try c.decode(ServerProtocol.self, forKey: .proto)
+        host = try c.decode(String.self, forKey: .host)
+        port = try c.decode(Int.self, forKey: .port)
+        user = try c.decode(String.self, forKey: .user)
+        auth = try c.decode(AuthKind.self, forKey: .auth)
+        initialPath = try c.decodeIfPresent(String.self, forKey: .initialPath)
+        nameEncoding = try c.decodeIfPresent(NameEncoding.self, forKey: .nameEncoding)
+        jumpServerID = try c.decodeIfPresent(UUID.self, forKey: .jumpServerID)
+        portForwards = try c.decodeIfPresent([PortForward].self, forKey: .portForwards) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(proto, forKey: .proto)
+        try c.encode(host, forKey: .host)
+        try c.encode(port, forKey: .port)
+        try c.encode(user, forKey: .user)
+        try c.encode(auth, forKey: .auth)
+        try c.encodeIfPresent(initialPath, forKey: .initialPath)
+        try c.encodeIfPresent(nameEncoding, forKey: .nameEncoding)
+        try c.encodeIfPresent(jumpServerID, forKey: .jumpServerID)
+        if !portForwards.isEmpty { try c.encode(portForwards, forKey: .portForwards) }
+    }
+
+    /// Whether `other` is the same server as far as the connection goes: equal in everything but
+    /// the forward rules, which are applied to open tabs without reconnecting.
+    public func sameConnection(as other: Server) -> Bool {
+        var copy = other
+        copy.portForwards = portForwards
+        return self == copy
     }
 
     /// `user@host:port`; computed, never encoded.

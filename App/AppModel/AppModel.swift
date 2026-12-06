@@ -325,7 +325,7 @@ final class AppModel {
     /// Selects a tab with exactly `server` (unless `forceNew`) or opens a new one.
     /// Returns whether a tab for it is open afterwards.
     private func open(_ server: Server, forceNew: Bool, initialPassword: String? = nil) async -> Bool {
-        if !forceNew, let same = manager.sessions.first(where: { $0.server == server }) {
+        if !forceNew, let same = manager.sessions.first(where: { $0.server.sameConnection(as: server) }) {
             manager.selectedID = same.id
             return true
         }
@@ -373,7 +373,7 @@ final class AppModel {
     func freshness(of session: Session) -> ServerFreshness {
         guard let catalog, !transientIDs.contains(session.server.id) else { return .current }
         guard let saved = catalog.tree.server(session.server.id) else { return .deleted }
-        return saved == session.server ? .current : .edited(saved)
+        return saved.sameConnection(as: session.server) ? .current : .edited(saved)
     }
 
     /// A tab whose server was edited or deleted must not reconnect on its own with the old

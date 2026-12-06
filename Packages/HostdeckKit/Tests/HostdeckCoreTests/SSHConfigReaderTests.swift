@@ -28,6 +28,28 @@ import Testing
             identityFile: "/home/u/.ssh/web_ed25519", unsupported: nil, invalidPort: nil)])
     }
 
+    private static func shape(_ forwards: [PortForward]?) -> [String]? {
+        forwards?.map { "\($0.localPort)>\($0.host):\($0.port)" }
+    }
+
+    @Test func parsesLocalForwardForms() {
+        let text = """
+        Host db
+          LocalForward 13306 localhost:3306
+          localforward = 127.0.0.1:8080 web:80
+          LocalForward [::1]:9000 [::1]:9000
+          LocalForward *:7000 10.0.0.5:7001
+          LocalForward /tmp/a.sock localhost:22
+          LocalForward 5000 /var/run/b.sock
+          LocalForward nonsense
+          LocalForward 0 h:1
+        Host *
+          LocalForward 1111 x:2222
+        """
+        #expect(Self.shape(Self.read(text)?.first?.localForwards)
+                == ["13306>localhost:3306", "8080>web:80", "9000>::1:9000", "7000>10.0.0.5:7001", "1111>x:2222"])
+    }
+
     @Test func defaultsAfterSpecific() {
         let a = Self.read("Host a\n User alice\nHost *\n User bob\n Port 2222")?.first
         #expect(a?.user == "alice" && a?.port == 2222)

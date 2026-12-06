@@ -21,10 +21,14 @@ public struct SSHConfigEntry: Equatable, Sendable {
     /// The jump servers, outermost first, from `ProxyJump` or `ProxyCommand ssh -W %h:%p host`;
     /// each as written (an alias or `[ssh://][user@]host[:port]`). Empty when none.
     public var proxyJump: [String]
+    /// The `LocalForward` rules in config order (Unix-socket and invalid forms left out).
+    public var localForwards: [PortForward]
 
     public init(alias: String, host: String, port: Int, user: String, identityFile: String?,
                 unsupported: String?, invalidPort: String?,
-                identityAgent: String? = nil, proxyJump: [String] = []) {
+                identityAgent: String? = nil, proxyJump: [String] = [],
+                localForwards: [PortForward] = []) {
+        self.localForwards = localForwards
         self.identityAgent = identityAgent
         self.proxyJump = proxyJump
         self.alias = alias
@@ -144,7 +148,8 @@ public enum SSHConfigReader {
                 },
                 unsupported: unsupported, invalidPort: invalidPort,
                 identityAgent: values["identityagent"].map { expandTilde($0, home: home) },
-                proxyJump: proxyJump)
+                proxyJump: proxyJump,
+                localForwards: forwards(for: alias, in: blocks))
         }
     }
 
@@ -258,6 +263,14 @@ public enum SSHConfigReader {
             }
         }
         return result
+    }
+
+    /// Every `LocalForward` line of the blocks that apply to `alias`, in order (the keyword accumulates).
+    private static func forwards(for alias: String, in blocks: [Block]) -> [PortForward] {
+        blocks.filter { applies($0.patterns, to: alias) }
+            .flatMap(\.lines)
+            .filter { $0.keyword == "localforward" }
+            .compactMap { PortForward(localForwardArguments: $0.args) }
     }
 
     private static func applies(_ patterns: [String]?, to alias: String) -> Bool {

@@ -5,10 +5,11 @@ import Testing
 @Suite(.english) struct SSHConfigImportTests {
     private func entry(_ alias: String, host: String? = nil, port: Int = 22, user: String = "deploy",
                        key: String? = nil, unsupported: String? = nil, invalidPort: String? = nil,
-                       agent: String? = nil, jump: [String] = []) -> SSHConfigEntry {
+                       agent: String? = nil, jump: [String] = [],
+                       forwards: [PortForward] = []) -> SSHConfigEntry {
         SSHConfigEntry(alias: alias, host: host ?? "\(alias).example", port: port, user: user,
                        identityFile: key, unsupported: unsupported, invalidPort: invalidPort,
-                       identityAgent: agent, proxyJump: jump)
+                       identityAgent: agent, proxyJump: jump, localForwards: forwards)
     }
 
     /// A `.pub` file's text and the key blob inside it.
@@ -58,6 +59,25 @@ import Testing
         let result = tree.importSSHConfig([entry("p", host: "203.0.113.5", port: 2200)], folderName: "SSH Config")
         #expect(result.existing == ["p"])
         #expect(result.added.isEmpty)
+        #expect(tree == before)
+    }
+
+    @Test func importCarriesForwards() {
+        var tree = ServerTree()
+        let rules = [PortForward(localPort: 13306, port: 3306), PortForward(localPort: 8080, host: "web", port: 80)]
+        _ = tree.importSSHConfig([entry("db", forwards: rules)], folderName: "SSH Config")
+        #expect(server("db", in: tree)?.portForwards == rules)
+    }
+
+    @Test func importLeavesSavedServersAlone() {
+        var tree = ServerTree()
+        let saved = Server(name: "db", host: "db.example", user: "deploy",
+                           portForwards: [PortForward(localPort: 1, port: 2)])
+        tree.addServer(saved, parent: nil)
+        let before = tree
+        let result = tree.importSSHConfig([entry("db", forwards: [PortForward(localPort: 13306, port: 3306)])],
+                                          folderName: "SSH Config")
+        #expect(result.existing == ["db"])
         #expect(tree == before)
     }
 

@@ -148,7 +148,8 @@ private struct SSHConfigImportPlan {
                 continue
             }
             let server = Server(name: entry.alias, proto: .sftp, host: entry.host, port: entry.port,
-                                user: entry.user, auth: Self.auth(for: entry, files: files))
+                                user: entry.user, auth: Self.auth(for: entry, files: files),
+                                portForwards: entry.localForwards)
             append(server)
             idByKey[key] = server.id
             serverOfEntry[index] = server.id
