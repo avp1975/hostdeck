@@ -70,7 +70,8 @@ public final class Session: Identifiable {
     public private(set) var terminalFolder: String?
     /// The running shell waits at Hostdeck's prompt (a prompt mark with this shell's token was
     /// the last event, with no line typed ahead), nothing was typed since, and the prompt has
-    /// been quiet for `TerminalFolderTracker.settleDelay`: «Open in Terminal» may type a `cd`.
+    /// been quiet for `TerminalFolderTracker.settleDelay` (`typeAheadSettleDelay` after lines
+    /// typed ahead): «Open in Terminal» may type a `cd`.
     public var canTypeIntoTerminal: Bool {
         shell != nil && terminalAtPrompt && folderTracker?.canTypeCommand == true
     }

@@ -21,11 +21,19 @@ import Foundation
 ///   (the terminal flushes its input on an interrupt); Ctrl-U drops the text only.
 /// - A shell without command marks (bash before 4.4 has no `PS0`): after the user's first line
 ///   `isAtPrompt` is never set, as a line typed ahead could not be told from an idle prompt.
+///   A keyed `A` that drops lines the user sent also counts as a shell without command marks
+///   until the next keyed `C`: a child shell that inherited the exported `PROMPT_COMMAND` but
+///   not `PS0` prints keyed `A`s and no `C`s.
 /// - `canTypeCommand` also waits `settleDelay` after the prompt: a line typed ahead is read at
-///   once, and its `C` follows the `A` within that time.
+///   once, and its `C` follows the `A` within that time. After a keyed `A` that dropped lines
+///   the user sent, it waits `typeAheadSettleDelay` instead, until the user sends another line:
+///   a further line typed ahead is read only once the prompt is drawn, which a slow prompt
+///   (a git status, a fish prompt) may delay.
 public struct TerminalFolderTracker: Sendable {
     /// How long a prompt must stay quiet before a command may be typed into it.
     public static let settleDelay: Duration = .milliseconds(300)
+    /// How long a prompt must stay quiet while lines typed ahead may still wait to be read.
+    public static let typeAheadSettleDelay: Duration = .seconds(2)
 
     private let token: String?
     private let clock: @Sendable () -> ContinuousClock.Instant
@@ -45,8 +53,15 @@ public struct TerminalFolderTracker: Sendable {
     private var textOnLine = false
     /// The user has sent a non-empty line.
     private var userSentLine = false
-    /// A command mark with this token was seen: the shell reports its commands.
+    /// A command mark with this token was seen since the last prompt mark that dropped lines
+    /// the user sent: the shell reports its commands.
     private var sawCommandMark = false
+    /// Lines Hostdeck itself wrote that wait behind the setup line: the first keyed prompt
+    /// drops them without suspecting the user's type-ahead.
+    private var openingLines: Int
+    /// A prompt mark dropped lines the user sent, and the user has sent no line since: the
+    /// prompt must stay quiet for `typeAheadSettleDelay`.
+    private var droppedTypeAhead = false
 
     /// `pendingLines`: lines Hostdeck wrote that the shell reads after its first keyed prompt
     /// (the opening `cd`, behind the setup line). `clock`: the time source for `settleDelay`.
@@ -54,13 +69,14 @@ public struct TerminalFolderTracker: Sendable {
                 clock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.token = token
         self.pendingLines = max(pendingLines, 0)
+        self.openingLines = max(pendingLines, 0)
         self.clock = clock
     }
 
     /// `isAtPrompt`, and the prompt has been quiet for `settleDelay`: a command may be typed.
     public var canTypeCommand: Bool {
         guard isAtPrompt, let promptStart else { return false }
-        return clock() - promptStart >= Self.settleDelay
+        return clock() - promptStart >= (droppedTypeAhead ? Self.typeAheadSettleDelay : Self.settleDelay)
     }
 
     /// An OSC sequence with its payload (the bytes after `code;`): 7, 1337 and 133; others are ignored.
@@ -99,6 +115,7 @@ public struct TerminalFolderTracker: Sendable {
                 if lineHasText {
                     pendingLines += 1
                     userSentLine = true
+                    droppedTypeAhead = false
                 }
                 lineHasText = false
                 textOnLine = false
@@ -136,12 +153,20 @@ public struct TerminalFolderTracker: Sendable {
             }
             isAtPrompt = pendingLines == 0 && !textOnLine && (sawCommandMark || !userSentLine)
             promptStart = isAtPrompt ? clock() : nil
+            if pendingLines > openingLines {
+                // Lines the user sent were not all reported: a shell (or child shell) without
+                // command marks, or lines a program read; more may still wait.
+                sawCommandMark = false
+                droppedTypeAhead = true
+            }
             pendingLines = 0
+            openingLines = 0
             lineHasText = false
         case "C":
             isAtPrompt = false
             guard keyed else { return }
             pendingLines = max(pendingLines - 1, 0)
+            openingLines = max(openingLines - 1, 0)
             lineHasText = false
             sawCommandMark = true
         default:

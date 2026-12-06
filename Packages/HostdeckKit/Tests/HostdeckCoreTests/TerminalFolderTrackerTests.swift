@@ -178,7 +178,8 @@ final class ManualClock: @unchecked Sendable {
 
     /// A line read by the program, not the shell, blocks only the prompt after it.
     @Test func sudoPasswordBlocksOnlyOnePrompt() {
-        var tracker = TerminalFolderTracker(token: token)
+        let clock = ManualClock()
+        var tracker = TerminalFolderTracker(token: token, clock: { clock.now })
         prompt(&tracker)
         typed(&tracker, "sudo ls\r")
         command(&tracker)
@@ -189,6 +190,9 @@ final class ManualClock: @unchecked Sendable {
         command(&tracker)
         prompt(&tracker)
         #expect(tracker.isAtPrompt)
+        // The user's next command brings back the usual delay.
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(tracker.canTypeCommand)
         typed(&tracker, "pwd\r")
         command(&tracker)
         prompt(&tracker)
@@ -212,6 +216,62 @@ final class ManualClock: @unchecked Sendable {
         clock.advance(.seconds(1))
         #expect(!tracker.isAtPrompt)
         #expect(!tracker.canTypeCommand)
+        prompt(&tracker)
+        // Lines were typed ahead and the user has sent none since: the longer quiet applies.
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(!tracker.canTypeCommand)
+        clock.advance(TerminalFolderTracker.typeAheadSettleDelay - TerminalFolderTracker.settleDelay)
+        #expect(tracker.canTypeCommand)
+    }
+
+    /// A child shell (`bash` run at the prompt) inherits the exported `PROMPT_COMMAND`, so it
+    /// prints keyed prompt marks, but not `PS0`: it prints no command marks. Lines typed ahead
+    /// in it must not let a later prompt count, though the parent did report its commands.
+    @Test func childShellWithoutCommandMarksCopies() {
+        let clock = ManualClock()
+        var tracker = TerminalFolderTracker(token: token, clock: { clock.now })
+        prompt(&tracker)
+        typed(&tracker, "bash\r")
+        command(&tracker) // the parent reports the child shell starting
+        prompt(&tracker) // the child's first prompt
+        #expect(tracker.isAtPrompt)
+        typed(&tracker, "sleep 5\r")
+        typed(&tracker, "true\rvim notes\r") // typed ahead while `sleep` runs
+        prompt(&tracker) // after `sleep`: reads `true`
+        #expect(!tracker.isAtPrompt)
+        prompt(&tracker) // after `true`: reads `vim notes`, and no command mark follows
+        clock.advance(.seconds(5))
+        #expect(!tracker.isAtPrompt)
+        #expect(!tracker.canTypeCommand)
+        // Back in the parent, its command marks make its prompts count again.
+        typed(&tracker, "exit\r")
+        command(&tracker)
+        prompt(&tracker)
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(tracker.canTypeCommand)
+    }
+
+    /// Two lines typed ahead: the second is read only once the prompt after the first is drawn,
+    /// which may take longer than `settleDelay` (a slow git prompt). Until the user sends another
+    /// line, a prompt must stay quiet for `typeAheadSettleDelay`.
+    @Test func slowPromptAfterDiscardNeedsLongerQuiet() {
+        let clock = ManualClock()
+        var tracker = TerminalFolderTracker(token: token, clock: { clock.now })
+        prompt(&tracker)
+        typed(&tracker, "sleep 5\r")
+        command(&tracker)
+        typed(&tracker, "true\rvim notes\r") // typed ahead while `sleep` runs
+        prompt(&tracker) // after `sleep`: reads `true`
+        command(&tracker)
+        prompt(&tracker) // after `true`: `vim notes` is read once this prompt is drawn
+        #expect(tracker.isAtPrompt)
+        clock.advance(.seconds(1))
+        #expect(!tracker.canTypeCommand)
+        clock.advance(.seconds(1))
+        #expect(tracker.canTypeCommand)
+        // The next line the user sends brings back the usual delay.
+        typed(&tracker, "ls\r")
+        command(&tracker)
         prompt(&tracker)
         clock.advance(TerminalFolderTracker.settleDelay)
         #expect(tracker.canTypeCommand)
@@ -388,6 +448,26 @@ final class ManualClock: @unchecked Sendable {
         #expect(!withoutMarks.isAtPrompt)
         prompt(&withoutMarks)
         #expect(withoutMarks.isAtPrompt) // Hostdeck's own line is not the user's first
+    }
+
+    /// Hostdeck's own opening line keeps the usual delay; a line the user typed behind it does not.
+    @Test func openingLinesAndTypeAheadDelays() {
+        let clock = ManualClock()
+        var opening = TerminalFolderTracker(token: token, pendingLines: 1, clock: { clock.now })
+        prompt(&opening)
+        command(&opening)
+        prompt(&opening)
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(opening.canTypeCommand)
+        var typedAhead = TerminalFolderTracker(token: token, pendingLines: 1, clock: { clock.now })
+        typed(&typedAhead, "ls\r") // typed while the shell was starting
+        prompt(&typedAhead)
+        command(&typedAhead)
+        prompt(&typedAhead)
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(!typedAhead.canTypeCommand)
+        clock.advance(TerminalFolderTracker.typeAheadSettleDelay)
+        #expect(typedAhead.canTypeCommand)
     }
 
     @Test func lineTypedBeforeTheFirstPromptBlocksIt() {
