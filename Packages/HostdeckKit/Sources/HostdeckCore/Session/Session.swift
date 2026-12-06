@@ -99,6 +99,12 @@ public final class Session: Identifiable {
     /// login): the owner and group cannot be changed here (`canChangeOwner`).
     var commandsRefused = false
 
+    /// The sudo password, once sudo accepted it on the installed connection
+    /// (`changeAttributesWithSudo`). Kept only here, in memory: never stored or logged, and
+    /// forgotten whenever the connection goes (`detachConnection`: drop, close, failed attempt)
+    /// and whenever a new one is installed.
+    var sudoPassword: String?
+
     /// Uploads and downloads of this tab. They run on the current connection's transfer file
     /// system (looked up for every job, so reconnects are followed); a drop fails the running
     /// jobs («Connection lost»), closing the tab cancels them.
@@ -136,7 +142,7 @@ public final class Session: Identifiable {
     /// Bumped by every connect attempt, drop and close; a stale attempt stops at its next step.
     @ObservationIgnored private var attempt = 0
     /// Identifies the installed connection; disconnect callbacks from older ones are ignored.
-    @ObservationIgnored private var connectionID = 0
+    @ObservationIgnored private(set) var connectionID = 0
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var loadTask: Task<Result<[RemoteItem], RemoteError>, Never>?
     @ObservationIgnored private var connectTask: Task<ConnectOutcome, Never>?
@@ -439,6 +445,7 @@ public final class Session: Identifiable {
 
         connectionID += 1
         let id = connectionID
+        sudoPassword = nil
         self.connection = connection
         connection.setOnDisconnect { [weak self] in
             Task { @MainActor [weak self] in self?.connectionDropped(id) }
@@ -509,13 +516,16 @@ public final class Session: Identifiable {
         startFolderNotice = nil
     }
 
-    /// Clears the installed connection; its late disconnect callback will be ignored.
+    /// Clears the installed connection; its late disconnect callback will be ignored. Every
+    /// way a connection goes passes here (drop, close, a failed attempt), so the sudo password
+    /// is forgotten here.
     private func detachConnection() -> RemoteConnection? {
         let old = connection
         keepAliveTask?.cancel()
         keepAliveTask = nil
         connection = nil
         fileSystem = nil
+        sudoPassword = nil
         loginShellQuestion = nil
         connectionID += 1
         return old

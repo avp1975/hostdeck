@@ -158,8 +158,20 @@ struct AttributeScriptTests {
         let plain = AttributeScript.wrapped("echo hi", sudo: .none)
         #expect(plain.range(of: #"^sh -c 'eval "\$\(printf %s [A-Za-z0-9+/=]+ \| base64 -d\)"'$"#, options: .regularExpression) != nil)
         #expect(decode(plain) == "LC_ALL=C; export LC_ALL; echo hi")
-        #expect(decode(AttributeScript.wrapped("echo hi", sudo: .noPassword)) == "LC_ALL=C; export LC_ALL; sudo -n -- sh -c 'echo hi'")
-        let pw = AttributeScript.wrapped("echo hi", sudo: .withPassword)
-        #expect(decode(pw) == "LC_ALL=C; export LC_ALL; sudo -S -p '' -- sh -c 'echo hi'")
+        // The shell sudo starts sets the C locale itself: a strict `env_keep` may drop LC_ALL.
+        #expect(decode(AttributeScript.wrapped("echo hi", sudo: .noPassword))
+                == "LC_ALL=C; export LC_ALL; sudo -n -- sh -c 'LC_ALL=C; export LC_ALL; echo hi'")
+        let pw = AttributeScript.wrapped("echo 'hi'", sudo: .withPassword)
+        #expect(decode(pw) == #"LC_ALL=C; export LC_ALL; sudo -S -p '' -- sh -c 'LC_ALL=C; export LC_ALL; echo '\''hi'\'''"#)
+    }
+
+    @Test func markerIsPrintedBeforeSudo() throws {
+        // Printed by the login side, before sudo: it shows that the command ran at all,
+        // whatever sudo answers.
+        #expect(decode(AttributeScript.wrapped("echo hi", sudo: .withPassword, marker: "m-ran"))
+                == #"LC_ALL=C; export LC_ALL; printf '%s\n' 'm-ran'"# + "\n"
+                + "sudo -S -p '' -- sh -c 'LC_ALL=C; export LC_ALL; echo hi'")
+        #expect(decode(AttributeScript.wrapped("echo hi", sudo: .none, marker: "m-ran"))
+                == #"LC_ALL=C; export LC_ALL; printf '%s\n' 'm-ran'"# + "\necho hi")
     }
 }

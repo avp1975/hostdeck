@@ -182,11 +182,11 @@ extension Session {
 
     private func runOwnerCommand(_ change: AttributeChange, _ items: [RemoteItem], connection: RemoteConnection,
                                  timeout: Duration) async throws(RemoteError) -> OwnerCommandResult {
-        let script = "printf '%s\\n' \(Self.commandRanMarker)\n" + AttributeScript.script(for: change, items: items)
+        let command = AttributeScript.wrapped(AttributeScript.script(for: change, items: items), sudo: .none,
+                                              marker: Self.commandRanMarker)
         let result: CommandResult
         do {
-            result = try await connection.runCommand(AttributeScript.wrapped(script, sudo: .none), input: [],
-                                                     timeout: timeout)
+            result = try await connection.runCommand(command, input: [], timeout: timeout)
         } catch {
             switch error {
             case .timeout: throw .other(Self.ownerTimeoutMessage)
@@ -237,6 +237,216 @@ extension Session {
             }
             current.append(item)
             bytes += size
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+}
+
+/// How `Session.changeAttributesWithSudo` ended. Apart from `.done` (and `.failed` after sudo
+/// ran the change), nothing was changed.
+public enum SudoOutcome: Sendable, Equatable {
+    case done
+    /// sudo wants a password: none was given, or the remembered one no longer works (it was
+    /// forgotten).
+    case passwordRequired
+    /// sudo did not accept the password given.
+    case wrongPassword
+    /// The user may not use sudo for this ("not in the sudoers file", "not allowed to execute").
+    case notPermitted
+    /// The account cannot run commands on the server (an SFTP-only login), or the tab is FTP.
+    case noShell
+    /// sudo insists on a terminal (`requiretty`).
+    case needsTerminal
+    /// Anything else: the first telling line of the error output (never the password).
+    case failed(String)
+}
+
+extension Session {
+    /// Printed first by the script that sudo runs: present when sudo accepted and ran it.
+    nonisolated static let sudoRanMarker = "hostdeck-sudo-ran"
+    /// The most one sudo command (as sent, base64 and all) may take: well below Linux's limit
+    /// for one argument (128 KiB). Each path occurs several times in the script, which is
+    /// quoted once more for sudo.
+    nonisolated static let sudoCommandBytes = 96 * 1024
+
+    static var sudoTimeoutMessage: String {
+        loc("The server did not finish the change in time. The command may still be running on the server.")
+    }
+
+    /// A sudo password is remembered for this connection (forgotten at any disconnect).
+    public var hasSudoPassword: Bool { sudoPassword != nil }
+
+    /// Runs the whole change (permissions, owner, group, recursion) with sudo, as server
+    /// commands (one per batch of items), then refreshes the listing. Setting a mode or an
+    /// owner is idempotent, so what an earlier attempt applied is simply applied again.
+    ///
+    /// - With `password`, or one remembered for this connection: `sudo -S`, the password written
+    ///   to the command's input (never its text). Once sudo accepts a given password it is
+    ///   remembered until the connection goes; a remembered password that sudo rejects is
+    ///   forgotten and the outcome is `.passwordRequired`.
+    /// - Otherwise sudo is first tried without a password (`sudo -n`): `.passwordRequired` when
+    ///   it wants one, else the change runs with `sudo -n`.
+    /// - Symbolic links are never changed or followed. An invalid owner or group name throws
+    ///   before anything runs; FTP and an account that cannot run commands give `.noShell`.
+    /// - Throws `.cancelled` (between commands), `.connectionLost`, and a command that did not end
+    ///   in time (it may still be running on the server).
+    public func changeAttributesWithSudo(_ items: [RemoteItem], _ change: AttributeChange,
+                                         password: String?) async throws(RemoteError) -> SudoOutcome {
+        var change = change
+        change.owner = change.owner.flatMap { $0.isEmpty ? nil : $0 }
+        change.group = change.group.flatMap { $0.isEmpty ? nil : $0 }
+        guard [change.owner, change.group].compactMap({ $0 }).allSatisfy(OwnerName.isValid) else {
+            throw .other(Self.invalidOwnerNameMessage)
+        }
+        _ = try connectedFileSystem()
+        guard canChangeOwner else { return .noShell }
+        guard let connection else { throw .connectionLost }
+        let targets = items.filter { !AttributeScript.lines(for: change, item: $0).isEmpty }
+        guard !targets.isEmpty else { return .done }
+
+        let outcome: SudoOutcome
+        do {
+            outcome = try await applyWithSudo(targets, change, password: password, connection: connection)
+        } catch {
+            try? await refresh()
+            throw error
+        }
+        try? await refresh()
+        return outcome
+    }
+
+    private func applyWithSudo(_ targets: [RemoteItem], _ change: AttributeChange, password: String?,
+                               connection: RemoteConnection) async throws(RemoteError) -> SudoOutcome {
+        let id = connectionID
+        let timeout = change.recursive && targets.contains { $0.kind == .directory }
+            ? Self.recursiveOwnerCommandTimeout : Self.ownerCommandTimeout
+        let secret = password ?? sudoPassword
+        let usesRemembered = password == nil && secret != nil
+        let mode: SudoMode
+        if secret != nil {
+            mode = .withPassword
+        } else {
+            let probe = try await runSudoCommand("", mode: .noPassword, password: nil, connection: connection,
+                                                 timeout: Self.ownerCommandTimeout)
+            guard probe.outcome == .done else { return probe.outcome }
+            mode = .noPassword
+        }
+
+        for (index, chunk) in Self.sudoChunks(targets, change, mode: mode).enumerated() {
+            if index > 0, Task.isCancelled { throw .cancelled }
+            let step = try await runSudoCommand(AttributeScript.script(for: change, items: chunk), mode: mode,
+                                                password: secret, connection: connection, timeout: timeout)
+            // Accepted by sudo: remembered, but only for the connection it was given on.
+            if step.ran, mode == .withPassword, connectionID == id { sudoPassword = secret }
+            switch step.outcome {
+            case .done:
+                continue
+            case .wrongPassword, .passwordRequired:
+                sudoPassword = nil
+                return usesRemembered ? .passwordRequired : step.outcome
+            default:
+                return step.outcome
+            }
+        }
+        return .done
+    }
+
+    /// Runs `script` with sudo; `ran` tells whether sudo ran it (the password, if any, was right).
+    private func runSudoCommand(_ script: String, mode: SudoMode, password: String?, connection: RemoteConnection,
+                                timeout: Duration) async throws(RemoteError) -> (ran: Bool, outcome: SudoOutcome) {
+        let command = AttributeScript.wrapped("printf '%s\\n' \(Self.sudoRanMarker)\n" + script, sudo: mode,
+                                              marker: Self.commandRanMarker)
+        let input = password.map { Array(($0 + "\n").utf8) } ?? []
+        let result: CommandResult
+        do {
+            result = try await connection.runCommand(command, input: input, timeout: timeout)
+        } catch {
+            switch error {
+            case .timeout:
+                throw .other(Self.sudoTimeoutMessage)
+            case .shellUnavailable:
+                commandsRefused = true
+                return (false, .noShell)
+            default:
+                guard error == .commandRefused else { throw error }
+                commandsRefused = true
+                return (false, .noShell)
+            }
+        }
+        let output = String(decoding: result.stdout, as: UTF8.self)
+        // Without the outer marker the command never ran (an SFTP-only account's forced command).
+        guard output.contains(Self.commandRanMarker) else {
+            commandsRefused = true
+            return (false, .noShell)
+        }
+        let ran = output.contains(Self.sudoRanMarker)
+        if ran, result.exitStatus == 0 { return (true, .done) }
+        let errors = String(decoding: result.stderr, as: UTF8.self)
+        let failure = Self.sudoFailureLine(errors, password: password)
+            ?? loc("The command ended with exit status \(String(result.exitStatus)).")
+        // sudo ran the script: the failure is the tools'; whatever their messages say.
+        if ran { return (true, .failed(failure)) }
+        return (false, Self.sudoRefusal(errors) ?? .failed(failure))
+    }
+
+    /// What sudo's own messages (C locale) say, when it did not run the script.
+    static func sudoRefusal(_ errors: String) -> SudoOutcome? {
+        let lines = errors.split(whereSeparator: \.isNewline)
+        func says(_ phrases: String...) -> Bool { lines.contains { line in phrases.contains { line.contains($0) } } }
+        if says("is not in the sudoers", "not allowed to execute", "may not run sudo") { return .notPermitted }
+        if says("a terminal is required", "must have a tty") { return .needsTerminal }
+        if says("incorrect password", "Sorry, try again") { return .wrongPassword }
+        if says("a password is required") { return .passwordRequired }
+        return nil
+    }
+
+    /// The lines sudo prints the first time it asks a user for a password.
+    private static let sudoLecture = [
+        "We trust you have received the usual lecture", "It usually boils down to these three things",
+        "Respect the privacy of others", "Think before you type", "With great power comes great responsibility",
+        "the password you type will not be visible",
+    ]
+
+    /// The first telling line of a failed sudo command's error output: a tool's or sudo's own
+    /// line first, else the first line that is not sudo's lecture. Bounded; the password (only
+    /// ever on the input) is masked should it appear.
+    static func sudoFailureLine(_ errors: String, password: String?) -> String? {
+        let lines = errors.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { line in !line.isEmpty && !sudoLecture.contains { line.contains($0) } }
+        let own = lines.first { line in ["chown:", "chgrp:", "chmod:", "find:", "sudo:"].contains { line.hasPrefix($0) } }
+        guard var line = own ?? lines.first else { return nil }
+        if let password, !password.isEmpty { line = line.replacingOccurrences(of: password, with: "•••") }
+        return line.count > 300 ? String(line.prefix(300)) + "…" : line
+    }
+
+    /// `items` in order, in batches of at most `ownerCommandItemLimit` items whose sudo command
+    /// (`AttributeScript.wrapped` with `mode`) stays within `sudoCommandBytes`. An item whose
+    /// command alone is bigger still gets a batch of its own.
+    static func sudoChunks(_ items: [RemoteItem], _ change: AttributeChange, mode: SudoMode) -> [[RemoteItem]] {
+        let markerLine = "printf '%s\\n' \(sudoRanMarker)\n"
+        let emptyBody = AttributeScript.body(markerLine + AttributeScript.script(for: change, items: []), sudo: mode,
+                                             marker: commandRanMarker).utf8.count
+        // An item adds its lines to the script; inside `sh -c '…'` every `'` takes 4 bytes.
+        func cost(_ item: RemoteItem) -> Int {
+            AttributeScript.lines(for: change, item: item).reduce(0) { total, line in
+                let quotes = mode == .none ? 0 : line.utf8.count { $0 == UInt8(ascii: "'") }
+                return total + line.utf8.count + 1 + 3 * quotes
+            }
+        }
+        var chunks: [[RemoteItem]] = []
+        var current: [RemoteItem] = []
+        var body = emptyBody
+        for item in items {
+            let size = cost(item)
+            if !current.isEmpty, current.count >= ownerCommandItemLimit
+                || AttributeScript.wrappedBytes(bodyBytes: body + size) > sudoCommandBytes {
+                chunks.append(current)
+                current = []
+                body = emptyBody
+            }
+            current.append(item)
+            body += size
         }
         if !current.isEmpty { chunks.append(current) }
         return chunks

@@ -4,8 +4,12 @@ import Testing
 @testable import HostdeckSSH
 
 /// `Session.changeAttributes` against the stand, as tester (no sudo): permissions over SFTP,
-/// recursively, never past a symbolic link; the group by a server command. Every test works in
-/// its own /config/rw/attr-<UUID> (and a sibling folder outside it) and removes them.
+/// recursively, never past a symbolic link; the group by a server command. Then
+/// `changeAttributesWithSudo` as the stand's sudo users. Every test works in its own
+/// /config/rw/attr-<UUID> (and a sibling folder outside it), made by tester, and removes them
+/// as root (items may belong to others by then).
+///
+/// The sudo password goes only into the call: no expectation expression carries it.
 @MainActor @Suite("Changing attributes", .english, .enabled(if: itEnabled), .serialized)
 final class AttributesStandTests {
     let stand = Stand()
@@ -23,9 +27,11 @@ final class AttributesStandTests {
         return Self.text(result.stdout)
     }
 
-    /// A tab (a `Session` over a real SSH connection) showing `folder`, a helper connection and
-    /// the scratch folders; both are closed and the folders removed afterwards.
-    private func withSession(_ body: (Session, SSHConnection, _ base: String, _ outside: String) async throws -> Void)
+    /// A tab (a `Session` over a real SSH connection, signed in as `user`, tester when nil)
+    /// showing the scratch folder, a helper connection as tester and the scratch folders; both
+    /// are closed and the folders removed (by root) afterwards.
+    private func withSession(as user: String? = nil,
+                             _ body: (Session, SSHConnection, _ base: String, _ outside: String) async throws -> Void)
         async throws {
         let helper = try await SSHConnection.open(
             server: stand.server(), credentials: Credentials(password: stand.password),
@@ -39,6 +45,7 @@ final class AttributesStandTests {
         do {
             try await sh(helper, "mkdir -- \(RemotePath.shellQuote(base)) \(RemotePath.shellQuote(outside))")
             var server = stand.keyServer(stand.keyPath)
+            if let user { server.user = user }
             server.initialPath = base
             await manager.connect(server, forceNew: true)
             let session = try #require(manager.sessions.first)
@@ -48,10 +55,24 @@ final class AttributesStandTests {
             failure = error
         }
         for session in manager.sessions { await manager.close(session.id) }
-        _ = try? await helper.runCommand(
-            "rm -rf -- \(RemotePath.shellQuote(base)) \(RemotePath.shellQuote(outside))", input: [], timeout: .seconds(20))
         await helper.close()
+        _ = try? await asRoot("rm -rf -- \(RemotePath.shellQuote(base)) \(RemotePath.shellQuote(outside))")
         if let failure { throw failure }
+    }
+
+    /// Runs `command` as root (`sudo -n` as the stand's NOPASSWD user); fails the test on a
+    /// non-zero status.
+    @discardableResult
+    private func asRoot(_ command: String) async throws -> String {
+        var server = stand.keyServer(stand.keyPath)
+        server.user = stand.nopasswdUser
+        let root = try await SSHConnection.open(server: server, credentials: Credentials(),
+                                                knownHosts: knownHosts.store, decide: { _, _ in true })
+        defer { Task { await root.close() } }
+        let result = try await root.runCommand(AttributeScript.wrapped(command, sudo: .noPassword), input: [],
+                                               timeout: .seconds(20))
+        #expect(result.exitStatus == 0, "\(command): \(Self.text(result.stderr))")
+        return Self.text(result.stdout)
     }
 
     /// `stat -c '%a %n'` of every path in `paths` (`-L` not given: a link shows itself).
@@ -144,6 +165,115 @@ final class AttributesStandTests {
             // Nothing left behind in the temporary folder.
             #expect(try await sh(helper, "find /tmp -maxdepth 1 -user \(stand.user) -name 'tmp.*' | wc -l")
                 .trimmingCharacters(in: .whitespacesAndNewlines) == "0")
+        }
+    }
+
+    // MARK: Sudo
+
+    @Test func chownWithSudoPassword() async throws {
+        try await withSession(as: stand.sudoUser) { session, helper, base, _ in
+            let q = RemotePath.shellQuote
+            try await sh(helper, "set -e; cd -- \(q(base)); : > f; mkdir -p d/in; : > d/in/g; chmod 644 f d/in/g; chmod 755 d d/in")
+            try await session.refresh()
+            let items = session.items.filter { ["f", "d"].contains($0.name) }
+            #expect(items.count == 2)
+            let password = stand.sudoPassword
+
+            // As sudoer itself: refused, so sudo is offered; it wants a password.
+            #expect(try await session.changeAttributes(items, AttributeChange(owner: "nobody"), progress: { _ in })
+                    == .needsSudo)
+            #expect(!session.hasSudoPassword)
+            let probed = try await session.changeAttributesWithSudo(items, AttributeChange(owner: "nobody"), password: nil)
+            #expect(probed == .passwordRequired)
+
+            var edit = PermissionsEdit(originals: items.map(\.permissions))
+            edit.setOctalText("750")
+            let change = AttributeChange(permissions: edit, owner: "nobody", recursive: true,
+                                         innerFileMode: Permissions(mode: 0o640))
+            let outcome = try await session.changeAttributesWithSudo(items, change, password: password)
+            #expect(outcome == .done)
+            #expect(session.hasSudoPassword)
+            #expect(try await sh(helper, "cd -- \(q(base)) && stat -c '%U %a %n' f d d/in d/in/g") ==
+                    "nobody 750 f\nnobody 750 d\nnobody 755 d/in\nnobody 640 d/in/g\n")
+            // The listing was refreshed.
+            #expect(session.items.first { $0.name == "f" }?.owner == "nobody")
+
+            // Remembered for this connection: the next run needs no password.
+            let again = try await session.changeAttributesWithSudo(items, AttributeChange(group: "root"), password: nil)
+            #expect(again == .done)
+            #expect(try await sh(helper, "cd -- \(q(base)) && stat -c '%G' f d") == "root\nroot\n")
+        }
+    }
+
+    @Test func chownWithNopasswd() async throws {
+        try await withSession(as: stand.nopasswdUser) { session, helper, base, _ in
+            let q = RemotePath.shellQuote
+            try await sh(helper, "cd -- \(q(base)) && : > f")
+            try await session.refresh()
+            let f = try #require(session.items.first { $0.name == "f" })
+            let outcome = try await session.changeAttributesWithSudo([f], AttributeChange(owner: "nobody"), password: nil)
+            #expect(outcome == .done)
+            #expect(!session.hasSudoPassword)
+            #expect(try await sh(helper, "stat -c '%U' -- \(q(base))/f") == "nobody\n")
+        }
+    }
+
+    @Test func wrongPasswordReturnsQuickly() async throws {
+        try await withSession(as: stand.sudoUser) { session, helper, base, _ in
+            let q = RemotePath.shellQuote
+            try await sh(helper, "cd -- \(q(base)) && : > f")
+            try await session.refresh()
+            let f = try #require(session.items.first { $0.name == "f" })
+            let started = ContinuousClock.now
+            let outcome = try await session.changeAttributesWithSudo(
+                [f], AttributeChange(owner: "nobody"), password: "not the password")
+            let elapsed = ContinuousClock.now - started
+            #expect(outcome == .wrongPassword)
+            #expect(elapsed < .seconds(10), "\(elapsed)")
+            #expect(!session.hasSudoPassword)
+            #expect(try await sh(helper, "stat -c '%U' -- \(q(base))/f") == "\(stand.user)\n")
+        }
+    }
+
+    @Test func userWithoutSudo() async throws {
+        try await withSession { session, helper, base, _ in
+            let q = RemotePath.shellQuote
+            try await sh(helper, "cd -- \(q(base)) && : > f")
+            try await session.refresh()
+            let f = try #require(session.items.first { $0.name == "f" })
+            let change = AttributeChange(owner: "nobody")
+            var outcome = try await session.changeAttributesWithSudo([f], change, password: nil)
+            if outcome == .passwordRequired {
+                // tester's own login password: right, but tester may not use sudo.
+                let password = stand.password
+                outcome = try await session.changeAttributesWithSudo([f], change, password: password)
+            }
+            #expect(outcome == .notPermitted)
+            #expect(!session.hasSudoPassword)
+            #expect(try await sh(helper, "stat -c '%U' -- \(q(base))/f") == "\(stand.user)\n")
+        }
+    }
+
+    @Test func recursiveChownSkipsLinksOnStand() async throws {
+        try await withSession(as: stand.nopasswdUser) { session, helper, base, outside in
+            let q = RemotePath.shellQuote
+            try await sh(helper, """
+                set -e; cd -- \(q(base))
+                mkdir -p "top/sub dir"; : > top/f; : > "top/sub dir/g"; : > \(q(outside))/x
+                chmod 700 top "top/sub dir"; chmod 600 top/f "top/sub dir/g"; chmod 711 \(q(outside)); chmod 604 \(q(outside))/x
+                ln -s \(q(outside)) top/out
+                """)
+            try await session.refresh()
+            let top = try #require(session.items.first { $0.name == "top" })
+            let change = AttributeChange(owner: "nobody", group: "nobody", recursive: true,
+                                         innerFileMode: Permissions(mode: 0o640), innerFolderMode: Permissions(mode: 0o750))
+            let outcome = try await session.changeAttributesWithSudo([top], change, password: nil)
+            #expect(outcome == .done)
+            #expect(try await asRoot("cd -- \(q(base)) && stat -c '%U %a %n' top top/f 'top/sub dir' 'top/sub dir/g'") ==
+                    "nobody 700 top\nnobody 640 top/f\nnobody 750 top/sub dir\nnobody 640 top/sub dir/g\n")
+            // What the link points to is untouched.
+            #expect(try await sh(helper, "stat -c '%U %a' -- \(q(outside)) \(q(outside))/x") ==
+                    "\(stand.user) 711\n\(stand.user) 604\n")
         }
     }
 }

@@ -123,3 +123,5 @@
 "The owner or group was not changed: %@" = "The owner or group was not changed: %@";
 "The owner or group was not changed (exit status %@)." = "The owner or group was not changed (exit status %@).";
 "The server refused to run the command." = "The server refused to run the command.";
+"The server did not finish the change in time. The command may still be running on the server." = "The server did not finish the change in time. The command may still be running on the server.";
+"The command ended with exit status %@." = "The command ended with exit status %@.";

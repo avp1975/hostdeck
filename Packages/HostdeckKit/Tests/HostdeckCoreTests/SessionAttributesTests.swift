@@ -398,4 +398,288 @@ import Testing
             session.items, AttributeChange(permissions: othersWrite), progress: { _ in })
         #expect(outcome == .partial([AttributeFailure(path: "/d/top", reason: denied)]))
     }
+
+    // MARK: Sudo
+
+    /// A password with characters a shell would act on; it may appear only in a command's input.
+    private static let sudoPassword = "Pa55 w'rd$(id)"
+
+    /// What a sudo command answers: the login side's marker; the script's own marker as well
+    /// when sudo ran it.
+    nonisolated private static func sudoAnswer(ran: Bool, _ status: Int = 0, stderr: String = "")
+        -> Result<CommandResult, RemoteError> {
+        let out = Session.commandRanMarker + "\n" + (ran ? Session.sudoRanMarker + "\n" : "")
+        return .success(CommandResult(exitStatus: status, stdout: Array(out.utf8), stderr: Array(stderr.utf8)))
+    }
+
+    /// The script sudo runs (unquoted from `sudo … sh -c '…'`); nil when the command has no sudo.
+    private static func sudoScript(_ run: FakeCommandRun) -> String? {
+        guard let outer = run.script, let start = outer.range(of: "-- sh -c '") else { return nil }
+        return String(outer[start.upperBound...].dropLast()).replacingOccurrences(of: #"'\''"#, with: "'")
+    }
+
+    private static let lecture = """
+
+        We trust you have received the usual lecture from the local System
+        Administrator. It usually boils down to these three things:
+
+            #1) Respect the privacy of others.
+            #2) Think before you type.
+            #3) With great power comes great responsibility.
+
+        For security reasons, the password you type will not be visible.
+
+
+        """
+
+    @Test func sudoRunsTheWholeChangeAsOneServerCommand() async throws {
+        let factory = FakeConnectionFactory()
+        let session = try await connected(
+            factory, [Self.dir("/d/top", 0o2755), Self.file("/d/a", 0o4755), Self.link("/d/ln")])
+        let connection = try #require(factory.lastConnection)
+        connection.commandHandler = { _ in Self.sudoAnswer(ran: true) }
+        var edit = PermissionsEdit(originals: session.items.map(\.permissions))
+        edit.set(.others, .read, on: false)
+        let change = AttributeChange(permissions: edit, owner: "www-data", group: "web", recursive: true,
+                                     innerFileMode: Permissions(mode: 0o640), innerFolderMode: Permissions(mode: 0o750))
+        #expect(!session.hasSudoPassword)
+        let outcome = try await session.changeAttributesWithSudo(session.items, change, password: Self.sudoPassword)
+        #expect(outcome == .done)
+        #expect(session.hasSudoPassword)
+
+        // With a password there is no probe: one command, the password on its input only.
+        let run = try #require(connection.commandRuns.first)
+        #expect(connection.commandRuns.count == 1)
+        #expect(run.input == Array((Self.sudoPassword + "\n").utf8))
+        #expect(run.timeout == Session.recursiveOwnerCommandTimeout)
+        let outer = try #require(run.script)
+        #expect(outer.hasPrefix("LC_ALL=C; export LC_ALL; "))
+        #expect(outer.contains("sudo -S -p '' -- sh -c "))
+        let script = try #require(Self.sudoScript(run))
+        #expect(script.hasPrefix("LC_ALL=C; export LC_ALL; printf '%s\\n' \(Session.sudoRanMarker)\n"))
+        for line in [
+            "chown -R -- www-data:web '/d/top' 2>&3 || rc=1",
+            "chmod -- 02751 '/d/top' 2>&3 || rc=1",
+            "find -P -- '/d/top' -mindepth 1 ! -type l -type f -exec chmod -- 640 {} + 2>&3 || rc=1",
+            "find -P -- '/d/top' -mindepth 1 ! -type l -type d -exec chmod -- 00750 {} + 2>&3 || rc=1",
+            "chown -- www-data:web '/d/a' 2>&3 || rc=1",
+            "chmod -- 4751 '/d/a' 2>&3 || rc=1",
+        ] {
+            #expect(script.contains(line), "\(line)")
+        }
+        // The link is left alone; nothing goes over SFTP.
+        #expect(!script.contains("/d/ln"))
+        #expect(factory.fileSystem.calls(.chmod).isEmpty)
+        // The listing is refreshed at the end.
+        #expect(factory.fileSystem.calls(.list) == ["list /d"])
+    }
+
+    @Test func withoutAPasswordSudoIsProbedFirst() async throws {
+        let factory = FakeConnectionFactory()
+        let session = try await connected(factory, [Self.file("/d/a", 0o644)])
+        let connection = try #require(factory.lastConnection)
+        let change = AttributeChange(group: "web")
+
+        // sudo wants a password: only the probe ran, nothing changed.
+        connection.commandHandler = { _ in Self.sudoAnswer(ran: false, 1, stderr: "sudo: a password is required\n") }
+        #expect(try await session.changeAttributesWithSudo(session.items, change, password: nil) == .passwordRequired)
+        let probe = try #require(connection.commandRuns.first)
+        #expect(connection.commandRuns.count == 1)
+        #expect(probe.script?.contains("sudo -n -- sh -c ") == true)
+        #expect(Self.sudoScript(probe)?.contains("chgrp") == false)
+        #expect(probe.input.isEmpty)
+        #expect(!session.hasSudoPassword)
+
+        // NOPASSWD: the probe passes, the change runs with `sudo -n`, nothing on its input.
+        connection.commandHandler = { _ in Self.sudoAnswer(ran: true) }
+        #expect(try await session.changeAttributesWithSudo(session.items, change, password: nil) == .done)
+        let runs = connection.commandRuns.dropFirst()
+        #expect(runs.count == 2)
+        #expect(runs.allSatisfy { $0.input.isEmpty && $0.script?.contains("sudo -n -- sh -c ") == true })
+        #expect(runs.last.flatMap(Self.sudoScript)?.contains("chgrp -- web '/d/a' 2>&3 || rc=1") == true)
+        #expect(!session.hasSudoPassword)
+    }
+
+    @Test func rememberedPasswordIsUsedAndForgottenWhenRejected() async throws {
+        let factory = FakeConnectionFactory()
+        let session = try await connected(factory, [Self.file("/d/a", 0o644)])
+        let connection = try #require(factory.lastConnection)
+        let change = AttributeChange(owner: "www-data")
+        connection.commandHandler = { _ in Self.sudoAnswer(ran: true) }
+        #expect(try await session.changeAttributesWithSudo(session.items, change, password: Self.sudoPassword) == .done)
+
+        // The next run uses it without a probe.
+        #expect(try await session.changeAttributesWithSudo(session.items, change, password: nil) == .done)
+        #expect(connection.commandRuns.count == 2)
+        #expect(connection.commandRuns.last?.input == Array((Self.sudoPassword + "\n").utf8))
+
+        // Changed on the server since: forgotten, and asked for again (not "wrong": it was not typed now).
+        connection.commandHandler = { _ in
+            Self.sudoAnswer(ran: false, 1, stderr: "Sorry, try again.\n\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n")
+        }
+        #expect(try await session.changeAttributesWithSudo(session.items, change, password: nil) == .passwordRequired)
+        #expect(!session.hasSudoPassword)
+    }
+
+    @Test func classifiesSudoMessages() async throws {
+        let notFound = "chown: cannot access '/d/Sorry, try again.': No such file or directory"
+        let cases: [(answer: Result<CommandResult, RemoteError>, outcome: SudoOutcome, remembered: Bool)] = [
+            (Self.sudoAnswer(ran: true), .done, true),
+            (Self.sudoAnswer(ran: false, 1, stderr: "Sorry, try again.\n\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n"),
+             .wrongPassword, false),
+            (Self.sudoAnswer(ran: false, 1, stderr: "Sorry, try again.\nSorry, try again.\nsudo: 3 incorrect password attempts\n"),
+             .wrongPassword, false),
+            (Self.sudoAnswer(ran: false, 1, stderr: Self.lecture + "u is not in the sudoers file.\nThis incident has been reported to the administrator.\n"),
+             .notPermitted, false),
+            (Self.sudoAnswer(ran: false, 1, stderr: "u is not in the sudoers file.  This incident will be reported.\n"),
+             .notPermitted, false),
+            (Self.sudoAnswer(ran: false, 1, stderr: "Sorry, user u is not allowed to execute '/bin/sh -c x' as root on h.\n"),
+             .notPermitted, false),
+            (Self.sudoAnswer(ran: false, 1, stderr: "sudo: sorry, you must have a tty to run sudo\n"), .needsTerminal, false),
+            (Self.sudoAnswer(ran: false, 1, stderr: "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper\n"),
+             .needsTerminal, false),
+            // A login shell's startup noise comes first; sudo's own line decides.
+            (Self.sudoAnswer(ran: false, 1, stderr: "sh: /home/u/.profile: Permission denied\nsudo: a password is required\n"),
+             .passwordRequired, false),
+            (Self.sudoAnswer(ran: false, 127, stderr: "sh: 1: sudo: not found\n"), .failed("sh: 1: sudo: not found"), false),
+            // Closed without a status: a plain failure.
+            (Self.sudoAnswer(ran: false, 255), .failed(loc("The command ended with exit status \("255").")), false),
+            // sudo ran the script (the password was right): the tools' first error, past the lecture.
+            (Self.sudoAnswer(ran: true, 1, stderr: Self.lecture + "chown: invalid user: 'nosuch'\nchown: invalid user: 'nosuch'\n"),
+             .failed("chown: invalid user: 'nosuch'"), true),
+            // A path that reads like a sudo message is still the tool's.
+            (Self.sudoAnswer(ran: true, 1, stderr: notFound + "\n"), .failed(notFound), true),
+            // The command never ran (an SFTP-only account), or the server refused it.
+            (.success(CommandResult(exitStatus: 0, stdout: [], stderr: [])), .noShell, false),
+            (.success(CommandResult(exitStatus: 1, stdout: [], stderr: Array("This account is currently not available.\n".utf8))),
+             .noShell, false),
+            (.failure(.commandRefused), .noShell, false),
+            (.failure(.shellUnavailable(reason: "no commands")), .noShell, false),
+        ]
+        for (answer, expected, remembered) in cases {
+            let factory = FakeConnectionFactory()
+            let session = try await connected(factory, [Self.file("/d/a", 0o644)])
+            factory.lastConnection?.commandHandler = { _ in answer }
+            let outcome = try await session.changeAttributesWithSudo(
+                session.items, AttributeChange(owner: "nosuch"), password: Self.sudoPassword)
+            #expect(outcome == expected, "\(answer)")
+            #expect(session.hasSudoPassword == remembered, "\(answer)")
+            #expect(!"\(outcome)".contains(Self.sudoPassword))
+            if expected == .noShell { #expect(!session.canChangeOwner) }
+        }
+    }
+
+    @Test func sudoTimeoutSaysTheCommandMayStillRun() async throws {
+        let factory = FakeConnectionFactory()
+        let session = try await connected(factory, [Self.file("/d/a", 0o644)])
+        factory.lastConnection?.commandHandler = { _ in .failure(.timeout) }
+        await #expect(throws: RemoteError.other(loc("The server did not finish the change in time. The command may still be running on the server."))) {
+            try await session.changeAttributesWithSudo(session.items, AttributeChange(owner: "www-data"), password: Self.sudoPassword)
+        }
+        #expect(!session.hasSudoPassword)
+        #expect(factory.lastConnection?.commandRuns.first?.timeout == Session.ownerCommandTimeout)
+    }
+
+    @Test func sudoAfterARefusedCommandOrOverFTPIsNoShell() async throws {
+        let factory = FakeConnectionFactory()
+        let server = Server(name: "f", proto: .ftp, host: "f.example", port: 21, user: "u", auth: .password, initialPath: "/d")
+        let ftp = try await connected(factory, [Self.file("/d/a", 0o644)], server: server, password: "pw")
+        #expect(try await ftp.changeAttributesWithSudo(ftp.items, AttributeChange(owner: "x"), password: nil) == .noShell)
+        #expect(factory.lastConnection?.commandRuns.isEmpty == true)
+    }
+
+    @Test func passwordNeverInCommandText() async throws {
+        let factory = FakeConnectionFactory()
+        // Enough items for several commands, with quotes in their names.
+        let many = (0..<450).map { Self.file("/d/it's \($0)", 0o644) }
+        let session = try await connected(factory, many)
+        let connection = try #require(factory.lastConnection)
+        connection.commandHandler = { _ in Self.sudoAnswer(ran: true) }
+        var edit = PermissionsEdit(originals: session.items.map(\.permissions))
+        edit.set(.group, .write, on: true)
+        let change = AttributeChange(permissions: edit, owner: "www-data")
+        #expect(try await session.changeAttributesWithSudo(session.items, change, password: Self.sudoPassword) == .done)
+        #expect(try await session.changeAttributesWithSudo(session.items, change, password: nil) == .done)
+        let runs = connection.commandRuns
+        #expect(runs.count >= 4)
+        for run in runs {
+            #expect(!run.command.contains(Self.sudoPassword))
+            #expect(run.script?.contains(Self.sudoPassword) == false)
+            #expect(run.input == Array((Self.sudoPassword + "\n").utf8))
+        }
+        // Every item is in exactly one command.
+        let covered = runs.prefix(runs.count / 2).compactMap(Self.sudoScript).map {
+            $0.components(separatedBy: "chown -- www-data ").count - 1
+        }
+        #expect(covered.reduce(0, +) == 450)
+    }
+
+    @Test func bigSudoCommandsStayUnderTheArgumentLimit() async throws {
+        let factory = FakeConnectionFactory()
+        // Long names full of quotes: each grows when the script is quoted again for sudo.
+        let long = String(repeating: "'x", count: 300)
+        let items = (0..<60).map { Self.dir("/d/\(long)\($0)", 0o755) }
+        let session = try await connected(factory, items)
+        let connection = try #require(factory.lastConnection)
+        connection.commandHandler = { _ in Self.sudoAnswer(ran: true) }
+        var edit = PermissionsEdit(originals: session.items.map(\.permissions))
+        edit.set(.group, .write, on: true)
+        let change = AttributeChange(permissions: edit, owner: "www-data", recursive: true,
+                                     innerFileMode: Permissions(mode: 0o644), innerFolderMode: Permissions(mode: 0o755))
+        #expect(try await session.changeAttributesWithSudo(session.items, change, password: nil) == .done)
+        let runs = connection.commandRuns.dropFirst()  // after the probe
+        #expect(runs.count > 1)
+        #expect(runs.allSatisfy { $0.command.utf8.count <= Session.sudoCommandBytes }, "\(runs.map { $0.command.utf8.count })")
+        // Sized from the command as sent: full batches come close to the limit.
+        #expect(runs.dropLast().allSatisfy { $0.command.utf8.count > Session.sudoCommandBytes - 16 * 1024 },
+                "\(runs.map { $0.command.utf8.count })")
+        let chowns = runs.compactMap(Self.sudoScript).map { $0.components(separatedBy: "chown -R -- www-data ").count - 1 }
+        #expect(chowns.reduce(0, +) == 60)
+    }
+
+    @Test func passwordForgottenOnConnectionLoss() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/d", [Self.file("/d/a", 0o644)])
+        let manager = makeManager(factory, autoReconnectDelay: .milliseconds(50))
+        await manager.connect(keyServer(initialPath: "/d"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        let change = AttributeChange(owner: "www-data")
+        func remember() async throws {
+            factory.lastConnection?.commandHandler = { _ in Self.sudoAnswer(ran: true) }
+            #expect(try await session.changeAttributesWithSudo(session.items, change, password: Self.sudoPassword) == .done)
+            #expect(session.hasSudoPassword)
+        }
+
+        // A drop: forgotten at once, before the automatic reconnect, and not back after it.
+        try await remember()
+        try #require(factory.lastConnection).simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        #expect(!session.hasSudoPassword)
+        #expect(await waitUntil { session.state == .connected && factory.connectCount == 2 })
+        #expect(!session.hasSudoPassword)
+
+        // A drop followed by a manual reconnect.
+        try await remember()
+        try #require(factory.lastConnection).simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        await session.reconnect()
+        #expect(session.state == .connected)
+        #expect(!session.hasSudoPassword)
+
+        // The connection drops while the command runs: its success is not remembered.
+        let connection = try #require(factory.lastConnection)
+        connection.commandHandler = { _ in
+            connection.simulateDisconnect()
+            return Self.sudoAnswer(ran: true)
+        }
+        _ = try? await session.changeAttributesWithSudo(session.items, change, password: Self.sudoPassword)
+        #expect(await waitUntil { session.state != .connected })
+        #expect(!session.hasSudoPassword)
+        #expect(await waitUntil { session.state == .connected })
+
+        // Closing the tab.
+        try await remember()
+        await manager.close(session.id)
+        #expect(!session.hasSudoPassword)
+    }
 }
