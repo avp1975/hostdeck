@@ -52,6 +52,12 @@ public final class SessionManager {
     /// connection attempt; set by the app from its settings.
     @ObservationIgnored
     public var agentSocketPath: @MainActor () -> String? = { ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"] }
+    /// Why `agentSocketPath` gave no socket (`SSHAgentChoice.missingSocketError`); a server
+    /// signing in with the agent then fails before any network activity. Set by the app.
+    @ObservationIgnored
+    public var agentSocketMissing: @MainActor () -> RemoteError = {
+        .agentUnavailable(path: SSHAgentChoice.systemSocketName)
+    }
     /// The jump servers a server is reached through, outermost first (`JumpChain.resolve`),
     /// looked up at each connection attempt; set by the app from its catalog.
     @ObservationIgnored
@@ -262,7 +268,6 @@ public final class SessionManager {
                  retry: previouslyRejected.contains(link.id))
         }
         let target = links.count - 1
-        let agentSocket = links.contains { $0.kind == nil } ? agentSocketPath() : nil
         var rejected: Set<UUID> = []
 
         /// A jump server's failure names it, like the connection's own.
@@ -270,6 +275,12 @@ public final class SessionManager {
             guard index != target else { return error }
             let jump = links[index].server
             return .jumpFailed(name: jump.displayName, serverID: jump.id, reason: error)
+        }
+
+        let firstAgentLink = links.firstIndex { $0.kind == nil }
+        let agentSocket = firstAgentLink == nil ? nil : agentSocketPath()
+        if let firstAgentLink, agentSocket == nil {
+            return .failed(reported(agentSocketMissing(), at: firstAgentLink), rejected: [])
         }
 
         while true {

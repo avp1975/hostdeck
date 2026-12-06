@@ -4,7 +4,7 @@ public enum AuthKind: Codable, Hashable, Sendable {
     case password
     case keyFile(path: String)
     /// A key held by the SSH agent: `publicKey` is its blob (SSH wire format); nil = the agent's
-    /// first key. Like `keyFile`, only where `ServerProtocol.supportsKeyAuth`.
+    /// first key of a type Hostdeck supports. Like `keyFile`, only where `ServerProtocol.supportsKeyAuth`.
     case agent(publicKey: Data?)
 }
 

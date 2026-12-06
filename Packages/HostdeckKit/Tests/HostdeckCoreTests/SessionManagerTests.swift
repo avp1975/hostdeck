@@ -326,6 +326,7 @@ import Testing
         let factory = FakeConnectionFactory()
         factory.fallback = .fail(error)
         let manager = makeManager(factory)
+        manager.agentSocketPath = { "/tmp/agent.sock" }
         let script = SecretScript([("other", true)])
         script.install(on: manager)
         let server = Server(name: "ag", host: "ag.example", user: "u", auth: .agent(publicKey: nil))
@@ -334,6 +335,28 @@ import Testing
         #expect(script.requests.isEmpty)
         #expect(factory.connectCount == 1)
         #expect(manager.sessions.first?.state == .failed(error))
+    }
+
+    /// No agent socket is known (no `SSH_AUTH_SOCK`, or "Custom…" with an empty path): the
+    /// connection fails with the reason before any network activity, naming a jump server.
+    @Test func noAgentSocketFailsBeforeConnecting() async throws {
+        let factory = FakeConnectionFactory()
+        let manager = makeManager(factory)
+        manager.agentSocketPath = { nil }
+        manager.agentSocketMissing = { .agentPathNotSet }
+        let server = Server(name: "ag", host: "ag.example", user: "u", auth: .agent(publicKey: nil))
+        await manager.connect(server, forceNew: false)
+        #expect(factory.connectCount == 0)
+        #expect(manager.sessions.first?.state == .failed(.agentPathNotSet))
+
+        let jump = Server(name: "bastion", host: "b.example", user: "u", auth: .agent(publicKey: nil))
+        var target = passwordServer("t")
+        target.jumpServerID = jump.id
+        useChain([jump, target], on: manager)
+        await manager.connect(target, forceNew: false)
+        #expect(factory.connectCount == 0)
+        #expect(manager.sessions.last?.state
+                == .failed(.jumpFailed(name: "bastion", serverID: jump.id, reason: .agentPathNotSet)))
     }
 
     @Test func agentSocketPathDefaultsToEnvironment() {

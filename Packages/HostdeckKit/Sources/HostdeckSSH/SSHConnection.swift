@@ -519,7 +519,14 @@ struct LinkLogin {
 /// closed (each connection closes its own at the latest when released), and never while a late
 /// call could still need the loop to fail cleanly.
 final class DedicatedEventLoop: Sendable {
+    /// Told of every loop made in the task (tests watch that a loop is released).
+    @TaskLocal static var made: (@Sendable (DedicatedEventLoop) -> Void)?
+
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+
+    init() {
+        Self.made?(self)
+    }
 
     var eventLoop: EventLoop { group.next() }
 

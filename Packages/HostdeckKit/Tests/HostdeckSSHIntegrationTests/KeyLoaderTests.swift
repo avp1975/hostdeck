@@ -133,6 +133,24 @@ final class KeyLoaderTests {
         #expect(RemoteError.unsupportedKeyType("DSA").userMessage == "DSA keys are not supported. Use ed25519, ECDSA or RSA.")
     }
 
+    /// An ECDSA curve Hostdeck does not know is named in the message.
+    @Test func unknownECDSACurveIsNamed() throws {
+        func string(_ bytes: [UInt8]) -> [UInt8] {
+            withUnsafeBytes(of: UInt32(bytes.count).bigEndian, Array.init) + bytes
+        }
+        let type = Array("ecdsa-sha2-nistp192".utf8)
+        let body = Array("openssh-key-v1\0".utf8) + string(Array("none".utf8)) + string(Array("none".utf8))
+            + string([]) + withUnsafeBytes(of: UInt32(1).bigEndian, Array.init)
+            + string(string(type)) + string(Array(repeating: 0, count: 8))
+        let path = dir.appendingPathComponent("ecdsa192").path
+        try ("-----BEGIN OPENSSH PRIVATE KEY-----\n\(Data(body).base64EncodedString())\n"
+            + "-----END OPENSSH PRIVATE KEY-----\n").write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(throws: RemoteError.other(
+            "The ECDSA curve nistp192 is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521.")) {
+            try self.load(path)
+        }
+    }
+
     @Test func unreadableKeyFile() {
         let path = dir.appendingPathComponent("missing").path
         #expect(throws: RemoteError.keyFileNotReadable(path)) { try self.load(path) }

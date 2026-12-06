@@ -71,7 +71,9 @@ public enum KeyLoader {
         }
         switch file.publicKeyType {
         case "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521": break
-        case let type where type.hasPrefix("ecdsa-sha2-"): throw .unsupportedKeyType("ECDSA")
+        case let type where type.hasPrefix("ecdsa-sha2-"):
+            let curve = type.dropFirst("ecdsa-sha2-".count)
+            throw .other(loc("The ECDSA curve \(String(curve)) is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521."))
         case "ssh-dss": throw .unsupportedKeyType("DSA")
         case let type where type.hasPrefix("sk-"): throw .unsupportedKeyType("FIDO/U2F")
         case let type: throw .unsupportedKeyType(type)

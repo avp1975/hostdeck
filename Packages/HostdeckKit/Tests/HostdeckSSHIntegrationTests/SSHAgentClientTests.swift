@@ -47,6 +47,86 @@ final class SSHAgentClientTests {
         }
     }
 
+    // MARK: The key offered without a chosen one
+
+    /// Without a chosen key, the first key of a type Hostdeck signs with: a DSA key or a
+    /// certificate listed before it is passed over.
+    @Test func firstUsableKeyIsOffered() throws {
+        let socket = try startAgent()
+        _ = try addKey("dsa", ["-t", "dsa"], comment: "old", socket: socket)
+        let edPub = try addKey("ed", ["-t", "ed25519"], comment: "new", socket: socket)
+        _ = try addKey("rsa", ["-t", "rsa", "-b", "2048"], comment: "rsa", socket: socket)
+        let login = try AgentLogin(socketPath: socket, publicKey: nil)
+        #expect(login.key.blob == (try TestAgent.publicKeyBlob(edPub)))
+    }
+
+    @Test func certificateIsPassedOver() throws {
+        let socket = try startAgent()
+        let ca = dir.appendingPathComponent("ca").path, signed = dir.appendingPathComponent("signed").path
+        _ = try run("/usr/bin/ssh-keygen", ["-q", "-N", "", "-t", "ed25519", "-f", ca])
+        _ = try run("/usr/bin/ssh-keygen", ["-q", "-N", "", "-t", "ed25519", "-f", signed])
+        _ = try run("/usr/bin/ssh-keygen", ["-q", "-s", ca, "-I", "test", "-n", "u", signed + ".pub"])
+        try agent.add(signed, socket: socket)  // the key and its certificate
+        // Only the certificate stays: the plain key is removed through a copy of its public half.
+        let plain = dir.appendingPathComponent("plain.pub").path
+        try FileManager.default.copyItem(atPath: signed + ".pub", toPath: plain)
+        _ = try run("/usr/bin/ssh-add", ["-d", plain], socket: socket)
+        let edPub = try addKey("ed", ["-t", "ed25519"], comment: "new", socket: socket)
+        let types = try SSHAgentClient(socketPath: socket).identities().map(\.type)
+        try #require(types == ["ssh-ed25519-cert-v01@openssh.com", "ssh-ed25519"])
+        let login = try AgentLogin(socketPath: socket, publicKey: nil)
+        #expect(login.key.blob == (try TestAgent.publicKeyBlob(edPub)))
+    }
+
+    @Test func agentWithOnlyUnusableKeys() throws {
+        let socket = try startAgent()
+        _ = try addKey("dsa", ["-t", "dsa"], comment: "old", socket: socket)
+        #expect(throws: RemoteError.agentHasNoUsableKeys) { try AgentLogin(socketPath: socket, publicKey: nil) }
+        // A chosen key of an unsupported type is named, never replaced by another.
+        let dsa = try #require(try SSHAgentClient(socketPath: socket).identities().first)
+        #expect(throws: RemoteError.unsupportedKeyType("DSA")) {
+            try AgentLogin(socketPath: socket, publicKey: dsa.blob)
+        }
+    }
+
+    @Test func noSocketIsTheSystemAgent() {
+        #expect(throws: RemoteError.agentUnavailable(path: "$SSH_AUTH_SOCK")) {
+            try AgentLogin(socketPath: nil, publicKey: nil)
+        }
+    }
+
+    /// A connection that fails after the agent was asked (nothing listens on the port) lets go
+    /// of its own event loop.
+    @Test func agentLoopReleasedAfterFailedConnect() async throws {
+        let socket = try startAgent()
+        _ = try addKey("ed", ["-t", "ed25519"], comment: "new", socket: socket)
+        let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)  // a free port nobody listens on
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let port = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+                bind(listener, address, length) == 0 && getsockname(listener, address, &length) == 0
+            }
+        } ? Int(UInt16(bigEndian: address.sin_port)) : 0
+        close(listener)
+        try #require(port > 0)
+
+        let server = Server(name: "x", host: "127.0.0.1", port: port, user: "u", auth: .agent(publicKey: nil))
+        let knownHosts = KnownHostsStore(appFile: dir.appendingPathComponent("known_hosts"), userFile: nil)
+        let watcher = LoopWatcher()
+        await #expect(throws: RemoteError.self) {
+            try await watcher.watch {
+                try await SSHConnection.open(server: server, credentials: Credentials(agentSocketPath: socket),
+                                             knownHosts: knownHosts, decide: { _, _ in true }, timeout: .seconds(5))
+            }
+        }
+        #expect(watcher.made == 1)
+        try await watcher.waitUntilReleased()
+        #expect(watcher.alive == 0)
+    }
+
     @Test func emptyAgent() throws {
         let socket = try startAgent()
         #expect(try SSHAgentClient(socketPath: socket).identities().isEmpty)

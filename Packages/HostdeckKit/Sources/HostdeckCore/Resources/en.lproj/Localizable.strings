@@ -35,6 +35,7 @@
 "No permission to rename %@ as %@. Sign in as another user or do it in the terminal with sudo." = "No permission to rename %@ as %@. Sign in as another user or do it in the terminal with sudo.";
 "No permission to view %@ as %@. Sign in as another user or do it in the terminal with sudo." = "No permission to view %@ as %@. Sign in as another user or do it in the terminal with sudo.";
 "No permission to write to %@ as %@. Sign in as another user or do it in the terminal with sudo." = "No permission to write to %@ as %@. Sign in as another user or do it in the terminal with sudo.";
+"No socket path is set for the SSH agent. Enter it in Settings → SSH." = "No socket path is set for the SSH agent. Enter it in Settings → SSH.";
 "Not enough disk space." = "Not enough disk space.";
 "Reason" = "Reason";
 "Reasons" = "Reasons";
@@ -43,6 +44,7 @@
 "Skipped: link to a folder" = "Skipped: link to a folder";
 "Skipped: not a regular file" = "Skipped: not a regular file";
 "The SSH agent did not sign in (the request was cancelled or refused)." = "The SSH agent did not sign in (the request was cancelled or refused).";
+"The SSH agent has no key Hostdeck can use. Add an ed25519, ECDSA or RSA key with ssh-add." = "The SSH agent has no key Hostdeck can use. Add an ed25519, ECDSA or RSA key with ssh-add.";
 "The SSH agent has no keys. Add one with ssh-add." = "The SSH agent has no keys. Add one with ssh-add.";
 "The SSH agent is not running at %@. Choose the agent in Settings → SSH." = "The SSH agent is not running at %@. Choose the agent in Settings → SSH.";
 "The characters “%@” cannot be saved in %@." = "The characters “%@” cannot be saved in %@.";

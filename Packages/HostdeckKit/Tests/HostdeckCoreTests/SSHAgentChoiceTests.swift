@@ -36,6 +36,17 @@ struct SSHAgentChoiceTests {
             .socketPath(home: home, environment: [:], launchctlSocket: { nil }) == "/x/my agent.sock")
     }
 
+    /// "Custom…" without a path: no socket, and a message saying to enter one.
+    @Test func emptyCustomPathIsNoSocket() {
+        for path in ["", "  "] {
+            #expect(SSHAgentChoice.custom(path: path)
+                .socketPath(home: home, environment: [:], launchctlSocket: { "/tmp/launchd.sock" }) == nil)
+        }
+        #expect(SSHAgentChoice.custom(path: "").missingSocketError == .agentPathNotSet)
+        #expect(SSHAgentChoice.system.missingSocketError == .agentUnavailable(path: "$SSH_AUTH_SOCK"))
+        #expect(SSHAgentChoice.onePassword.missingSocketError == .agentUnavailable(path: "$SSH_AUTH_SOCK"))
+    }
+
     @Test func codableRoundTrip() throws {
         for choice: SSHAgentChoice in [.system, .onePassword, .secretive, .custom(path: "/a b/c.sock")] {
             let data = try JSONEncoder().encode(choice)
@@ -59,6 +70,10 @@ struct SSHAgentChoiceTests {
         #expect(RemoteError.agentUnavailable(path: "/s").userMessage
             == "The SSH agent is not running at /s. Choose the agent in Settings → SSH.")
         #expect(RemoteError.agentKeyMissing(name: "k").userMessage == "The key k is not in the SSH agent.")
+        #expect(RemoteError.agentPathNotSet.userMessage
+            == "No socket path is set for the SSH agent. Enter it in Settings → SSH.")
+        #expect(RemoteError.agentHasNoUsableKeys.userMessage
+            == "The SSH agent has no key Hostdeck can use. Add an ed25519, ECDSA or RSA key with ssh-add.")
         #expect(RemoteError.agentSignRefused.userMessage
             == "The SSH agent did not sign in (the request was cancelled or refused).")
         #expect(RemoteError.agentKeyRejected(name: "k", user: "u").userMessage

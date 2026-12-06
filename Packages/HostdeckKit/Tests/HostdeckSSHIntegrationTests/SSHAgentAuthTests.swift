@@ -169,6 +169,19 @@ final class SSHAgentAuthTests {
 
     // MARK: Event loop
 
+    /// A sign-in the server refuses (after the handshake ran on the loop) lets go of the loop.
+    @Test func agentLoopReleasedAfterRejectedKey() async throws {
+        let socket = try agent.start()
+        _ = try agent.addNewKey("stranger", ["-t", "ed25519"], comment: "stranger@hostdeck", socket: socket)
+        let watcher = LoopWatcher()
+        await #expect(throws: RemoteError.agentKeyRejected(name: "stranger@hostdeck (ED25519)", user: stand.user)) {
+            try await watcher.watch { try await self.open(publicKey: nil, socket: socket) }
+        }
+        #expect(watcher.made == 1)
+        try await watcher.waitUntilReleased()
+        #expect(watcher.alive == 0)
+    }
+
     @Test func agentConnectionRunsOnItsOwnLoop() async throws {
         let socket = try agent.start()
         try agent.add(resolvePath(stand.keyPath).path, socket: socket)

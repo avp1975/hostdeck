@@ -35,6 +35,7 @@
 "No permission to rename %@ as %@. Sign in as another user or do it in the terminal with sudo." = "Немає дозволу перейменовувати %@ від імені %@. Увійдіть як інший користувач або зробіть це в терміналі через sudo.";
 "No permission to view %@ as %@. Sign in as another user or do it in the terminal with sudo." = "Немає дозволу переглядати %@ від імені %@. Увійдіть як інший користувач або зробіть це в терміналі через sudo.";
 "No permission to write to %@ as %@. Sign in as another user or do it in the terminal with sudo." = "Немає дозволу записувати в %@ від імені %@. Увійдіть як інший користувач або зробіть це в терміналі через sudo.";
+"No socket path is set for the SSH agent. Enter it in Settings → SSH." = "Для SSH-агента не вказано шлях до сокета. Введіть його в розділі Параметри → SSH.";
 "Not enough disk space." = "Недостатньо місця на диску.";
 "Reason" = "Причина";
 "Reasons" = "Причини";
@@ -43,6 +44,7 @@
 "Skipped: link to a folder" = "Пропущено: посилання на папку";
 "Skipped: not a regular file" = "Пропущено: не звичайний файл";
 "The SSH agent did not sign in (the request was cancelled or refused)." = "SSH-агент не підписав запит (запит скасовано або відхилено).";
+"The SSH agent has no key Hostdeck can use. Add an ed25519, ECDSA or RSA key with ssh-add." = "В SSH-агенті немає ключа, який може використати Hostdeck. Додайте ключ ed25519, ECDSA або RSA командою ssh-add.";
 "The SSH agent has no keys. Add one with ssh-add." = "В SSH-агенті немає ключів. Додайте ключ командою ssh-add.";
 "The SSH agent is not running at %@. Choose the agent in Settings → SSH." = "SSH-агент не запущено за адресою %@. Виберіть агент у розділі Параметри → SSH.";
 "The characters “%@” cannot be saved in %@." = "Символи «%@» не можна зберегти в кодуванні %@.";

@@ -9,6 +9,7 @@
 "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>." = "Зашифровані ключі PEM не підтримуються. Перетворіть ключ: ssh-keygen -p -f <файл>.";
 "SFTP error (%@)." = "Помилка SFTP (%@).";
 "SFTP error (%@): %@." = "Помилка SFTP (%@): %@.";
+"The ECDSA curve %@ is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521." = "Крива ECDSA %@ не підтримується. Використайте ed25519, RSA або ECDSA з кривою nistp256, nistp384 чи nistp521.";
 "The SSH agent listed a key that could not be read." = "SSH-агент надав ключ, який не вдалося прочитати.";
 "The file %@ does not look like an SSH private key." = "Файл %@ не схожий на приватний ключ SSH.";
 "The file %@ is already closed." = "Файл %@ уже закрито.";

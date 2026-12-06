@@ -36,9 +36,14 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     case authMethodNotOffered(method: LoginMethod, offered: [String])
     /// The server offers publickey but did not accept this key for this user.
     case keyRejected(path: String, user: String)
-    /// No SSH agent answers at the socket `path`.
+    /// No SSH agent answers at the socket `path` (`SSHAgentChoice.systemSocketName` when the
+    /// system agent's socket is not known).
     case agentUnavailable(path: String)
+    /// "Custom…" is chosen in Settings → SSH, with no socket path.
+    case agentPathNotSet
     case agentHasNoKeys
+    /// The agent holds keys, but none of a type Hostdeck can sign in with (certificates, DSA).
+    case agentHasNoUsableKeys
     /// The key chosen for the server is not in the agent.
     case agentKeyMissing(name: String)
     /// The agent declined to sign (cancelled prompt, locked or refused).
@@ -90,7 +95,10 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
             Self.authMethodMessage(method, offered: offered)
         case let .keyRejected(path, user): loc("The server did not accept the key \(path) for user \(user).")
         case let .agentUnavailable(path): loc("The SSH agent is not running at \(path). Choose the agent in Settings → SSH.")
+        case .agentPathNotSet: loc("No socket path is set for the SSH agent. Enter it in Settings → SSH.")
         case .agentHasNoKeys: loc("The SSH agent has no keys. Add one with ssh-add.")
+        case .agentHasNoUsableKeys:
+            loc("The SSH agent has no key Hostdeck can use. Add an ed25519, ECDSA or RSA key with ssh-add.")
         case let .agentKeyMissing(name): loc("The key \(name) is not in the SSH agent.")
         case .agentSignRefused: loc("The SSH agent did not sign in (the request was cancelled or refused).")
         case let .agentKeyRejected(name, user):

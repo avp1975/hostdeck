@@ -33,18 +33,27 @@ struct AgentLogin {
     private let publicKey: NIOSSHPublicKeyProtocol
 
     /// Asks the agent at `socketPath` for its keys and picks `publicKey` (a key blob), or the
-    /// first key when it is nil. Exactly one key is ever offered: never another one in its place.
+    /// first key of a supported type when it is nil. Exactly one key is ever offered: never
+    /// another one in its place.
     init(socketPath: String?, publicKey wanted: Data?) throws(RemoteError) {
-        guard let socketPath, !socketPath.isEmpty else { throw .agentUnavailable(path: "$SSH_AUTH_SOCK") }
+        guard let socketPath, !socketPath.isEmpty else {
+            throw .agentUnavailable(path: SSHAgentChoice.systemSocketName)
+        }
         let agent = SSHAgentClient(socketPath: socketPath)
         let keys = try agent.identities()
-        guard let first = keys.first else { throw .agentHasNoKeys }
-        var key = first
+        guard !keys.isEmpty else { throw .agentHasNoKeys }
+        let key: SSHAgentKey
         if let wanted {
             guard let match = keys.first(where: { $0.blob == wanted }) else {
                 throw .agentKeyMissing(name: SSHAgentKey(blob: wanted, comment: "").displayName)
             }
             key = match
+        } else {
+            // The first key Hostdeck can sign in with: certificates and DSA keys are passed over.
+            guard let usable = keys.first(where: { key in Self.algorithms.contains { $0.keyType == key.type } }) else {
+                throw .agentHasNoUsableKeys
+            }
+            key = usable
         }
         guard let algorithm = Self.algorithms.first(where: { $0.keyType == key.type }) else {
             throw .unsupportedKeyType(key.type == "ssh-dss" ? "DSA" : key.type)

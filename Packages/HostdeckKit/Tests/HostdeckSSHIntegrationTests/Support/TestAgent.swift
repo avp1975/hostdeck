@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import HostdeckSSH
 
 /// A real `ssh-agent` for one test, on a socket in a short temporary folder (a unix socket path
 /// must fit in sun_path, 104 bytes). The agent is stopped and the folder removed on deinit.
@@ -250,5 +251,27 @@ final class AgentProxy: @unchecked Sendable {
             received += n
         }
         return buffer
+    }
+}
+
+/// The agent event loops `SSHConnection.open` makes inside `watch`, held weakly.
+final class LoopWatcher: @unchecked Sendable {
+    private let lock = NSLock()
+    private var loops: [Weak] = []
+
+    private struct Weak { weak var loop: DedicatedEventLoop? }
+
+    var made: Int { lock.withLock { loops.count } }
+    var alive: Int { lock.withLock { loops.filter { $0.loop != nil }.count } }
+
+    func watch<T>(_ body: () async throws -> T) async rethrows -> T {
+        try await DedicatedEventLoop.$made.withValue({ [self] loop in
+            lock.withLock { loops.append(Weak(loop: loop)) }
+        }, operation: body)
+    }
+
+    /// Waits up to 5 s for every loop to be released (the channel's teardown runs on it).
+    func waitUntilReleased() async throws {
+        for _ in 0..<100 where alive > 0 { try await Task.sleep(for: .milliseconds(50)) }
     }
 }
