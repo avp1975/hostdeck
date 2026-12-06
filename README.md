@@ -23,6 +23,10 @@ Website: [hostdeck.didyk.pp.ua](https://hostdeck.didyk.pp.ua/) (English and Ukra
 - Jump servers: connect through one or more bastion hosts (`ProxyJump` chains), with a host key check at every hop.
 - Keys: ed25519, ECDSA (P-256, P-384, P-521) and RSA, in OpenSSH format (encrypted or not) and unencrypted PEM.
 - The terminal's folder: "Show in Files" from the terminal, and "Open in Terminal" types `cd` at the prompt (optional, in Settings > Terminal).
+- Appearance switch (System, Light, Dark) in Settings > General; it applies to every window at once, no restart.
+- Permissions for several items at once: only the bits you touch change (mixed checkboxes). Folders can be changed recursively with separate file and folder modes; symlinks are not followed. Owner and group (`chown`/`chgrp`) run over SSH; if the server refuses, Hostdeck offers to repeat the change with `sudo`, and the sudo password is kept in memory only until the tab disconnects.
+- Terminal snippets: a shared library with `{folder}`, `{selection}` and `{?Name}` placeholders, optionally bound to servers. A snippet is pasted at the prompt; "Run immediately" presses Return only when the shell is waiting at an empty prompt.
+- Local port forwarding (`-L`): rules live in the server (and are imported from `LocalForward`), listen on `127.0.0.1` only while the server's tab is open, and also work through jump servers (`ProxyJump`).
 - Passwords are stored in the macOS Keychain.
 - Windows-1251 file name encoding for old hosting servers.
 - Address recognition: paste `user@host:port` or `sftp://…` and the connection form fills itself in.
