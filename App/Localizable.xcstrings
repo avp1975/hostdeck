@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ (%@, %@)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (%@, %@)"
+          }
+        }
+      }
+    },
     "%@ (default)" : {
       "localizations" : {
         "uk" : {
@@ -27,6 +37,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ копія"
+          }
+        }
+      }
+    },
+    "%@ may not use sudo on this server." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ не може використовувати sudo на цьому сервері."
           }
         }
       }
@@ -250,6 +270,162 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "під’єднано %lld"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld files" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld file"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld files"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld файл"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld файли"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld файлів"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld файлу"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld folders" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld folder"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld folders"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld папка"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld папки"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld папок"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld папки"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld items" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld об’єкт"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld об’єкти"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld об’єктів"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld об’єкта"
                 }
               }
             }
@@ -531,6 +707,26 @@
         }
       }
     },
+    "Apply to everything inside folders" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Застосувати до всього вмісту папок"
+          }
+        }
+      }
+    },
+    "Applying…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Застосування…"
+          }
+        }
+      }
+    },
     "Back" : {
       "localizations" : {
         "uk" : {
@@ -597,6 +793,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Скасовано · %@"
+          }
+        }
+      }
+    },
+    "Cancelled. Items already changed stay changed, and a command already sent to the server may still finish there." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скасовано. Уже змінені об’єкти лишаються зміненими, а команда, уже надіслана на сервер, може там ще завершитися."
           }
         }
       }
@@ -1395,6 +1601,16 @@
         }
       }
     },
+    "Empty fields leave what is inside unchanged. Symbolic links are skipped." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Порожні поля не змінюють вміст. Символьні посилання пропускаються."
+          }
+        }
+      }
+    },
     "Enclosing Folder" : {
       "localizations" : {
         "uk" : {
@@ -1421,6 +1637,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Введіть 3 або 4 вісімкові цифри (0–7)."
+          }
+        }
+      }
+    },
+    "Enter a user or group name: letters, digits, _ . -" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введіть ім’я користувача або групи: літери, цифри, _ . -"
           }
         }
       }
@@ -1481,6 +1707,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Помилка · %@"
+          }
+        }
+      }
+    },
+    "Files:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файли:"
           }
         }
       }
@@ -1561,6 +1797,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Папка порожня"
+          }
+        }
+      }
+    },
+    "Folders:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папки:"
           }
         }
       }
@@ -1661,6 +1907,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Група"
+          }
+        }
+      }
+    },
+    "Group:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Група:"
           }
         }
       }
@@ -1775,6 +2031,16 @@
         }
       }
     },
+    "Items done: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оброблено: %lld"
+          }
+        }
+      }
+    },
     "Jump server" : {
       "localizations" : {
         "uk" : {
@@ -1791,6 +2057,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Залишити обидва"
+          }
+        }
+      }
+    },
+    "Kept only in memory until this tab disconnects." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зберігається лише в пам’яті, доки ця вкладка не від’єднається."
           }
         }
       }
@@ -1911,6 +2187,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Розгорнути термінал"
+          }
+        }
+      }
+    },
+    "Mixed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Різні"
           }
         }
       }
@@ -2145,6 +2431,26 @@
         }
       }
     },
+    "Not changed with sudo. The server refused the change for %@; items changed before the refusal stay changed." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Через sudo не змінено. Сервер відмовив у зміні для %@; об’єкти, змінені до відмови, лишаються зміненими."
+          }
+        }
+      }
+    },
+    "Not permitted for %@. Run with sudo?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає дозволу для %@. Виконати через sudo?"
+          }
+        }
+      }
+    },
     "Not transferred: %lld" : {
       "localizations" : {
         "uk" : {
@@ -2281,6 +2587,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Власник"
+          }
+        }
+      }
+    },
+    "Owner:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Власник:"
           }
         }
       }
@@ -2575,6 +2891,26 @@
         }
       }
     },
+    "Run with sudo" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виконати через sudo"
+          }
+        }
+      }
+    },
+    "Running with sudo…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виконується через sudo…"
+          }
+        }
+      }
+    },
     "Save" : {
       "localizations" : {
         "uk" : {
@@ -2765,6 +3101,16 @@
         }
       }
     },
+    "Some items were not changed:" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Деякі об’єкти не змінено:"
+          }
+        }
+      }
+    },
     "Special File" : {
       "localizations" : {
         "uk" : {
@@ -2855,6 +3201,16 @@
         }
       }
     },
+    "Symbolic links in the selection are left unchanged." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Символьні посилання серед вибраного лишаються без змін."
+          }
+        }
+      }
+    },
     "System" : {
       "localizations" : {
         "uk" : {
@@ -2917,6 +3273,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Команду cd скопійовано — вставте її в термінал (⌘V)"
+          }
+        }
+      }
+    },
+    "The change with sudo failed: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося виконати зміну через sudo: %@"
           }
         }
       }
@@ -3017,6 +3383,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Назви «.» і «..» зарезервовано системою."
+          }
+        }
+      }
+    },
+    "The other items were changed." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Інші об’єкти змінено."
           }
         }
       }
@@ -3171,16 +3547,6 @@
         }
       }
     },
-    "The shown folder changed — open Permissions… again." : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Показана папка змінилася — відкрийте «Права доступу…» ще раз."
-          }
-        }
-      }
-    },
     "The sign-in method changed: the saved key passphrase will be deleted." : {
       "localizations" : {
         "uk" : {
@@ -3231,6 +3597,16 @@
         }
       }
     },
+    "The whole change is made again with sudo. If sudo asks for a password, it is kept only until this tab disconnects." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усю зміну буде виконано знову через sudo. Якщо sudo попросить пароль, його буде збережено лише до від’єднання цієї вкладки."
+          }
+        }
+      }
+    },
     "There is no connection to the server, so it cannot be uploaded now. Cancel and wait for the reconnection: the edits will be uploaded automatically." : {
       "localizations" : {
         "uk" : {
@@ -3247,6 +3623,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Немає з’єднання із сервером. Вкладку не закрито: зміни буде вивантажено після повторного під’єднання."
+          }
+        }
+      }
+    },
+    "This account cannot run commands on the server, so sudo cannot be used." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цей обліковий запис не може виконувати команди на сервері, тому sudo використати не можна."
+          }
+        }
+      }
+    },
+    "This account cannot run commands on the server, so the owner and group cannot be changed." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цей обліковий запис не може виконувати команди на сервері, тому власника й групу змінити не можна."
           }
         }
       }
@@ -3607,6 +4003,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "розмір невідомий"
+          }
+        }
+      }
+    },
+    "sudo on this server requires a terminal (requiretty). Make the change in the terminal instead." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sudo на цьому сервері вимагає термінала (requiretty). Зробіть цю зміну в терміналі."
+          }
+        }
+      }
+    },
+    "sudo password for %@@%@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пароль sudo для %@@%@"
           }
         }
       }

@@ -24,12 +24,12 @@ struct FolderNameRequest: Identifiable {
     let mode: Mode
 }
 
-/// Opens `PermissionsSheet` for one item of the folder `folder`.
+/// Opens `PermissionsSheet` for the selected items (absolute paths, so the sheet does not
+/// depend on the folder shown while it is open).
 struct PermissionsRequest: Identifiable {
     let id = UUID()
     let session: Session
-    let item: RemoteItem
-    let folder: String
+    let items: [RemoteItem]
 }
 
 /// Opens `GoToFolderSheet` ("Go to Folder…").

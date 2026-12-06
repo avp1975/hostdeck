@@ -78,12 +78,11 @@ final class FileBrowserController {
 
     var canRename: Bool { canOperate && single != nil }
     var canDelete: Bool { canOperate && !selectedItems.isEmpty }
-    /// Not for a symbolic link: its listed mode is the link's own (lstat, usually 0777), while
-    /// SFTP SETSTAT follows the link and would change the target, possibly outside this folder.
+    /// Needs one selected item that is not a symbolic link: a link's listed mode is its own
+    /// (lstat, usually 0777), while SFTP SETSTAT follows the link and would change the target,
+    /// possibly outside this folder. Links in a wider selection are left unchanged.
     var canShowPermissions: Bool {
-        guard canOperate, let item = single, item.permissions != nil else { return false }
-        if case .symlink = item.kind { return false }
-        return true
+        canOperate && selectedItems.contains { !$0.isSymbolicLink }
     }
     var canCopyPath: Bool { !session.path.isEmpty && !isEditing }
     var canGoBack: Bool { canOperate && session.history.canGoBack }
@@ -322,8 +321,8 @@ final class FileBrowserController {
     }
 
     func showPermissions() {
-        guard canShowPermissions, let item = single else { return }
-        model?.sheet = .permissions(PermissionsRequest(session: session, item: item, folder: session.path))
+        guard canShowPermissions else { return }
+        model?.sheet = .permissions(PermissionsRequest(session: session, items: selectedItems))
     }
 
     /// ⌥⌘C: the selected paths, one per line; with nothing selected, the shown folder.
