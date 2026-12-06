@@ -125,3 +125,8 @@
 "The server refused to run the command." = "The server refused to run the command.";
 "The server did not finish the change in time. The command may still be running on the server." = "The server did not finish the change in time. The command may still be running on the server.";
 "The command ended with exit status %@." = "The command ended with exit status %@.";
+"The command needs selected files, but nothing is selected." = "The command needs selected files, but nothing is selected.";
+"The command needs the current folder, but it is not known." = "The command needs the current folder, but it is not known.";
+"The path %@ contains a line break, so it cannot be inserted into a command." = "The path %@ contains a line break, so it cannot be inserted into a command.";
+"The answer for «%@» contains a line break." = "The answer for «%@» contains a line break.";
+"No answer for «%@»." = "No answer for «%@».";
