@@ -17,7 +17,7 @@ import Foundation
 ///   or mark) are counted; each keyed `C` takes one off. A keyed `A` sets `isAtPrompt` only when
 ///   none is left and no text follows the last line end, then starts the count afresh: a line
 ///   that a program read itself (a `sudo` password, vim's `:wq`, a here-doc line, newlines of a
-///   bracketed paste) blocks at most the prompt after it. Ctrl-C drops the count and the text
+///   bracketed paste) blocks the prompt after it, and the next one waits the longer delay below. Ctrl-C drops the count and the text
 ///   (the terminal flushes its input on an interrupt); Ctrl-U drops the text only.
 /// - A shell without command marks (bash before 4.4 has no `PS0`): after the user's first line
 ///   `isAtPrompt` is never set, as a line typed ahead could not be told from an idle prompt.
@@ -26,9 +26,10 @@ import Foundation
 ///   not `PS0` prints keyed `A`s and no `C`s.
 /// - `canTypeCommand` also waits `settleDelay` after the prompt: a line typed ahead is read at
 ///   once, and its `C` follows the `A` within that time. After a keyed `A` that dropped lines
-///   the user sent, it waits `typeAheadSettleDelay` instead, until the user sends another line:
-///   a further line typed ahead is read only once the prompt is drawn, which a slow prompt
-///   (a git status, a fish prompt) may delay.
+///   the user sent, it waits `typeAheadSettleDelay` instead, until the user sends a line begun
+///   at a settled prompt: a further line typed ahead is read only once the prompt is drawn, which a
+///   slow prompt (a git status, a fish prompt) may delay, and a line sent while others still wait
+///   is typed ahead too.
 public struct TerminalFolderTracker: Sendable {
     /// How long a prompt must stay quiet before a command may be typed into it.
     public static let settleDelay: Duration = .milliseconds(300)
@@ -59,9 +60,12 @@ public struct TerminalFolderTracker: Sendable {
     /// Lines Hostdeck itself wrote that wait behind the setup line: the first keyed prompt
     /// drops them without suspecting the user's type-ahead.
     private var openingLines: Int
-    /// A prompt mark dropped lines the user sent, and the user has sent no line since: the
-    /// prompt must stay quiet for `typeAheadSettleDelay`.
+    /// A prompt mark dropped lines the user sent, and the user has sent no line begun at an idle
+    /// prompt since: the prompt must stay quiet for `typeAheadSettleDelay`.
     private var droppedTypeAhead = false
+    /// The line being typed was begun at a settled prompt (`canTypeCommand`): no line typed ahead
+    /// waits before it.
+    private var lineBegunAtPrompt = false
 
     /// `pendingLines`: lines Hostdeck wrote that the shell reads after its first keyed prompt
     /// (the opening `cd`, behind the setup line). `clock`: the time source for `settleDelay`.
@@ -108,6 +112,7 @@ public struct TerminalFolderTracker: Sendable {
     /// The user typed or pasted `bytes` into the terminal: the shell is no longer known to wait
     /// at its prompt, and each non-empty line counts (type-ahead).
     public mutating func userTyped(_ bytes: some Sequence<UInt8>) {
+        if canTypeCommand { lineBegunAtPrompt = true }
         isAtPrompt = false
         for byte in bytes {
             switch byte {
@@ -115,18 +120,21 @@ public struct TerminalFolderTracker: Sendable {
                 if lineHasText {
                     pendingLines += 1
                     userSentLine = true
-                    droppedTypeAhead = false
+                    if lineBegunAtPrompt { droppedTypeAhead = false }
                 }
                 lineHasText = false
                 textOnLine = false
+                lineBegunAtPrompt = false
             case 0x03:  // Ctrl-C: the terminal flushes its input
                 pendingLines = 0
                 openingLines = 0
                 lineHasText = false
                 textOnLine = false
+                lineBegunAtPrompt = false
             case 0x15:  // Ctrl-U: clears the line being typed
                 lineHasText = false
                 textOnLine = false
+                lineBegunAtPrompt = false
             default:
                 lineHasText = true
                 textOnLine = true
@@ -163,12 +171,14 @@ public struct TerminalFolderTracker: Sendable {
             pendingLines = 0
             openingLines = 0
             lineHasText = false
+            lineBegunAtPrompt = false
         case "C":
             isAtPrompt = false
             guard keyed else { return }
             pendingLines = max(pendingLines - 1, 0)
             openingLines = max(openingLines - 1, 0)
             lineHasText = false
+            lineBegunAtPrompt = false
             sawCommandMark = true
         default:
             break

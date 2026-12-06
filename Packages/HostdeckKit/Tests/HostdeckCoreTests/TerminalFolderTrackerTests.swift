@@ -176,7 +176,8 @@ final class ManualClock: @unchecked Sendable {
         #expect(!tracker.isAtPrompt)
     }
 
-    /// A line read by the program, not the shell, blocks only the prompt after it.
+    /// A line read by the program, not the shell, blocks the prompt after it; the next prompt waits
+    /// `typeAheadSettleDelay`, and a command sent at an idle prompt brings back `settleDelay`.
     @Test func sudoPasswordBlocksOnlyOnePrompt() {
         let clock = ManualClock()
         var tracker = TerminalFolderTracker(token: token, clock: { clock.now })
@@ -186,17 +187,20 @@ final class ManualClock: @unchecked Sendable {
         typed(&tracker, "password\r") // read by `sudo`
         prompt(&tracker)
         #expect(!tracker.isAtPrompt)
-        typed(&tracker, "ls\r")
+        typed(&tracker, "ls\r") // sent while the shell was not known to be idle
         command(&tracker)
         prompt(&tracker)
         #expect(tracker.isAtPrompt)
-        // The user's next command brings back the usual delay.
         clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(!tracker.canTypeCommand)
+        clock.advance(TerminalFolderTracker.typeAheadSettleDelay)
         #expect(tracker.canTypeCommand)
+        // A command sent at this idle prompt brings back the usual delay.
         typed(&tracker, "pwd\r")
         command(&tracker)
         prompt(&tracker)
-        #expect(tracker.isAtPrompt)
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(tracker.canTypeCommand)
     }
 
     /// A line typed ahead is read as soon as the prompt is drawn: its command mark follows the
@@ -247,7 +251,7 @@ final class ManualClock: @unchecked Sendable {
         typed(&tracker, "exit\r")
         command(&tracker)
         prompt(&tracker)
-        clock.advance(TerminalFolderTracker.settleDelay)
+        clock.advance(TerminalFolderTracker.typeAheadSettleDelay)
         #expect(tracker.canTypeCommand)
     }
 
@@ -277,7 +281,32 @@ final class ManualClock: @unchecked Sendable {
         #expect(tracker.canTypeCommand)
     }
 
-    /// Bracketed paste: the shell puts the pasted newlines into its edit buffer, yet each counts.
+    /// A line sent while lines typed ahead still wait is itself typed ahead: it keeps the longer
+    /// quiet, which only a line begun at a settled prompt ends.
+    @Test func lineTypedWhileLinesWaitKeepsLongerQuiet() {
+        let clock = ManualClock()
+        var tracker = TerminalFolderTracker(token: token, clock: { clock.now })
+        prompt(&tracker)
+        typed(&tracker, "sleep 5\r")
+        command(&tracker)
+        typed(&tracker, "true\rvim notes\r") // typed ahead while `sleep` runs
+        prompt(&tracker) // after `sleep`: reads `true`
+        typed(&tracker, "ls\r") // still typed ahead: `vim notes` and `ls` wait
+        command(&tracker)
+        prompt(&tracker) // after `true`: `vim notes` is read once this prompt is drawn
+        clock.advance(.milliseconds(400))
+        #expect(!tracker.canTypeCommand)
+        clock.advance(.seconds(2))
+        #expect(tracker.canTypeCommand)
+        // A line typed key by key at the settled prompt brings back the usual delay.
+        for key in ["p", "w", "d", "\r"] { typed(&tracker, key) }
+        command(&tracker)
+        prompt(&tracker)
+        clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(tracker.canTypeCommand)
+    }
+
+    /// Bracketed paste:the shell puts the pasted newlines into its edit buffer, yet each counts.
     @Test func bracketedPasteNewlinesSelfHeal() {
         var tracker = TerminalFolderTracker(token: token)
         prompt(&tracker)

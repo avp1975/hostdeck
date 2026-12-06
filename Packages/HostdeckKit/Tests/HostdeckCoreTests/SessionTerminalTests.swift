@@ -615,10 +615,13 @@ import Testing
         session.noteTerminalInput(Array("ls\r".utf8))
         session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))
         Self.settledPrompt(session, token, clock)
+        #expect(!session.canTypeIntoTerminal)  // more lines might still wait
+        clock.advance(TerminalFolderTracker.typeAheadSettleDelay)
         #expect(session.canTypeIntoTerminal)
     }
 
-    /// A `sudo` password is read by `sudo`, not the shell: it blocks only the prompt after it.
+    /// A `sudo` password is read by `sudo`, not the shell: it blocks the prompt after it, and the
+    /// next prompt waits `typeAheadSettleDelay`.
     @Test func sudoPasswordBlocksOnlyOnePrompt() async throws {
         let factory = FakeConnectionFactory()
         factory.loginShell = "/bin/bash"
@@ -643,6 +646,8 @@ import Testing
         session.noteTerminalOSC(code: 133, payload: Self.mark(token))
         #expect(!session.typeCdIntoTerminal("/srv"))  // not settled yet
         clock.advance(TerminalFolderTracker.settleDelay)
+        #expect(!session.typeCdIntoTerminal("/srv"))  // `ls` might have been typed ahead
+        clock.advance(TerminalFolderTracker.typeAheadSettleDelay)
         #expect(session.typeCdIntoTerminal("/srv"))
         #expect(await waitUntil { shell.writes.count == 2 })
         #expect(shell.writtenText == opening + " cd -- '/srv'\r")
