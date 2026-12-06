@@ -57,9 +57,10 @@ final class RunningForward {
 ///
 /// A port is claimed for the tab in `SessionManager` before it is bound: another tab of the same
 /// server shows the rule as `.activeElsewhere` instead. The claim is kept while the connection is
-/// lost (the restart after the reconnect gets the port back) and released, once the port is
-/// free, when no rule of the tab wants it any more (switched off, changed to another port,
-/// removed, failed to start) or the tab closes.
+/// lost and an automatic attempt is to come (the restart after the reconnect gets the port back)
+/// and released, once the port is free, when no rule of the tab wants it any more (switched off,
+/// changed to another port, removed, failed to start), when the tab stays down with no automatic
+/// attempt left, or when the tab closes.
 extension Session {
     /// Replaces the tab's rules (the saved server's were edited): new rules that start on connect
     /// start, removed ones close, changed ones restart with their new values. A changed rule keeps
@@ -135,6 +136,19 @@ extension Session {
         for status in forwards { retireForward(status.rule, releasingClaim: false) }
         for index in forwards.indices where forwards[index].state != .activeElsewhere {
             forwards[index].state = .off
+        }
+    }
+
+    /// The tab stays down with no automatic attempt to come (the schedule ran out, automatic
+    /// reconnects are off, a manual attempt failed): once its listeners have closed, every port it
+    /// claimed is released, so other tabs of the server may run them. Nothing is released if the
+    /// tab is connecting or connected again by then; a later connect claims the ports anew.
+    func releaseForwardClaims() {
+        let closes = forwardCloses
+        Task { [weak self] in
+            await closes?.value
+            guard let self, !self.isClosed, self.state != .connected, self.state != .connecting else { return }
+            self.manager?.releaseForwardPorts(session: self.id)
         }
     }
 

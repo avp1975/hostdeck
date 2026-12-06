@@ -559,15 +559,18 @@ final class AppModel {
     }
 
     /// "Edit Server…" on a session's error screen. A quick-connect server is offered
-    /// for saving as a new one.
+    /// for saving as a new one, with the forwards added in the tab ("Add Forward…"), which
+    /// would otherwise be dropped when the saved rules replace the tab's.
     func editServer(from session: Session) {
         guard canEditCatalog, !isPresentingSheet else { return }
         if let saved = tree.server(session.server.id) {
             sheet = .editor(EditorRequest(
                 server: saved, parent: tree.parentID(of: saved.id), isNew: false, replacingSession: session.id))
         } else {
+            var server = session.server
+            server.portForwards = session.forwards.map(\.rule)
             sheet = .editor(EditorRequest(
-                server: session.server, parent: nil, isNew: true, replacingSession: session.id))
+                server: server, parent: nil, isNew: true, replacingSession: session.id))
         }
     }
 

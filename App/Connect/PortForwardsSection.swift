@@ -57,7 +57,8 @@ struct ForwardDraft: Identifiable, Equatable {
 
 /// The server form's "Port Forwarding" section (SFTP only): rows `local port → host : port`
 /// with "Start on connect", added with "Add Forward" and removed with −. What is wrong with
-/// the rows is shown under them; the form does not save until it is fixed.
+/// the rows whose ports are both typed is shown under them (a row being filled in is not an
+/// error yet); the form does not save while any row is incomplete or wrong.
 struct PortForwardsSection: View {
     @Binding var drafts: [ForwardDraft]
 
@@ -117,5 +118,5 @@ struct PortForwardsSection: View {
         }
     }
 
-    private var problem: String? { ForwardDraft.problem(drafts.map(\.rule)) }
+    private var problem: String? { ForwardDraft.problem(drafts.filter(\.hasBothPorts).map(\.rule)) }
 }

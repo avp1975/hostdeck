@@ -430,7 +430,7 @@ public final class Session: Identifiable {
         guard !isClosed, state != .connecting, state != .connected else { return }
         autoReconnectTask?.cancel()
         autoReconnectTask = nil
-        _ = await runConnect(interactive: true)
+        if await runConnect(interactive: true) != .connected { releaseForwardClaims() }
     }
 
     /// Starts an attempt (state becomes `.connecting` synchronously) and waits for it.
@@ -616,21 +616,32 @@ public final class Session: Identifiable {
     /// they never ask for secrets. They stop when the tab is closed, auto-reconnect is
     /// disallowed, or the tab is no longer `.disconnected` at an attempt's time (a manual
     /// reconnect cancels the waiting ones).
+    ///
+    /// When no attempt is left (none allowed, disallowed meanwhile, or the schedule ran out) the
+    /// tab's forwarded ports are released (`releaseForwardClaims`).
     private func scheduleAutoReconnect() {
-        guard allowsAutoReconnect, let manager else { return }
+        guard allowsAutoReconnect, let manager else {
+            releaseForwardClaims()
+            return
+        }
         let schedule = manager.autoReconnectSchedule, wait = manager.autoReconnectWait
         autoReconnectTask?.cancel()
         let dropped = ContinuousClock.now
         autoReconnectTask = Task { [weak self] in
             for time in schedule {
                 do { try await wait(time, dropped) } catch { return }
-                guard let self, !Task.isCancelled, !self.isClosed, self.allowsAutoReconnect,
-                      self.state == .disconnected else { return }
+                guard let self, !Task.isCancelled, !self.isClosed, self.state == .disconnected else { return }
+                guard self.allowsAutoReconnect else {
+                    self.releaseForwardClaims()
+                    return
+                }
                 if await self.runConnect(interactive: false) == .connected {
                     self.connectionRestoredCount += 1
                     return
                 }
             }
+            guard let self, !Task.isCancelled else { return }
+            self.releaseForwardClaims()
         }
     }
 

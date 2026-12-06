@@ -379,7 +379,7 @@ public final class SessionManager {
         announceRelease(key, by: session)
     }
 
-    /// Releases every claim of tab `session` (it closed; its listeners are closed).
+    /// Releases every claim of tab `session` (it closed or stays down; its listeners are closed).
     func releaseForwardPorts(session: UUID) {
         for (key, owner) in forwardClaims where owner == session {
             forwardClaims[key] = nil

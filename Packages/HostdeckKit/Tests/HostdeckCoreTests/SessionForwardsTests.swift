@@ -237,6 +237,80 @@ import Testing
         #expect(factory.connections[2].forwardCalls.count == 1)
     }
 
+    /// A tab that stays down with no automatic attempt left (the schedule ran out, automatic
+    /// reconnects are off, or a manual attempt failed) gives its ports up: another tab of the
+    /// server may run them. Its own reconnect later claims them again, unless taken meanwhile.
+    @Test func tabLeftDownReleasesItsPorts() async throws {
+        let shortBackoff: [Duration] = [.milliseconds(10), .milliseconds(20), .milliseconds(30)]
+        // The schedule runs out.
+        do {
+            let factory = FakeConnectionFactory()
+            factory.script(.succeed, .succeed)
+            let manager = makeManager(factory, autoReconnectDelay: .milliseconds(10), autoReconnectBackoff: shortBackoff)
+            let saved = server(forwards: [db])
+            await manager.connect(saved, forceNew: false)
+            let first = try #require(manager.sessions.first)
+            #expect(await waitUntil { state(first, db) == .active(connections: 0) })
+            await manager.connect(saved, forceNew: true)
+            let second = try #require(manager.sessions.last)
+            #expect(await waitUntil { state(second, db) == .activeElsewhere })
+
+            factory.fallback = .fail(.hostUnreachable("k.example"))
+            factory.connections[0].simulateDisconnect()
+            #expect(await waitUntil { factory.connectCount == 5 })
+            #expect(await waitUntil { state(second, db) == .off })
+            #expect(manager.forwardPortOwner(13306, serverID: saved.id) == nil)
+            #expect(first.state == .disconnected)
+            second.setForward(db.id, enabled: true)
+            #expect(await waitUntil { state(second, db) == .active(connections: 0) })
+
+            // The first tab comes back: the port is the second tab's now.
+            factory.script(.succeed)
+            await first.reconnect()
+            #expect(first.state == .connected)
+            #expect(await waitUntil { state(first, db) == .activeElsewhere })
+        }
+        // Automatic reconnects are off: the drop alone leaves the tab down.
+        do {
+            let factory = FakeConnectionFactory()
+            let manager = makeManager(factory, autoReconnectDelay: .zero)
+            let saved = server(forwards: [db])
+            await manager.connect(saved, forceNew: false)
+            let first = try #require(manager.sessions.first)
+            #expect(await waitUntil { state(first, db) == .active(connections: 0) })
+            first.allowsAutoReconnect = false
+            factory.lastConnection?.simulateDisconnect()
+            #expect(await waitUntil { manager.forwardPortOwner(13306, serverID: saved.id) == nil })
+            #expect(factory.ports.bound.isEmpty)
+
+            // Back with nobody else on the port: it starts again.
+            await first.reconnect()
+            #expect(await waitUntil { state(first, db) == .active(connections: 0) })
+            #expect(manager.forwardPortOwner(13306, serverID: saved.id) == first.id)
+        }
+        // A manual attempt fails during the automatic schedule's wait: the tab is down (failed).
+        do {
+            let factory = FakeConnectionFactory()
+            factory.script(.succeed, .fail(.hostUnreachable("k.example")))
+            let manager = makeManager(factory)  // the automatic attempt is a minute away
+            let saved = server(forwards: [db])
+            await manager.connect(saved, forceNew: false)
+            let first = try #require(manager.sessions.first)
+            #expect(await waitUntil { state(first, db) == .active(connections: 0) })
+            factory.lastConnection?.simulateDisconnect()
+            #expect(await waitUntil { first.state == .disconnected })
+            // Waiting for the automatic attempt: the claim is kept for it.
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(manager.forwardPortOwner(13306, serverID: saved.id) == first.id)
+            await first.reconnect()
+            guard case .failed = first.state else {
+                Issue.record("expected .failed, got \(first.state)")
+                return
+            }
+            #expect(await waitUntil { manager.forwardPortOwner(13306, serverID: saved.id) == nil })
+        }
+    }
+
     @Test func ruleChangeKeepsTheClaim() async throws {
         let factory = FakeConnectionFactory()
         factory.ports.closeDelay = .milliseconds(100)
