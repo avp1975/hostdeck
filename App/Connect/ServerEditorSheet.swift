@@ -180,8 +180,12 @@ struct ServerEditorSheet: View {
             // The look of the Settings window; the sheet's own background shows through, so the
             // title and the buttons sit on the same surface as the sections.
             .formStyle(.grouped)
-            .scrollDisabled(true)
             .scrollContentBackground(.hidden)
+            // The form is as tall as its content (the sheet's natural size) until that no longer
+            // fits on the screen, say with many port forwards: then it scrolls, and Cancel/Save
+            // stay visible under it.
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: Self.maxFormHeight)
             HStack {
                 Spacer()
                 Button("Cancel") { model.sheet = nil }
@@ -217,6 +221,11 @@ struct ServerEditorSheet: View {
     }
 
     // MARK: Values
+
+    /// The screen's height without the window's toolbar, the sheet's title and its buttons.
+    private static var maxFormHeight: CGFloat {
+        max(320, (NSScreen.main?.visibleFrame.height ?? 800) - 220)
+    }
 
     private func trimmed(_ s: String) -> String {
         s.trimmingCharacters(in: .whitespacesAndNewlines)

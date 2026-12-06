@@ -6,6 +6,7 @@ import SwiftUI
 /// now (just "⇄" while the tab has no rules). A click opens the list.
 struct ForwardsIndicator: View {
     let session: Session
+    @Environment(AppModel.self) private var model
     @State private var isShowingList = false
 
     var body: some View {
@@ -24,6 +25,7 @@ struct ForwardsIndicator: View {
         .accessibilityValue(session.forwards.isEmpty ? Text(verbatim: "") : Text(verbatim: "\(active)"))
         .popover(isPresented: $isShowingList, arrowEdge: .bottom) {
             ForwardsList(session: session)
+                .environment(model)
         }
     }
 }
@@ -51,14 +53,19 @@ struct ForwardsList: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44)
             } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(session.forwards) { status in
-                        ForwardRow(session: session, status: status)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(session.forwards) { status in
+                            ForwardRow(session: session, status: status)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                        }
                     }
+                    .padding(.vertical, 4)
                 }
-                .padding(.vertical, 4)
+                // As tall as the rules, up to the height where it starts to scroll.
+                .frame(maxHeight: 360)
+                .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             if adding != nil {
