@@ -30,6 +30,11 @@ struct Stand {
     /// Password user with `PermitTTY no` (set up by docker/sshd/custom-cont-init.d/10-hostdeck.sh).
     let sftpOnlyUser = itEnv["HOSTDECK_IT_SFTPONLY_USER"] ?? "sftponly"
     let sftpOnlyPassword = "secret"
+    /// In sudoers with its password (its login password); signs in with the stand's keys too.
+    let sudoUser = itEnv["HOSTDECK_IT_SUDO_USER"] ?? "sudoer"
+    let sudoPassword = itEnv["HOSTDECK_IT_SUDO_PASSWORD"] ?? "sudopass"
+    /// In sudoers with `NOPASSWD: ALL`; signs in with the stand's keys too.
+    let nopasswdUser = itEnv["HOSTDECK_IT_NOPASSWD_USER"] ?? "nopasswd"
     /// The second sshd, reachable only from inside the stand's network (a jump server's target);
     /// same users and keys. Its host name is also its container's `hostname`.
     let innerHost = itEnv["HOSTDECK_IT_INNER_HOST"] ?? "hostdeck-it-sshd-inner"

@@ -1,11 +1,21 @@
 #!/bin/sh
-# Hostdeck integration-test setup: sftp-only user without TTY. Idempotent.
+# Hostdeck integration-test setup: sftp-only user without TTY, two sudo users. Idempotent.
 set -eu
 
 if ! id sftponly >/dev/null 2>&1; then
     adduser -D -s /bin/sh sftponly
 fi
 echo "sftponly:secret" | chpasswd
+
+# sudo users, signing in like tester (password or the stand's keys) with /bin/sh: sudoer gives
+# its own password to sudo, nopasswd needs none. sftponly gets no sudo.
+for U in sudoer nopasswd; do
+    id "$U" >/dev/null 2>&1 || adduser -D -s /bin/sh "$U"
+done
+echo "sudoer:sudopass" | chpasswd
+echo "nopasswd:secret" | chpasswd
+printf '%s\n' 'sudoer ALL=(ALL:ALL) ALL' 'nopasswd ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/hostdeck
+chmod 440 /etc/sudoers.d/hostdeck
 
 CONF=/config/sshd/sshd_config
 mkdir -p /config/sshd
@@ -41,4 +51,15 @@ if [ -f /keys/authorized_keys.pub ]; then
     chown -R 1000:1000 /config/.ssh
     chmod 700 /config/.ssh
     chmod 600 "$AUTH"
+fi
+
+# The sudo users' keys: the same set, in their own homes.
+if [ -f /keys/authorized_keys.pub ]; then
+    for U in sudoer nopasswd; do
+        mkdir -p "/home/$U/.ssh"
+        cp /keys/authorized_keys.pub "/home/$U/.ssh/authorized_keys"
+        chown -R "$U:$U" "/home/$U/.ssh"
+        chmod 700 "/home/$U/.ssh"
+        chmod 600 "/home/$U/.ssh/authorized_keys"
+    done
 fi

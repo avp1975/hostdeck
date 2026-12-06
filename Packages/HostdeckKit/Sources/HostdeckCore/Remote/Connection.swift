@@ -13,6 +13,19 @@ public struct Credentials: Sendable {
     }
 }
 
+/// How a server command ended: its exit status and everything it wrote.
+public struct CommandResult: Sendable, Equatable {
+    public var exitStatus: Int
+    public var stdout: [UInt8]
+    public var stderr: [UInt8]
+
+    public init(exitStatus: Int, stdout: [UInt8], stderr: [UInt8]) {
+        self.exitStatus = exitStatus
+        self.stdout = stdout
+        self.stderr = stderr
+    }
+}
+
 /// Called only for `.unknown` and `.mismatch`.
 public typealias HostKeyDecision = @Sendable (HostKeyCheck, HostKey) async -> Bool
 
@@ -29,6 +42,13 @@ public protocol RemoteConnection: AnyObject, Sendable {
     func openShell(cols: Int, rows: Int) async throws(RemoteError) -> RemoteShell
     /// Runs `command` in its own session channel and returns its standard output.
     func runCommand(_ command: String) async throws(RemoteError) -> String
+    /// Runs `command` in its own session channel, writes `input` to its standard input and then
+    /// closes it (end of input), and returns its exit status with standard output and standard
+    /// error kept apart. A non-zero exit status is a result, not an error. Throws `.timeout` when
+    /// the command does not end within `timeout`, `.connectionLost` when the connection is gone,
+    /// and `.other` when the server refuses the command or it writes too much. Neither the
+    /// input nor the output ever appears in an error.
+    func runCommand(_ command: String, input: [UInt8], timeout: Duration) async throws(RemoteError) -> CommandResult
     /// One light request that the server must answer (keeps an idle connection alive and tells
     /// a dead one apart). Throws `.timeout` when the server does not answer in time.
     func keepAlive() async throws(RemoteError)
@@ -48,6 +68,11 @@ extension RemoteConnection {
 
     /// Connections without commands (FTP) refuse, as they refuse a terminal.
     public func runCommand(_ command: String) async throws(RemoteError) -> String {
+        throw .shellUnavailable(reason: ServerProtocol.terminalUnsupportedReason)
+    }
+
+    public func runCommand(_ command: String, input: [UInt8],
+                           timeout: Duration) async throws(RemoteError) -> CommandResult {
         throw .shellUnavailable(reason: ServerProtocol.terminalUnsupportedReason)
     }
 }

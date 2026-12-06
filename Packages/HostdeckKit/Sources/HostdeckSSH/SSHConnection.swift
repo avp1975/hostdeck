@@ -414,6 +414,18 @@ public final class SSHConnection: RemoteConnection {
         }
     }
 
+    /// The most `runCommand(_:input:timeout:)` takes from each of standard output and standard
+    /// error, in bytes; more is an error.
+    public static let commandOutputLimit = 1 << 20
+
+    /// Runs `command` (`exec`, no PTY) in its own session channel on this connection's event
+    /// loop; see `SSHCommand`.
+    public func runCommand(_ command: String, input: [UInt8],
+                           timeout: Duration) async throws(RemoteError) -> CommandResult {
+        try await SSHCommand.run(command, input: input, on: channel, timeout: timeout,
+                                 outputLimit: Self.commandOutputLimit, keeping: dedicatedLoop)
+    }
+
     /// How long `keepAlive` waits for the server's answer.
     public static let keepAliveTimeout: Duration = .seconds(15)
 

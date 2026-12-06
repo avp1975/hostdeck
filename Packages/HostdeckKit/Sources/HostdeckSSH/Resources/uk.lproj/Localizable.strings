@@ -11,6 +11,7 @@
 "SFTP error (%@): %@." = "Помилка SFTP (%@): %@.";
 "The ECDSA curve %@ is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521." = "Крива ECDSA %@ не підтримується. Використайте ed25519, RSA або ECDSA з кривою nistp256, nistp384 чи nistp521.";
 "The SSH agent listed a key that could not be read." = "SSH-агент надав ключ, який не вдалося прочитати.";
+"The command wrote too much output (more than 1 MB)." = "Команда вивела забагато даних (понад 1 МБ).";
 "The file %@ does not look like an SSH private key." = "Файл %@ не схожий на приватний ключ SSH.";
 "The file %@ is already closed." = "Файл %@ уже закрито.";
 "The key encryption “%@” is not supported. Re-encrypt the key: ssh-keygen -p -f <file>." = "Шифрування ключа «%@» не підтримується. Зашифруйте ключ повторно: ssh-keygen -p -f <файл>.";
@@ -18,6 +19,7 @@
 "The server did not open an SFTP session." = "Сервер не відкрив сеанс SFTP.";
 "The server did not run the command." = "Сервер не виконав команду.";
 "The server does not allow connections through it (AllowTcpForwarding)." = "Сервер не дозволяє з’єднань через себе (AllowTcpForwarding).";
+"The server refused to run the command." = "Сервер відмовився виконати команду.";
 "The terminal session has ended." = "Сеанс термінала завершено.";
 "pseudo-terminal (PTY) allocation is not allowed" = "виділення псевдотермінала (PTY) заборонено";
 "starting a shell is not allowed" = "запуск оболонки заборонено";

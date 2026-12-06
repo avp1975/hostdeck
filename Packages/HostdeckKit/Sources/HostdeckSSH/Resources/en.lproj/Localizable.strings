@@ -11,6 +11,7 @@
 "SFTP error (%@): %@." = "SFTP error (%@): %@.";
 "The ECDSA curve %@ is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521." = "The ECDSA curve %@ is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521.";
 "The SSH agent listed a key that could not be read." = "The SSH agent listed a key that could not be read.";
+"The command wrote too much output (more than 1 MB)." = "The command wrote too much output (more than 1 MB).";
 "The file %@ does not look like an SSH private key." = "The file %@ does not look like an SSH private key.";
 "The file %@ is already closed." = "The file %@ is already closed.";
 "The key encryption “%@” is not supported. Re-encrypt the key: ssh-keygen -p -f <file>." = "The key encryption “%@” is not supported. Re-encrypt the key: ssh-keygen -p -f <file>.";
@@ -18,6 +19,7 @@
 "The server did not open an SFTP session." = "The server did not open an SFTP session.";
 "The server did not run the command." = "The server did not run the command.";
 "The server does not allow connections through it (AllowTcpForwarding)." = "The server does not allow connections through it (AllowTcpForwarding).";
+"The server refused to run the command." = "The server refused to run the command.";
 "The terminal session has ended." = "The terminal session has ended.";
 "pseudo-terminal (PTY) allocation is not allowed" = "pseudo-terminal (PTY) allocation is not allowed";
 "starting a shell is not allowed" = "starting a shell is not allowed";
