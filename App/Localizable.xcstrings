@@ -491,6 +491,16 @@
         }
       }
     },
+    "Appearance" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оформлення"
+          }
+        }
+      }
+    },
     "Application" : {
       "localizations" : {
         "uk" : {
@@ -1109,6 +1119,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Інший…"
+          }
+        }
+      }
+    },
+    "Dark" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Темне"
           }
         }
       }
@@ -1841,6 +1861,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Залиште поле порожнім, щоб не змінювати збережений пароль."
+          }
+        }
+      }
+    },
+    "Light" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Світле"
           }
         }
       }

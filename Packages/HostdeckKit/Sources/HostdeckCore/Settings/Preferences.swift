@@ -26,6 +26,10 @@ public final class Preferences {
 
     @ObservationIgnored private let defaults: UserDefaults
 
+    /// The look of every window; `.system` follows macOS.
+    public var appearance: AppAppearance {
+        didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) }
+    }
     public var showHiddenFiles: Bool {
         didSet { defaults.set(showHiddenFiles, forKey: Key.showHiddenFiles) }
     }
@@ -113,6 +117,7 @@ public final class Preferences {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        appearance = defaults.string(forKey: Key.appearance).flatMap(AppAppearance.init(rawValue:)) ?? .system
         showHiddenFiles = defaults.bool(forKey: Key.showHiddenFiles)
         Self.migrateLegacyConflictAction(in: defaults)
         conflictActionDownload = Self.conflict(Key.conflictActionDownload, in: defaults)
@@ -158,6 +163,7 @@ public final class Preferences {
     }
 
     private enum Key {
+        static let appearance = "settings.appearance"
         static let showHiddenFiles = "settings.showHiddenFiles"
         static let legacyConflictAction = "settings.conflictAction"
         static let conflictActionDownload = "settings.conflictAction.download"

@@ -1,4 +1,5 @@
 import AppKit
+import HostdeckCore
 import SwiftUI
 
 struct GeneralSettingsView: View {
@@ -12,6 +13,12 @@ struct GeneralSettingsView: View {
     var body: some View {
         @Bindable var preferences = model.preferences
         Form {
+            Picker("Appearance", selection: $preferences.appearance) {
+                Text("System").tag(AppAppearance.system)
+                Text("Light").tag(AppAppearance.light)
+                Text("Dark").tag(AppAppearance.dark)
+            }
+            .pickerStyle(.segmented)
             Toggle("Show hidden files in new connections", isOn: $preferences.showHiddenFiles)
             editorPicker
             Toggle("Check for updates automatically", isOn: $updates.automatic)

@@ -27,6 +27,27 @@ import Testing
         }
     }
 
+    @Test func appearanceDefaultsToSystem() {
+        withSuite { suite, _ in
+            #expect(Preferences(defaults: suite).appearance == .system)
+        }
+    }
+
+    @Test func appearanceRoundTrips() {
+        withSuite { suite, _ in
+            Preferences(defaults: suite).appearance = .dark
+            #expect(suite.string(forKey: "settings.appearance") == "dark")
+            #expect(Preferences(defaults: suite).appearance == .dark)
+        }
+    }
+
+    @Test func unknownAppearanceFallsBack() {
+        withSuite { suite, _ in
+            suite.set("sepia", forKey: "settings.appearance")
+            #expect(Preferences(defaults: suite).appearance == .system)
+        }
+    }
+
     @Test func persistsAcrossInstances() {
         withSuite { suite, _ in
             let p = Preferences(defaults: suite)

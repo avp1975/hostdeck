@@ -1,10 +1,36 @@
 import AppKit
+import HostdeckCore
 
 /// Owns the app model and asks before quitting while transfers run.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     let updates = UpdateController()
+
+    /// The observation of the preference is armed once; it re-arms itself after each change.
+    private var observesAppearance = false
+
+    override init() {
+        super.init()
+        applyAppearance()
+    }
+
+    /// Sets the app-wide look from the preference and re-arms itself for the next change, so every
+    /// window, sheet, editor and terminal follows at once, with or without a window open.
+    private func applyAppearance() {
+        guard NSApp != nil else { return }
+        observesAppearance = true
+        let choice = withObservationTracking {
+            model.preferences.appearance
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.applyAppearance() }
+        }
+        NSApp.appearance = switch choice {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
 
     /// Set once quitting is decided; a second ⌘Q meanwhile neither asks nor replies again.
     private var isTerminating = false
@@ -16,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var externalEditsReviewed = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if !observesAppearance { applyAppearance() }
         updates.start()
     }
 
