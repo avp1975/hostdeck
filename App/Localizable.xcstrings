@@ -4299,6 +4299,16 @@
         }
       }
     },
+    "Type the owner or group to apply it inside folders." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введіть власника або групу, щоб застосувати їх до вмісту папок."
+          }
+        }
+      }
+    },
     "Unchanged" : {
       "localizations" : {
         "uk" : {

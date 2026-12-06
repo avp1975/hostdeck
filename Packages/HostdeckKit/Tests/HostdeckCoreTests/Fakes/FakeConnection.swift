@@ -515,6 +515,7 @@ final class FakeFileSystem: RemoteFileSystem {
         var umask: UInt16 = 0
         var openDelays: [String: Duration] = [:]
         var disconnected = false
+        var refusesClosedFolders = false
     }
 
     let user: String
@@ -560,6 +561,13 @@ final class FakeFileSystem: RemoteFileSystem {
     var ignoresCancellation: Bool {
         get { state.withLock { $0.ignoresCancellation } }
         set { state.withLock { $0.ignoresCancellation = newValue } }
+    }
+
+    /// When true, listing a folder whose own mode (in its parent's listing) lacks the owner's read
+    /// or search bit is refused, as a server refuses its owner.
+    var refusesClosedFolders: Bool {
+        get { state.withLock { $0.refusesClosedFolders } }
+        set { state.withLock { $0.refusesClosedFolders = newValue } }
     }
 
     func setDelay(_ op: Op, _ path: String, _ delay: Duration?) {
@@ -615,6 +623,13 @@ final class FakeFileSystem: RemoteFileSystem {
 
     func list(_ path: String) async throws(RemoteError) -> [RemoteItem] {
         try await begin(.list, path)
+        let closed = state.withLock { s in
+            guard s.refusesClosedFolders,
+                  let mode = s.listings[RemotePath.parent(path)]?.first(where: { $0.path == path })?.permissions?.mode
+            else { return false }
+            return mode & 0o500 != 0o500
+        }
+        if closed { throw .permissionDenied(action: .list, path: path, user: user) }
         guard let items = listing(path) else { throw .notFound(path: path) }
         return items
     }

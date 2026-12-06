@@ -154,21 +154,29 @@ extension Session {
         if permissionWork {
             for item in targets {
                 if Task.isCancelled { throw .cancelled }
+                var mode: Permissions?
                 if let edit = run.edit {
                     if item.permissions == nil, edit.octal == nil {
                         run.failures.append(AttributeFailure(path: item.path, reason: .other(Self.unknownPermissionsMessage)))
                     } else {
                         let old = item.permissions ?? Permissions(mode: 0)
                         let new = edit.applied(to: old)
-                        if item.permissions == nil || new != old {
-                            guard try await run.setMode(item.path, new) else { return .needsSudo }
-                        }
+                        if item.permissions == nil || new != old { mode = new }
                     }
                 }
-                run.countOne()
-                if run.walks, item.kind == .directory {
+                let walks = run.walks && item.kind == .directory
+                // A folder is walked with the mode it has then (see `AttributeRun.walk`).
+                let modeAfterWalk = walks && mode.map(AttributeRun.closesFolder) == true
+                if let mode, !modeAfterWalk {
+                    guard try await run.setMode(item.path, mode) else { return .needsSudo }
+                }
+                if walks {
                     guard try await run.walk(item.path) else { return .needsSudo }
                 }
+                if let mode, modeAfterWalk {
+                    guard try await run.setMode(item.path, mode) else { return .needsSudo }
+                }
+                run.countOne()
             }
         }
         return run.failures.isEmpty ? .done : .partial(run.failures)
@@ -430,14 +438,16 @@ extension Session {
         "the password you type will not be visible",
     ]
 
-    /// The first telling line of a failed sudo command's error output: a tool's or sudo's own
-    /// line first, else the first line that is not sudo's lecture. Bounded; the password (only
-    /// ever on the input) is masked should it appear.
+    /// The first telling line of a failed sudo command's error output: a tool's line first (sudo
+    /// may warn before running the script, say about a host name it cannot resolve), then sudo's
+    /// own, else the first line that is not sudo's lecture. Bounded; the password (only ever on
+    /// the input) is masked should it appear.
     static func sudoFailureLine(_ errors: String, password: String?) -> String? {
         let lines = errors.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { line in !line.isEmpty && !sudoLecture.contains { line.contains($0) } }
-        let own = lines.first { line in ["chown:", "chgrp:", "chmod:", "find:", "sudo:"].contains { line.hasPrefix($0) } }
-        guard var line = own ?? lines.first else { return nil }
+        let tool = lines.first { line in ["chown:", "chgrp:", "chmod:", "find:"].contains { line.hasPrefix($0) } }
+        let sudo = lines.first { $0.hasPrefix("sudo:") }
+        guard var line = tool ?? sudo ?? lines.first else { return nil }
         if let password, !password.isEmpty { line = line.replacingOccurrences(of: password, with: "•••") }
         return line.count > 300 ? String(line.prefix(300)) + "…" : line
     }
@@ -510,9 +520,17 @@ private struct AttributeRun {
         }
     }
 
+    /// Whether `mode` takes the owner's read or search permission from a folder: its contents
+    /// could no longer be listed, so it is set only after them.
+    static func closesFolder(_ mode: Permissions) -> Bool {
+        mode.mode & 0o500 != 0o500
+    }
+
     /// The contents of `folder`, depth first, without following links: files get
-    /// `innerFileMode`, folders `innerFolderMode` (before their own contents are listed).
-    /// false when the server refused for lack of permission and sudo may help.
+    /// `innerFileMode`, folders `innerFolderMode`. A folder's mode is set before its contents are
+    /// listed (it may be what lets the owner in), unless it takes the owner's read or search
+    /// permission away (`closesFolder`): then after them. false when the server refused for lack
+    /// of permission and sudo may help.
     mutating func walk(_ folder: String) async throws(RemoteError) -> Bool {
         let entries: [RemoteItem]
         do {
@@ -529,11 +547,16 @@ private struct AttributeRun {
                 }
                 countOne()
             case .directory:
-                if let mode = change.innerFolderMode, entry.permissions != mode {
+                let mode = change.innerFolderMode.flatMap { entry.permissions != $0 ? $0 : nil }
+                let modeAfterWalk = mode.map(Self.closesFolder) == true
+                if let mode, !modeAfterWalk {
+                    guard try await setMode(entry.path, mode) else { return false }
+                }
+                guard try await walk(entry.path) else { return false }
+                if let mode, modeAfterWalk {
                     guard try await setMode(entry.path, mode) else { return false }
                 }
                 countOne()
-                guard try await walk(entry.path) else { return false }
             case .symlink, .other:
                 countOne()
             }

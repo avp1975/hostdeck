@@ -112,6 +112,36 @@ final class AttributesStandTests {
         }
     }
 
+    /// Folders: 644 takes the owner's search permission away: each folder gets it only after its
+    /// contents, else the walk would lock itself out. With sudo the same change goes through too.
+    @Test func folderModeWithoutSearchOnStand() async throws {
+        try await withSession { session, helper, base, _ in
+            let q = RemotePath.shellQuote
+            try await sh(helper, """
+                set -e; cd -- \(q(base))
+                mkdir -p top/sub/deep; : > top/sub/deep/f; chmod 755 top top/sub top/sub/deep; chmod 600 top/sub/deep/f
+                """)
+            try await session.refresh()
+            let top = try #require(session.items.first { $0.name == "top" })
+            var edit = PermissionsEdit(originals: [top.permissions])
+            edit.setOctalText("644")
+            let change = AttributeChange(permissions: edit, recursive: true, innerFolderMode: Permissions(mode: 0o644))
+            #expect(try await session.changeAttributes([top], change, progress: { _ in }) == .done)
+            #expect(try await asRoot("cd -- \(q(base)) && stat -c '%a %n' top top/sub top/sub/deep top/sub/deep/f") ==
+                    "644 top\n644 top/sub\n644 top/sub/deep\n600 top/sub/deep/f\n")
+        }
+        try await withSession(as: stand.nopasswdUser) { session, helper, base, _ in
+            let q = RemotePath.shellQuote
+            try await sh(helper, "set -e; cd -- \(q(base)); mkdir -p top/sub/deep; chmod 755 top top/sub top/sub/deep")
+            try await session.refresh()
+            let top = try #require(session.items.first { $0.name == "top" })
+            let change = AttributeChange(recursive: true, innerFolderMode: Permissions(mode: 0o644))
+            #expect(try await session.changeAttributesWithSudo([top], change, password: nil) == .done)
+            #expect(try await asRoot("cd -- \(q(base)) && stat -c '%a %n' top top/sub top/sub/deep") ==
+                    "755 top\n644 top/sub\n644 top/sub/deep\n")
+        }
+    }
+
     @Test func chgrpOwnGroupWithoutSudo() async throws {
         try await withSession { session, helper, base, _ in
             let q = RemotePath.shellQuote

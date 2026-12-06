@@ -107,6 +107,51 @@ import Testing
         #expect(!touched.contains { $0.contains("/d/ln") || $0.contains("/d/top/out") }, "\(touched)")
     }
 
+    /// A folder is listed with the mode it has while it is walked: a new mode that takes the
+    /// owner's read or search away (Folders: 644) is set after the folder's contents, one that
+    /// gives them (Folders: 755 over 600) before.
+    @Test func folderModesNeverLockTheWalkOut() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.refusesClosedFolders = true
+        let session = try await connected(factory, [Self.dir("/d/top", 0o755), Self.dir("/d/shut", 0o600)])
+        fs.setListing("/d/top", [Self.dir("/d/top/sub", 0o755), Self.file("/d/top/f", 0o644)])
+        fs.setListing("/d/top/sub", [Self.dir("/d/top/sub/deep", 0o755)])
+        fs.setListing("/d/top/sub/deep", [Self.file("/d/top/sub/deep/g", 0o644)])
+        fs.setListing("/d/shut", [Self.dir("/d/shut/in", 0o600)])
+        fs.setListing("/d/shut/in", [Self.file("/d/shut/in/h", 0o600)])
+
+        // Folders: 644, the selected folder too (typed octal value).
+        var closing = PermissionsEdit(originals: [Permissions(mode: 0o755)])
+        closing.setOctalText("644")
+        let closed = try await session.changeAttributes(
+            [try item(session, "/d/top")],
+            AttributeChange(permissions: closing, recursive: true, innerFolderMode: Permissions(mode: 0o644)),
+            progress: { _ in })
+        #expect(closed == .done)
+        #expect(mode(factory, "/d/top") == 0o644)
+        #expect(mode(factory, "/d/top/sub") == 0o644)
+        #expect(mode(factory, "/d/top/sub/deep") == 0o644)
+        #expect(mode(factory, "/d/top/f") == 0o644)
+        // Each folder after its contents.
+        #expect(fs.calls(.chmod) == ["chmod /d/top/sub/deep", "chmod /d/top/sub", "chmod /d/top"])
+
+        // Folders: 755 over folders that are closed now: each opens before it is listed.
+        var opening = PermissionsEdit(originals: [Permissions(mode: 0o600)])
+        opening.setOctalText("755")
+        fs.clearCalls()
+        let opened = try await session.changeAttributes(
+            [try item(session, "/d/shut")],
+            AttributeChange(permissions: opening, recursive: true, innerFileMode: Permissions(mode: 0o644),
+                            innerFolderMode: Permissions(mode: 0o755)),
+            progress: { _ in })
+        #expect(opened == .done)
+        #expect(mode(factory, "/d/shut") == 0o755)
+        #expect(mode(factory, "/d/shut/in") == 0o755)
+        #expect(mode(factory, "/d/shut/in/h") == 0o644)
+        #expect(fs.calls(.chmod) == ["chmod /d/shut", "chmod /d/shut/in", "chmod /d/shut/in/h"])
+    }
+
     @Test func recursionWithoutInnerModesDoesNotWalk() async throws {
         let factory = FakeConnectionFactory()
         let session = try await connected(factory, [Self.dir("/d/top", 0o755)])
@@ -549,6 +594,12 @@ import Testing
             // sudo ran the script (the password was right): the tools' first error, past the lecture.
             (Self.sudoAnswer(ran: true, 1, stderr: Self.lecture + "chown: invalid user: 'nosuch'\nchown: invalid user: 'nosuch'\n"),
              .failed("chown: invalid user: 'nosuch'"), true),
+            // sudo's own warnings (a host name it cannot resolve) come before the tools' lines,
+            // which tell what went wrong.
+            (Self.sudoAnswer(ran: true, 1, stderr: "sudo: unable to resolve host h: Name or service not known\nchown: invalid user: 'nosuch'\n"),
+             .failed("chown: invalid user: 'nosuch'"), true),
+            (Self.sudoAnswer(ran: true, 1, stderr: "sudo: unable to resolve host h: Name or service not known\n"),
+             .failed("sudo: unable to resolve host h: Name or service not known"), true),
             // A path that reads like a sudo message is still the tool's.
             (Self.sudoAnswer(ran: true, 1, stderr: notFound + "\n"), .failed(notFound), true),
             // Should the password ever show up in the error output, it is masked.

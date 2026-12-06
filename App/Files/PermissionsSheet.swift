@@ -181,6 +181,8 @@ struct PermissionsSheet: View {
             }
             if form.owner.isInvalid || form.group.isInvalid {
                 note("Enter a user or group name: letters, digits, _ . -", error: true)
+            } else if form.recursive, form.folderCount > 0, form.keepsPrefilledName {
+                note("Type the owner or group to apply it inside folders.")
             }
         }
     }
@@ -251,7 +253,7 @@ struct PermissionsSheet: View {
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
             .frame(height: 180)
-            if form.items.count > 1 || form.recursive {
+            if form.changedOthers(besides: failures) {
                 Text("The other items were changed.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -400,6 +402,18 @@ final class PermissionsForm {
 
     var user: String { session.server.user }
     var isRunning: Bool { phase == .applying || phase == .applyingWithSudo }
+
+    /// A prefilled owner or group is left as it was: it changes nothing, also not inside folders.
+    var keepsPrefilledName: Bool {
+        (!owner.initial.isEmpty && !owner.edited) || (!group.initial.isEmpty && !group.edited)
+    }
+
+    /// Whether some selected item is not among `failures`, so the other items were changed. When
+    /// every selected item failed, nothing is claimed (not even for what is inside folders).
+    func changedOthers(besides failures: [AttributeFailure]) -> Bool {
+        let failed = Set(failures.map(\.path))
+        return items.contains { !failed.contains($0.path) }
+    }
 
     /// Owner and group exist on SFTP tabs only (FTP has no way to change them).
     var ownerApplies: Bool { session.server.proto.supportsTerminal }
