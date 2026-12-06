@@ -32,6 +32,22 @@ struct AttributeChangeTests {
         #expect(edit.octal == nil)
     }
 
+    @Test func stateFollowsTypedOctal() {
+        var edit = PermissionsEdit(originals: [Permissions(octal: "644"), Permissions(octal: "600")])
+        edit.set(.others, .write, on: true)
+        edit.setOctalText("751")
+        #expect(edit.state(.owner, .execute) == .on)
+        #expect(edit.state(.group, .read) == .on)
+        #expect(edit.state(.group, .write) == .off)
+        #expect(edit.state(.others, .read) == .off)
+        #expect(edit.state(.others, .write) == .off)
+        #expect(edit.state(.others, .execute) == .on)
+        // Invalid text drops the typed value: back to the items' own bits.
+        edit.setOctalText("75")
+        #expect(edit.state(.group, .read) == .mixed)
+        #expect(edit.state(.owner, .execute) == .off)
+    }
+
     @Test func commonOctalForEqualItems() {
         let edit = PermissionsEdit(originals: [Permissions(octal: "644"), Permissions(octal: "644")])
         #expect(edit.commonOctalString == "0644")

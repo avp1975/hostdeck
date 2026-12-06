@@ -28,7 +28,10 @@ public struct PermissionsEdit: Sendable, Equatable {
 
     public init(originals: [Permissions?]) { self.originals = originals }
 
+    /// What a checkbox shows: the typed octal value's bit while one is set (never mixed: it sets
+    /// the whole mode of every item), else the touched value, else the items' common bit.
     public func state(_ who: Permissions.Who, _ bit: Permissions.Bit) -> BitState {
+        if let typed = octal { return typed[who, bit] ? .on : .off }
         if let v = touched[Self.key(who, bit)] { return v ? .on : .off }
         let values = Set(originals.map { $0?[who, bit] ?? false })
         if values.count > 1 { return .mixed }
