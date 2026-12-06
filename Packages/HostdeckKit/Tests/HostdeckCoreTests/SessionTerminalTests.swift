@@ -720,4 +720,284 @@ import Testing
         session.terminalMaximized = true
         #expect(session.terminalVisible && session.terminalMaximized)
     }
+
+    // MARK: Snippets
+
+    /// Stands in for the terminal view's paste route (`TerminalController`): like SwiftTerm's paste
+    /// without bracketed paste mode, the text counts as typing and is sent to the shell.
+    @MainActor private final class PasteRecorder {
+        var texts: [String] = []
+    }
+
+    private static func pasteRoute(_ session: Session) -> PasteRecorder {
+        let recorder = PasteRecorder()
+        session.terminalPaste = { [weak session] text in
+            recorder.texts.append(text)
+            let bytes = Array(text.utf8)
+            session?.noteTerminalInput(bytes)
+            session?.sendToTerminal(bytes)
+        }
+        return recorder
+    }
+
+    /// A bash shell past its setup prompt, waiting at a settled prompt, with a paste route.
+    private func shellAtPrompt() async throws
+        -> (SessionManager, Session, FakeShell, String, ManualClock, PasteRecorder) {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        let clock = Self.manualClock(session)
+        let recorder = Self.pasteRoute(session)
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let token = try Self.token(in: shell)
+        Self.setupPrompt(session, token)
+        Self.settledPrompt(session, token, clock)
+        try #require(session.canTypeIntoTerminal)
+        return (manager, session, shell, token, clock, recorder)
+    }
+
+    /// A bash tab whose shell takes a while to open; the delivery starts while it opens.
+    private func deliveryWhileOpening(_ text: String, run: Bool) async throws
+        -> (SessionManager, Session, FakeConnection, ManualClock, PasteRecorder, Task<SnippetDelivery, Never>) {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        let connection = try #require(factory.lastConnection)
+        connection.openShellDelay = .milliseconds(100)
+        let clock = Self.manualClock(session)
+        let recorder = Self.pasteRoute(session)
+        let opening = Task { await session.openTerminal(cols: 80, rows: 24) }
+        #expect(await waitUntil { session.isOpeningTerminal })
+        let delivery = Task { await session.deliverSnippet(text, run: run) }
+        await opening.value
+        try #require(session.shell != nil)
+        return (manager, session, connection, clock, recorder, delivery)
+    }
+
+    @Test func runAtSettledPromptPressesReturn() async throws {
+        let (manager, session, shell, _, _, recorder) = try await shellAtPrompt()
+        defer { withExtendedLifetime(manager) {} }
+        let opening = shell.writtenText
+
+        #expect(await session.deliverSnippet("ls -la", run: true) == .ran)
+        #expect(recorder.texts == ["ls -la"])
+        #expect(await waitUntil { shell.writes.count == 3 })
+        // Pasted first, then Enter typed after it.
+        #expect(shell.writes.suffix(2) == [Array("ls -la".utf8), Array("\r".utf8)])
+        #expect(shell.writtenText == opening + "ls -la\r")
+        #expect(!session.canTypeIntoTerminal)
+    }
+
+    @Test func runInsideProgramOnlyInserts() async throws {
+        let (manager, session, shell, token, _, recorder) = try await shellAtPrompt()
+        defer { withExtendedLifetime(manager) {} }
+        let opening = shell.writtenText
+        session.noteTerminalInput(Array("vim notes\r".utf8))
+        session.sendToTerminal(Array("vim notes\r".utf8))
+        session.noteTerminalOSC(code: 133, payload: Self.commandMark(token))  // vim starts
+
+        #expect(await session.deliverSnippet(":set number", run: true) == .insertedNotRun)
+        #expect(recorder.texts == [":set number"])
+        #expect(await waitUntil { shell.writes.count == 3 })
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(shell.writtenText == opening + "vim notes\r:set number")
+    }
+
+    @Test func insertNeverPressesReturn() async throws {
+        let (manager, session, shell, _, _, recorder) = try await shellAtPrompt()
+        defer { withExtendedLifetime(manager) {} }
+        let opening = shell.writtenText
+
+        #expect(await session.deliverSnippet("tail -f log", run: false) == .inserted)
+        #expect(recorder.texts == ["tail -f log"])
+        #expect(await waitUntil { shell.writes.count == 2 })
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(shell.writtenText == opening + "tail -f log")
+    }
+
+    @Test func waitsForFirstPrompt() async throws {
+        let (manager, session, connection, clock, recorder, delivery) =
+            try await deliveryWhileOpening("uptime", run: true)
+        defer { withExtendedLifetime(manager) {} }
+        let shell = try fakeShell(session)
+        let opening = shell.writtenText
+        let token = try Self.token(in: shell)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(recorder.texts.isEmpty)
+
+        // The prompt drawn after the setup line still has the opening `cd` to read.
+        Self.setupPrompt(session, token)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(recorder.texts.isEmpty)
+        Self.settledPrompt(session, token, clock)
+        #expect(await delivery.value == .ran)
+        #expect(await waitUntil { shell.writes.count == 3 })
+        #expect(shell.writtenText == opening + "uptime\r")
+        #expect(connection.openShellCalls == 1)
+    }
+
+    @Test func deliveryRightAfterOpeningWaitsForFirstPrompt() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        let clock = Self.manualClock(session)
+        let recorder = Self.pasteRoute(session)
+        await session.openTerminal(cols: 80, rows: 24)
+        let shell = try fakeShell(session)
+        let opening = shell.writtenText
+        let token = try Self.token(in: shell)
+
+        // The shell is open but has not drawn its first prompt yet.
+        let delivery = Task { await session.deliverSnippet("uptime", run: true) }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(recorder.texts.isEmpty)
+        Self.setupPrompt(session, token)
+        Self.settledPrompt(session, token, clock)
+        #expect(await delivery.value == .ran)
+        #expect(await waitUntil { shell.writes.count == 3 })
+        #expect(shell.writtenText == opening + "uptime\r")
+    }
+
+    @Test func shellWithoutPromptHookIsNotWaitedForOnceOpen() async throws {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/sh"
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        _ = Self.manualClock(session)  // a wait would never end by itself
+        let recorder = Self.pasteRoute(session)
+        await session.openTerminal(cols: 80, rows: 24)
+        #expect(await session.deliverSnippet("uptime", run: true) == .insertedNotRun)
+        #expect(recorder.texts == ["uptime"])
+    }
+
+    @Test func afterATimeOutTheSameShellIsNotWaitedFor() async throws {
+        let (manager, session, _, clock, recorder, delivery) =
+            try await deliveryWhileOpening("uptime", run: true)
+        defer { withExtendedLifetime(manager) {} }
+        clock.advance(Session.snippetPromptWait)
+        #expect(await delivery.value == .insertedNotRun)
+        #expect(await session.deliverSnippet("df -h", run: true) == .insertedNotRun)
+        #expect(recorder.texts == ["uptime", "df -h"])
+    }
+
+    @Test func waitCancelledByTyping() async throws {
+        let (manager, session, _, clock, recorder, delivery) =
+            try await deliveryWhileOpening("uptime", run: true)
+        defer { withExtendedLifetime(manager) {} }
+        let shell = try fakeShell(session)
+        let opening = shell.writtenText
+        let token = try Self.token(in: shell)
+
+        session.noteTerminalInput(Array("l".utf8))
+        session.sendToTerminal(Array("l".utf8))
+        #expect(await delivery.value == .cancelled)
+        Self.setupPrompt(session, token)
+        Self.settledPrompt(session, token, clock)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(recorder.texts.isEmpty)
+        #expect(shell.writtenText == opening + "l")
+    }
+
+    @Test(arguments: [(true, SnippetDelivery.insertedNotRun), (false, .inserted)])
+    func waitTimesOut(_ run: Bool, _ expected: SnippetDelivery) async throws {
+        let (manager, session, _, clock, recorder, delivery) =
+            try await deliveryWhileOpening("uptime", run: run)
+        defer { withExtendedLifetime(manager) {} }
+        let shell = try fakeShell(session)
+        let opening = shell.writtenText
+        // No prompt ever comes (the shell is not one Hostdeck set up, or it hangs).
+        clock.advance(Session.snippetPromptWait - .milliseconds(1))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(recorder.texts.isEmpty)
+
+        clock.advance(.milliseconds(1))
+        #expect(await delivery.value == expected)
+        #expect(recorder.texts == ["uptime"])
+        #expect(await waitUntil { shell.writes.count == 2 })
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(shell.writtenText == opening + "uptime")
+    }
+
+    @Test func pastedSnippetCountsAsInput() async throws {
+        let (manager, session, _, token, clock, _) = try await shellAtPrompt()
+        defer { withExtendedLifetime(manager) {} }
+
+        #expect(await session.deliverSnippet("rm -rf ", run: false) == .inserted)
+        #expect(!session.canTypeIntoTerminal)
+        // The pasted text is still on the line at the next prompt.
+        Self.settledPrompt(session, token, clock)
+        #expect(!session.canTypeIntoTerminal)
+        #expect(!session.typeCdIntoTerminal("/srv"))
+    }
+
+    @Test func secondDeliveryCancelsTheWaitingOne() async throws {
+        let (manager, session, _, clock, recorder, first) =
+            try await deliveryWhileOpening("uptime", run: true)
+        defer { withExtendedLifetime(manager) {} }
+        let shell = try fakeShell(session)
+        let opening = shell.writtenText
+        let token = try Self.token(in: shell)
+        try await Task.sleep(for: .milliseconds(30))  // the first one waits
+
+        let second = Task { await session.deliverSnippet("df -h", run: true) }
+        #expect(await first.value == .cancelled)
+        Self.setupPrompt(session, token)
+        Self.settledPrompt(session, token, clock)
+        #expect(await second.value == .ran)
+        #expect(recorder.texts == ["df -h"])
+        #expect(await waitUntil { shell.writes.count == 3 })
+        #expect(shell.writtenText == opening + "df -h\r")
+    }
+
+    @Test func waitCancelledByDisconnect() async throws {
+        let (manager, _, connection, _, recorder, delivery) =
+            try await deliveryWhileOpening("uptime", run: true)
+        defer { withExtendedLifetime(manager) {} }
+        connection.simulateDisconnect()
+        #expect(await delivery.value == .cancelled)
+        #expect(recorder.texts.isEmpty)
+    }
+
+    @Test func waitCancelledByClosingTheTab() async throws {
+        let (manager, session, _, _, recorder, delivery) =
+            try await deliveryWhileOpening("uptime", run: true)
+        await manager.close(session.id)
+        #expect(await delivery.value == .cancelled)
+        #expect(recorder.texts.isEmpty)
+    }
+
+    @Test func waitCancelledWithItsTask() async throws {
+        let (manager, _, _, _, recorder, delivery) =
+            try await deliveryWhileOpening("uptime", run: true)
+        defer { withExtendedLifetime(manager) {} }
+        delivery.cancel()
+        #expect(await delivery.value == .cancelled)
+        #expect(recorder.texts.isEmpty)
+    }
+
+    @Test func refusedShellCancelsTheWait() async throws {
+        let factory = FakeConnectionFactory()
+        factory.shellFailure = .shellUnavailable(reason: "PTY allocation disabled")
+        let (manager, session) = try await connected(factory)
+        defer { withExtendedLifetime(manager) {} }
+        let recorder = Self.pasteRoute(session)
+        _ = Self.manualClock(session)  // the wait never times out by itself
+        let delivery = Task { await session.deliverSnippet("uptime", run: true) }
+        try await Task.sleep(for: .milliseconds(20))  // it waits for the shell
+        await session.openTerminal(cols: 80, rows: 24)
+        #expect(await delivery.value == .cancelled)
+        #expect(recorder.texts.isEmpty)
+    }
+
+    @Test func withoutPasteRouteNothingIsWritten() async throws {
+        let (manager, session, shell, _, _, _) = try await shellAtPrompt()
+        defer { withExtendedLifetime(manager) {} }
+        session.terminalPaste = nil
+        #expect(await session.deliverSnippet("ls", run: true) == .cancelled)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(shell.writes.count == 1)
+        #expect(session.canTypeIntoTerminal)
+    }
 }

@@ -11,6 +11,21 @@ extension RemoteItem {
     }
 }
 
+/// What `Session.deliverSnippet` did with a snippet.
+public enum SnippetDelivery: Sendable, Equatable {
+    /// Pasted at a settled prompt, then Enter was pressed.
+    case ran
+    /// Pasted without Enter, as asked.
+    case inserted
+    /// Pasted without Enter although running it was asked: the shell was not known to wait at a
+    /// settled prompt (a program runs, text is on the line, or the first prompt did not come in
+    /// time).
+    case insertedNotRun
+    /// Nothing was pasted: the wait was ended (typing, a drop, the tab closed, another snippet,
+    /// the task cancelled), or there is no shell or terminal view to paste into.
+    case cancelled
+}
+
 /// One open connection (a tab): its state, the shown folder and file operations.
 ///
 /// `path`, `items` and `history` always describe the same folder and change together,
@@ -92,6 +107,12 @@ public final class Session: Identifiable {
     /// Called after a reconnect (automatic or manual) when a shell was running at the drop
     /// (not ended by `exit` before it): the terminal opens a new one in the shown folder.
     @ObservationIgnored public var onTerminalReopenNeeded: (@MainActor () -> Void)?
+    /// Pastes text from the app (a snippet) into the terminal view the way the user's paste
+    /// goes: bracketed when the program turned bracketed paste on, and counted as typing
+    /// (`noteTerminalInput`) at once. The pasted bytes reach `sendToTerminal` from the main
+    /// queue, before anything queued on it later. Set by the terminal view's controller; nil
+    /// without a terminal view.
+    @ObservationIgnored public var terminalPaste: (@MainActor (String) -> Void)?
     /// Bumped by every successful automatic reconnect; the app shows «Connection restored».
     public private(set) var connectionRestoredCount = 0
 
@@ -173,6 +194,16 @@ public final class Session: Identifiable {
     @ObservationIgnored private var loginShellQuestion: (connectionID: Int, answer: Task<ShellKind?, Never>)?
     /// The running shell's login shell, when it was asked for (the typed `cd` is quoted for it).
     @ObservationIgnored private var terminalShellKind: ShellKind?
+    /// The snippet waiting for the shell's prompt (`deliverSnippet`); at most one at a time.
+    @ObservationIgnored private var snippetWait: SnippetWait?
+    /// The running shell has Hostdeck's prompt hook and is still starting: its first prompt has
+    /// not been reached, and no snippet has waited for it in vain.
+    @ObservationIgnored private var shellAwaitsFirstPrompt = false
+    /// How long a snippet waits for the first prompt of a terminal that is still opening.
+    public static let snippetPromptWait: Duration = .seconds(10)
+    /// How often a waiting snippet looks at the prompt again: the prompt settles, and the wait
+    /// runs out, on `terminalClock`, which gives no signal.
+    static let snippetPollInterval: Duration = .milliseconds(20)
     /// Output is fed to `onTerminalOutput` in batches of at most this many bytes, one batch per
     /// main-actor turn, so keystrokes (Ctrl-C) are not queued behind a burst like `cat big.log`.
     static let outputBatchLimit = 256 * 1024
@@ -521,6 +552,7 @@ public final class Session: Identifiable {
     /// is forgotten here.
     private func detachConnection() -> RemoteConnection? {
         let old = connection
+        cancelSnippetWait()
         keepAliveTask?.cancel()
         keepAliveTask = nil
         connection = nil
@@ -637,6 +669,7 @@ public final class Session: Identifiable {
     func shutdown() async {
         guard !isClosed else { return }
         isClosed = true
+        cancelSnippetWait()
         attempt += 1
         autoReconnectTask?.cancel()
         autoReconnectTask = nil
@@ -810,6 +843,7 @@ public final class Session: Identifiable {
 
     /// A drop sets its own notice; a cancelled attempt says nothing.
     private func reportTerminalFailure(_ error: RemoteError, connectionID id: Int) {
+        cancelSnippetWait()  // no shell for it to wait for
         guard id == connectionID, !isClosed, state == .connected else { return }
         if case .cancelled = error { return }
         terminalNotice = error.userMessage
@@ -836,6 +870,7 @@ public final class Session: Identifiable {
     /// the program's queries): the shell is no longer known to wait at its prompt, and text left
     /// on the line keeps the next prompt from counting (`TerminalFolderTracker`).
     public func noteTerminalInput(_ bytes: [UInt8]) {
+        cancelSnippetWait()
         updateFolderTracker { $0.userTyped(bytes) }
     }
 
@@ -853,6 +888,74 @@ public final class Session: Identifiable {
         return true
     }
 
+    /// A snippet waiting for the prompt (`deliverSnippet`); `cancelled` ends its wait.
+    @MainActor private final class SnippetWait {
+        var cancelled = false
+    }
+
+    /// Ends the wait of the snippet waiting for the prompt, if any.
+    private func cancelSnippetWait() {
+        snippetWait?.cancelled = true
+        snippetWait = nil
+    }
+
+    /// Pastes `text` into the terminal through `terminalPaste`, so it counts as typing, and with
+    /// `run` presses Enter after it only when the shell waited at a settled prompt
+    /// (`canTypeIntoTerminal`, decided before the paste, which itself counts as typing).
+    ///
+    /// With no shell yet, one still opening (the caller has shown the terminal, which opens it)
+    /// or one with Hostdeck's prompt hook that has not reached its first prompt, it first waits
+    /// up to `snippetPromptWait` for the prompt; when that runs out the text is pasted without
+    /// Enter (and later snippets no longer wait for that shell). The wait is ended (`.cancelled`,
+    /// nothing pasted) by the user's typing, a drop, closing the tab, a failure to open the
+    /// shell, another snippet, or the task's cancellation. Without a shell or a paste route
+    /// nothing is written (the text is never typed into the shell around the terminal view).
+    public func deliverSnippet(_ text: String, run: Bool) async -> SnippetDelivery {
+        cancelSnippetWait()
+        guard server.proto.supportsTerminal, !isClosed, state == .connected else { return .cancelled }
+        var wait = SnippetWait()
+        snippetWait = wait
+        defer { if snippetWait === wait { snippetWait = nil } }
+
+        if shell == nil || isOpeningTerminal || shellAwaitsFirstPrompt {
+            let start = terminalClock()
+            while !canTypeIntoTerminal {
+                if terminalClock() - start >= Self.snippetPromptWait {
+                    shellAwaitsFirstPrompt = false
+                    break
+                }
+                try? await Task.sleep(for: Self.snippetPollInterval)
+                if wait.cancelled || Task.isCancelled { return .cancelled }
+            }
+        }
+        guard !wait.cancelled, !Task.isCancelled, shell != nil, let terminalPaste else { return .cancelled }
+        let pressReturn = run && canTypeIntoTerminal
+        let generation = shellGeneration
+        terminalPaste(text)
+        guard pressReturn else { return run ? .insertedNotRun : .inserted }
+
+        // The paste's bytes are on their way; anything typed meanwhile, or a new shell, means
+        // the line may no longer hold just the snippet: no Enter.
+        wait = SnippetWait()
+        snippetWait = wait
+        await mainQueueTurn()
+        guard !wait.cancelled, !Task.isCancelled, generation == shellGeneration, !isClosed else {
+            return .insertedNotRun
+        }
+        let enter = Array("\r".utf8)
+        sendToTerminal(enter)
+        noteTerminalInput(enter)
+        return .ran
+    }
+
+    /// Returns once the main queue has run what was queued on it before: the terminal view sends
+    /// a paste's bytes to the shell from there, so a keystroke sent after this follows them.
+    private func mainQueueTurn() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { done.resume() }
+        }
+    }
+
     /// Applies `change` to the running shell's tracker and publishes what changed.
     private func updateFolderTracker(_ change: (inout TerminalFolderTracker) -> Void) {
         guard var tracker = folderTracker else { return }
@@ -860,6 +963,7 @@ public final class Session: Identifiable {
         folderTracker = tracker
         if terminalFolder != tracker.folder { terminalFolder = tracker.folder }
         if terminalAtPrompt != tracker.isAtPrompt { terminalAtPrompt = tracker.isAtPrompt }
+        if tracker.isAtPrompt { shellAwaitsFirstPrompt = false }
     }
 
     /// The terminal view's size changed; dropped when there is no shell.
@@ -878,6 +982,7 @@ public final class Session: Identifiable {
         hadShell = true
         terminalNotice = nil
         folderTracker = TerminalFolderTracker(token: token, pendingLines: pendingLines, clock: terminalClock)
+        shellAwaitsFirstPrompt = token != nil
 
         let (input, continuation) = AsyncStream.makeStream(of: TerminalInput.self)
         shellInput = continuation
@@ -953,12 +1058,14 @@ public final class Session: Identifiable {
     /// Forgets the current shell and stops its writer; the caller closes it.
     private func detachShell() -> RemoteShell? {
         let old = shell
+        cancelSnippetWait()
         shellGeneration += 1
         shell = nil
         terminalShellKind = nil
         folderTracker = nil
         terminalFolder = nil
         terminalAtPrompt = false
+        shellAwaitsFirstPrompt = false
         shellInput?.finish()
         shellInput = nil
         shellWriter = nil

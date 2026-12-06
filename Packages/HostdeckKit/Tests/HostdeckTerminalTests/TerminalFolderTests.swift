@@ -132,6 +132,49 @@ import Testing
         withExtendedLifetime(manager) {}
     }
 
+    @Test func snippetIsPastedThenRun() async throws {
+        let (manager, controller, shell, token) = try await openShell()
+        let session = controller.session
+        settledPrompt(controller, token)
+        let before = shell.writes.count
+
+        #expect(await session.deliverSnippet("ls -la", run: true) == .ran)
+        #expect(!session.canTypeIntoTerminal)
+        // The paste reaches the shell before the Enter typed after it.
+        #expect(await waitUntil { shell.writes.count == before + 2 })
+        #expect(Array(shell.writes.dropFirst(before)) == [Array("ls -la".utf8), Array("\r".utf8)])
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func snippetIsBracketedWhenTheProgramAskedForIt() async throws {
+        let (manager, controller, shell, token) = try await openShell()
+        let session = controller.session
+        controller.view.feed(text: "\u{1B}[?2004h")  // the shell's line editor turns bracketed paste on
+        settledPrompt(controller, token)
+
+        #expect(await session.deliverSnippet("echo a\necho b", run: false) == .inserted)
+        #expect(await waitUntil { shell.writtenText.hasSuffix("\u{1B}[200~echo a\necho b\u{1B}[201~") })
+        // The pasted lines are still on the line at the next prompt.
+        settledPrompt(controller, token)
+        #expect(!session.canTypeIntoTerminal)
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func snippetsStopWhenTheViewIsReleased() async throws {
+        let (manager, controller, shell, token) = try await openShell()
+        let session = controller.session
+        settledPrompt(controller, token)
+        #expect(session.terminalPaste != nil)
+        let before = shell.writes.count
+
+        controller.detachFromSession()
+        #expect(session.terminalPaste == nil)
+        #expect(await session.deliverSnippet("ls", run: true) == .cancelled)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(shell.writes.count == before)
+        withExtendedLifetime(manager) {}
+    }
+
     @Test func pasteCommandsGoThroughThePasteScope() {
         // ⌘V, Edit → Paste and the context menu's Paste all call `paste(_:)`, which wraps
         // SwiftTerm's in `asPaste`.

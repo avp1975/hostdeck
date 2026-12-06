@@ -20,6 +20,7 @@ extension AppModel {
     /// The tab is closed (its shell already is): drop its terminal view and scrollback.
     func releaseTerminal(_ id: UUID) {
         guard manager.session(id) == nil, let terminal = terminalControllers.removeValue(forKey: id) else { return }
+        terminal.detachFromSession()
         terminal.view.removeFromSuperview()
     }
 
