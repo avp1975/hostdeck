@@ -504,7 +504,7 @@ extension ServersTable {
             case nil:
                 let canEdit = model.canEditCatalog
                 menu.addItem(action(String(localized: "New Server…"), enabled: canEdit) { model.newServer(parent: nil) })
-                menu.addItem(action(String(localized: "New Group"), enabled: canEdit) { model.newFolder(parent: nil) })
+                menu.addItem(action(String(localized: "New Group…"), enabled: canEdit) { model.newFolder(parent: nil) })
             case .quickNeedsUser?:
                 break
             }
@@ -527,7 +527,7 @@ extension ServersTable {
             menu.addItem(action(String(localized: "Connect to All"), enabled: !servers.isEmpty) { model.connectAll(servers) })
             menu.addItem(.separator())
             menu.addItem(action(String(localized: "New Server…"), enabled: canEdit) { model.newServer(parent: folder.id) })
-            menu.addItem(action(String(localized: "New Group"), enabled: canEdit) { model.newFolder(parent: folder.id) })
+            menu.addItem(action(String(localized: "New Group…"), enabled: canEdit) { model.newFolder(parent: folder.id) })
             menu.addItem(action(String(localized: "Rename"), enabled: canEdit) { model.renameFolder(folder) })
             menu.addItem(.separator())
             menu.addItem(action(String(localized: "Delete"), enabled: canEdit) {

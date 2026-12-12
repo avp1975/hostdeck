@@ -105,6 +105,8 @@ struct ConnectView: View {
             resetSelection(in: self.content)
         }
         .onChange(of: contextFolder, initial: true) { model.serversContextFolder = contextFolder }
+        // File › New Server… / New Group… never aim at a group this screen no longer shows.
+        .onDisappear { model.serversContextFolder = nil }
         .confirmationDialog(
             deleteTitle,
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
