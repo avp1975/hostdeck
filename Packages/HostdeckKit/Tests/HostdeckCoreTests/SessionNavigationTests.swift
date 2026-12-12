@@ -197,6 +197,72 @@ import Testing
         withExtendedLifetime(manager) {}
     }
 
+    @Test func folderAskedWhileStartFolderLoadsOpensOnConnect() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/srv", names: ["s"])
+        fs.setListing("/var/www", names: ["index.html"])
+        fs.setListing("/tmp", names: ["t"])
+        fs.setDelay(.list, "/srv", .milliseconds(300))
+        let manager = makeManager(factory)
+        let connecting = Task { await manager.connect(keyServer(initialPath: "/srv"), forceNew: false) }
+        #expect(await waitUntil { manager.sessions.first?.loadingPath == "/srv" })
+        let session = try #require(manager.sessions.first)
+
+        try await session.showFolder("/var/www")
+        await connecting.value
+
+        #expect(session.state == .connected)
+        #expect(session.path == "/var/www")
+        #expect(session.history.canGoBack)
+        #expect(session.startFolderNotice == nil)
+
+        // Nothing is left pending: a drop and reconnect return to the folder shown then.
+        try await session.open("/tmp")
+        factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        await session.reconnect()
+        #expect(session.path == "/tmp")
+    }
+
+    @Test func folderAskedWhilePendingFolderLoadsWins() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/a", names: ["x"])
+        fs.setListing("/b", names: ["y"])
+        fs.setDelay(.list, "/a", .milliseconds(300))
+        let (manager, session) = try await failed(factory)
+        try await session.showFolder("/a")
+
+        let reconnecting = Task { await session.reconnect() }
+        #expect(await waitUntil { session.loadingPath == "/a" })
+        try await session.showFolder("/b")
+        await reconnecting.value
+
+        #expect(session.state == .connected)
+        #expect(session.path == "/b")
+        #expect(session.pendingFolder == nil)
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func missingFolderAskedWhileConnectingKeepsStartFolderWithNotice() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/srv", names: ["s"])
+        fs.setDelay(.list, "/srv", .milliseconds(300))
+        let manager = makeManager(factory)
+        let connecting = Task { await manager.connect(keyServer(initialPath: "/srv"), forceNew: false) }
+        #expect(await waitUntil { manager.sessions.first?.loadingPath == "/srv" })
+        let session = try #require(manager.sessions.first)
+
+        try await session.showFolder("/gone")
+        await connecting.value
+
+        #expect(session.state == .connected)
+        #expect(session.path == "/srv")
+        #expect(session.startFolderNotice == "The folder /gone is not available — showing /srv.")
+    }
+
     @Test func showFolderInConnectedTabOpensIt() async throws {
         let factory = FakeConnectionFactory()
         factory.fileSystem.setListing("/a/y", names: ["z"])

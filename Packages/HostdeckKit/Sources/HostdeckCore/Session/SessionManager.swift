@@ -66,7 +66,9 @@ public final class SessionManager {
     /// asked each time a shell opens; set by the app from its settings.
     @ObservationIgnored public var trackTerminalFolder: @MainActor () -> Bool = { true }
     /// Called each time a tab shows a different folder (navigation, the start folder, a
-    /// reconnect landing elsewhere); not on a refresh of the same folder. Set by the app.
+    /// reconnect landing elsewhere); not on a refresh of the same folder. The start folder is
+    /// loaded during the connect, so the call can come before the tab's state is `.connected`.
+    /// Set by the app.
     @ObservationIgnored public var onFolderShown: (@MainActor (Session) -> Void)?
     /// Which tab's rule holds each forwarded port, per server (see `claimForwardPort`).
     @ObservationIgnored private var forwardClaims: [ForwardClaim: UUID] = [:]

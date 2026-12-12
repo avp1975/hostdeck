@@ -66,7 +66,8 @@ public final class Session: Identifiable {
     /// a dismissible note. nil otherwise.
     public private(set) var startFolderNotice: String?
     /// A folder (absolute) asked for while not connected: the next connect that succeeds opens
-    /// it in place of the shown or start folder, then forgets it.
+    /// it in place of the shown or start folder (or right after it, if asked for while that
+    /// folder was loading), then forgets it.
     @ObservationIgnored var pendingFolder: String?
     /// false: a drop leaves the tab `.disconnected` with no automatic attempt (also stops one
     /// already scheduled). The app clears it when the saved server was edited or deleted, so
@@ -284,8 +285,9 @@ public final class Session: Identifiable {
     }
 
     /// Shows `path` (absolute). Connected: opens it like `open` (errors are thrown). Otherwise
-    /// the tab remembers it and the next successful connect opens it, once; if it cannot be
-    /// opened then, the usual start folder is shown with `startFolderNotice`.
+    /// the tab remembers it and the next successful connect opens it, once (also when asked
+    /// for while that connect is already loading its start folder); if it cannot be opened
+    /// then, the tab stays on the folder the connect showed, with `startFolderNotice`.
     public func showFolder(_ path: String) async throws(RemoteError) {
         guard state == .connected else {
             pendingFolder = path
@@ -544,28 +546,56 @@ public final class Session: Identifiable {
             terminalWasOpenAtDrop = false
             onTerminalReopenNeeded?()
         }
+        await openFolderAskedWhileConnecting()
+        guard current == attempt, !isClosed else { return .superseded }
         return .connected
     }
 
+    /// A folder asked for (`showFolder`) after this connect chose its start folder, while that
+    /// was loading: opened now. If it cannot be, the tab stays where it is with
+    /// `startFolderNotice`; a drop meanwhile keeps it for the next connect.
+    private func openFolderAskedWhileConnecting() async {
+        guard let folder = pendingFolder else { return }
+        pendingFolder = nil
+        do {
+            try await open(folder)
+        } catch .cancelled {
+            // A newer navigation took over.
+        } catch {
+            if state == .connected, !isClosed {
+                startFolderNotice = loc("The folder \(folder) is not available — showing \(path).")
+            } else if pendingFolder == nil {
+                pendingFolder = folder
+            }
+        }
+    }
+
     /// A folder asked for while not connected (`pendingFolder`, canonicalised first), else the
-    /// usual start folder. The asked-for folder is forgotten once the tab lands somewhere; if
-    /// it could not be opened, `startFolderNotice` names it and the folder shown instead.
+    /// usual start folder. The asked-for folder is taken at once, so one asked for while this
+    /// loads stays pending for `openFolderAskedWhileConnecting`; it is given back if the tab
+    /// lands nowhere. If it could not be opened, `startFolderNotice` names it and the folder
+    /// shown instead.
     private func openStartFolder(_ fs: RemoteFileSystem) async throws(RemoteError) {
         guard let folder = pendingFolder else {
             try await openShownOrInitialFolder(fs)
             return
         }
+        pendingFolder = nil
         do {
             if homePath == nil { homePath = try await fs.home() }
             try await load(try await fs.realpath(folder), .go)
-            pendingFolder = nil
             startFolderNotice = nil
             return
         } catch .cancelled {
+            if pendingFolder == nil { pendingFolder = folder }
             throw .cancelled
         } catch {}
-        try await openShownOrInitialFolder(fs)
-        pendingFolder = nil
+        do {
+            try await openShownOrInitialFolder(fs)
+        } catch {
+            if pendingFolder == nil { pendingFolder = folder }
+            throw error
+        }
         startFolderNotice = loc("The folder \(folder) is not available — showing \(path).")
     }
 
