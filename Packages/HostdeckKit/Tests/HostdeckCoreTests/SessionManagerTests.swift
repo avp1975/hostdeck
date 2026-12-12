@@ -155,6 +155,38 @@ import Testing
         #expect(factory.connections.isEmpty)
     }
 
+    @Test func startFolderOpensInsteadOfInitialPath() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/srv", names: ["s"])
+        factory.fileSystem.setListing("/var/log", names: ["syslog"])
+        let manager = makeManager(factory)
+        let server = keyServer(initialPath: "/srv")
+        await manager.connect(server, forceNew: false, startFolder: "/var/log")
+        let session = try #require(manager.sessions.first)
+        #expect(session.state == .connected)
+        #expect(session.path == "/var/log")
+        #expect(session.server == server)
+        #expect(session.startFolderNotice == nil)
+        #expect(factory.fileSystem.calls(.list) == ["list /var/log"])
+    }
+
+    @Test func folderShownCallback() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/a", names: ["x"])
+        factory.fileSystem.setListing("/b", names: ["y"])
+        let manager = makeManager(factory)
+        var shown: [String] = []
+        manager.onFolderShown = { shown.append($0.path) }
+        await manager.connect(keyServer(), forceNew: false)
+        let session = try #require(manager.sessions.first)
+
+        try await session.open("/a")
+        try await session.open("/b")
+        try await session.refresh()
+
+        #expect(shown == ["/home/tester", "/a", "/b"])
+    }
+
     @Test func failedConnectKeepsFailedSessionAndRetryWorks() async throws {
         let factory = FakeConnectionFactory()
         factory.script(.fail(.hostUnreachable("k.example")))

@@ -47,7 +47,11 @@ public final class Session: Identifiable {
     public let server: Server
     public private(set) var state: State = .connecting
 
-    public private(set) var path = ""
+    public private(set) var path = "" {
+        didSet {
+            if path != oldValue, !path.isEmpty { manager?.onFolderShown?(self) }
+        }
+    }
     public private(set) var items: [RemoteItem] = []
     public private(set) var history = NavigationHistory("")
     public private(set) var loadingPath: String?
@@ -57,9 +61,13 @@ public final class Session: Identifiable {
     public var showHidden = false
     /// The login's home folder (absolute), known once connected; resolves `~` in typed paths.
     public private(set) var homePath: String?
-    /// The server's «Start Folder» could not be opened and home was shown instead; the UI
-    /// shows it as a dismissible note. nil otherwise.
+    /// The server's «Start Folder» (or a folder asked for with `showFolder` before the tab
+    /// connected) could not be opened and another folder was shown instead; the UI shows it as
+    /// a dismissible note. nil otherwise.
     public private(set) var startFolderNotice: String?
+    /// A folder (absolute) asked for while not connected: the next connect that succeeds opens
+    /// it in place of the shown or start folder, then forgets it.
+    @ObservationIgnored var pendingFolder: String?
     /// false: a drop leaves the tab `.disconnected` with no automatic attempt (also stops one
     /// already scheduled). The app clears it when the saved server was edited or deleted, so
     /// a reconnect never runs with stale host/user data.
@@ -273,6 +281,18 @@ public final class Session: Identifiable {
     public func open(_ path: String) async throws(RemoteError) {
         try ensureConnected()
         try await load(path, .go)
+    }
+
+    /// Shows `path` (absolute). Connected: opens it like `open` (errors are thrown). Otherwise
+    /// the tab remembers it and the next successful connect opens it, once; if it cannot be
+    /// opened then, the usual start folder is shown with `startFolderNotice`.
+    public func showFolder(_ path: String) async throws(RemoteError) {
+        guard state == .connected else {
+            pendingFolder = path
+            return
+        }
+        pendingFolder = nil
+        try await open(path)
     }
 
     public func up() async throws(RemoteError) {
@@ -527,13 +547,35 @@ public final class Session: Identifiable {
         return .connected
     }
 
+    /// A folder asked for while not connected (`pendingFolder`, canonicalised first), else the
+    /// usual start folder. The asked-for folder is forgotten once the tab lands somewhere; if
+    /// it could not be opened, `startFolderNotice` names it and the folder shown instead.
+    private func openStartFolder(_ fs: RemoteFileSystem) async throws(RemoteError) {
+        guard let folder = pendingFolder else {
+            try await openShownOrInitialFolder(fs)
+            return
+        }
+        do {
+            if homePath == nil { homePath = try await fs.home() }
+            try await load(try await fs.realpath(folder), .go)
+            pendingFolder = nil
+            startFolderNotice = nil
+            return
+        } catch .cancelled {
+            throw .cancelled
+        } catch {}
+        try await openShownOrInitialFolder(fs)
+        pendingFolder = nil
+        startFolderNotice = loc("The folder \(folder) is not available — showing \(path).")
+    }
+
     /// Reconnect: the shown folder. First connect (or it is gone): the server's
     /// initial folder, then home.
     ///
     /// The initial folder may be absolute, `~`, `~/…` or relative to home; it is resolved and
     /// canonicalised (`realpath`) first, so every listed path is absolute. If it cannot be
     /// opened, home is shown with `startFolderNotice`.
-    private func openStartFolder(_ fs: RemoteFileSystem) async throws(RemoteError) {
+    private func openShownOrInitialFolder(_ fs: RemoteFileSystem) async throws(RemoteError) {
         if !path.isEmpty {
             do {
                 try await load(path, .refresh)

@@ -55,6 +55,7 @@
 "The file is larger than 5 MB — view only." = "Файл більший за 5 МБ — лише перегляд.";
 "The file keeps changing — save it in the editor again." = "Файл постійно змінюється — збережіть його в редакторі ще раз.";
 "The file on the server was written partially: %@" = "Файл на сервері записано частково: %@";
+"The folder %@ is not available — showing %@." = "Папка %@ недоступна — показано %@.";
 "The folder name contains control characters — open it manually." = "Назва папки містить керівні символи — відкрийте її вручну.";
 "The jump server of “%@” no longer exists. Choose another one in the server settings." = "Проміжного сервера для «%@» більше немає. Виберіть інший у параметрах сервера.";
 "The jump server “%@” is not an SFTP server. Choose another one in the server settings." = "Проміжний сервер «%@» не є сервером SFTP. Виберіть інший у параметрах сервера.";

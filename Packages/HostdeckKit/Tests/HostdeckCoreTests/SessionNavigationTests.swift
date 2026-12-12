@@ -123,6 +123,95 @@ import Testing
         #expect(session.path == "/home/tester")
     }
 
+    /// A tab whose first attempt failed (state `.failed`), for a server with `initialPath`.
+    /// The manager is returned too: the session holds it weakly and needs it to reconnect.
+    private func failed(_ factory: FakeConnectionFactory,
+                        initialPath: String? = nil) async throws -> (SessionManager, Session) {
+        factory.script(.fail(.hostUnreachable("k.example")))
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: initialPath), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        try #require(session.state == .failed(.hostUnreachable("k.example")))
+        return (manager, session)
+    }
+
+    @Test func pendingFolderOpensAfterConnect() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/var/www", names: ["index.html"])
+        let (manager, session) = try await failed(factory)
+
+        try await session.showFolder("/var/www")
+        #expect(session.path == "")
+        await session.reconnect()
+
+        #expect(session.state == .connected)
+        #expect(session.path == "/var/www")
+        #expect(session.items.map(\.name) == ["index.html"])
+        #expect(session.startFolderNotice == nil)
+        #expect(session.homePath == "/home/tester")
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func pendingFolderUsedOnce() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/var/www", names: ["index.html"])
+        factory.fileSystem.setListing("/tmp", names: ["t"])
+        let (manager, session) = try await failed(factory)
+        try await session.showFolder("/var/www")
+        await session.reconnect()
+        try #require(session.path == "/var/www")
+
+        try await session.open("/tmp")
+        factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        await session.reconnect()
+
+        #expect(session.state == .connected)
+        #expect(session.path == "/tmp")
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func missingPendingFolderFallsBackWithNotice() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/srv", names: ["s"])
+        let (manager, session) = try await failed(factory, initialPath: "/srv")
+
+        try await session.showFolder("/gone")
+        await session.reconnect()
+
+        #expect(session.state == .connected)
+        #expect(session.path == "/srv")
+        #expect(session.startFolderNotice == "The folder /gone is not available — showing /srv.")
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func missingPendingFolderAndInitialPathShowHome() async throws {
+        let factory = FakeConnectionFactory()
+        let (manager, session) = try await failed(factory, initialPath: "/also-gone")
+
+        try await session.showFolder("/gone")
+        await session.reconnect()
+
+        #expect(session.path == "/home/tester")
+        #expect(session.startFolderNotice == "The folder /gone is not available — showing /home/tester.")
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func showFolderInConnectedTabOpensIt() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/a/y", names: ["z"])
+        let session = try await connected(factory)
+        try await session.showFolder("/a/y")
+        #expect(session.path == "/a/y")
+        #expect(session.history.canGoBack)
+    }
+
+    @Test func showFolderInConnectedTabThrowsForMissing() async throws {
+        let session = try await connected()
+        await #expect(throws: RemoteError.notFound(path: "/gone")) { try await session.showFolder("/gone") }
+        #expect(session.path == "/a")
+    }
+
     @Test func staleListingIgnored() async throws {
         let factory = FakeConnectionFactory()
         let fs = factory.fileSystem

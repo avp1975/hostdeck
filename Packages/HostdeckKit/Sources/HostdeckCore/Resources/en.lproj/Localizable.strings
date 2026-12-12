@@ -55,6 +55,7 @@
 "The file is larger than 5 MB — view only." = "The file is larger than 5 MB — view only.";
 "The file keeps changing — save it in the editor again." = "The file keeps changing — save it in the editor again.";
 "The file on the server was written partially: %@" = "The file on the server was written partially: %@";
+"The folder %@ is not available — showing %@." = "The folder %@ is not available — showing %@.";
 "The folder name contains control characters — open it manually." = "The folder name contains control characters — open it manually.";
 "The jump server of “%@” no longer exists. Choose another one in the server settings." = "The jump server of “%@” no longer exists. Choose another one in the server settings.";
 "The jump server “%@” is not an SFTP server. Choose another one in the server settings." = "The jump server “%@” is not an SFTP server. Choose another one in the server settings.";

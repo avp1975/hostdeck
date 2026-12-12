@@ -65,6 +65,9 @@ public final class SessionManager {
     /// Whether a new shell gets the prompt hook that reports its folder (Settings → Terminal),
     /// asked each time a shell opens; set by the app from its settings.
     @ObservationIgnored public var trackTerminalFolder: @MainActor () -> Bool = { true }
+    /// Called each time a tab shows a different folder (navigation, the start folder, a
+    /// reconnect landing elsewhere); not on a refresh of the same folder. Set by the app.
+    @ObservationIgnored public var onFolderShown: (@MainActor (Session) -> Void)?
     /// Which tab's rule holds each forwarded port, per server (see `claimForwardPort`).
     @ObservationIgnored private var forwardClaims: [ForwardClaim: UUID] = [:]
 
@@ -106,7 +109,11 @@ public final class SessionManager {
     /// `initialPassword` (quick connect by an address with a password) is the new tab's
     /// in-memory password: tried without asking and never saved to Keychain; a wrong one
     /// leads to the usual prompt with `retry: true`.
-    public func connect(_ server: Server, forceNew: Bool, initialPassword: String? = nil) async {
+    /// `startFolder` (absolute): the new tab opens it in place of the server's start folder
+    /// (as `Session.showFolder` does), the server itself unchanged; an existing tab that is
+    /// only selected is left where it is.
+    public func connect(_ server: Server, forceNew: Bool, initialPassword: String? = nil,
+                        startFolder: String? = nil) async {
         if !forceNew, let existing = sessions.first(where: { $0.server.id == server.id }) {
             selectedID = existing.id
             return
@@ -115,6 +122,7 @@ public final class SessionManager {
         let session = Session(server: server, manager: self, initialSecret: initialPassword)
         session.showHidden = showHiddenByDefault
         session.transfers.maxParallelFiles = maxParallelTransfers
+        session.pendingFolder = startFolder
         sessions.append(session)
         selectedID = session.id
 
