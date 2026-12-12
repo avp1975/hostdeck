@@ -26,6 +26,15 @@ public struct ServerAddress: Equatable, Sendable {
         user != nil || port != nil || proto != nil || path != nil || password != nil
     }
 
+    /// `user@host:port` as a quick connection shows it: an IPv6 host in brackets, the port defaulted by the
+    /// protocol (SFTP when there is no scheme). Nil without a user. Never includes the password.
+    public var quickConnectTarget: String? {
+        guard let user else { return nil }
+        let proto = proto ?? .sftp
+        let host = host.contains(":") ? "[\(host)]" : host
+        return "\(user)@\(host):\(port ?? proto.defaultPort)"
+    }
+
     /// Returns nil for an empty host, whitespace, a bad port or an unknown scheme.
     public static func parse(_ text: String) -> ServerAddress? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1151,12 +1151,12 @@
         }
       }
     },
-    "Connect to %@@%@:%@ (%@)" : {
+    "Connect to %@ (%@)" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Під’єднатися до %@@%@:%@ (%@)"
+            "value" : "Під’єднатися до %@ (%@)"
           }
         }
       }

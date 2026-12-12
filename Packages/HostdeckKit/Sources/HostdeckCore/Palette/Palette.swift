@@ -157,14 +157,11 @@ public enum Palette {
     private static func quickConnectItem(_ query: String) -> PaletteItem? {
         guard var address = ServerAddress.parse(query), address.user != nil || address.proto != nil else { return nil }
         address.password = nil
-        guard let user = address.user else {
-            return PaletteItem(id: "quickConnect", action: nil, title: loc("Add a user: user@host"))
+        guard let target = address.quickConnectTarget else {
+            return PaletteItem(id: "quickConnect", action: nil, title: loc("Specify a user: user@host"))
         }
-        let proto = address.proto ?? .sftp
-        let host = address.host.contains(":") ? "[\(address.host)]" : address.host
-        let port = String(address.port ?? proto.defaultPort)
         return PaletteItem(id: "quickConnect", action: .quickConnect(address),
-                           title: loc("Connect to \(user)@\(host):\(port)"), trailing: proto.displayName)
+                           title: loc("Connect to \(target)"), trailing: (address.proto ?? .sftp).displayName)
     }
 
     private static func servers(_ query: String, in input: PaletteInput) -> [PaletteItem] {

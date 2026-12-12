@@ -27,7 +27,7 @@ import Testing
         sections.first { $0.kind == kind }
     }
 
-    @Test func emptyQuerySections() {
+    @Test func emptyQuerySections() throws {
         let api = Server(name: "api-prod", host: "10.0.0.1", user: "deploy")
         let db = Server(name: "db", host: "10.0.0.2", user: "root")
         let web = Server(name: "web", host: "10.0.0.3", user: "www")
@@ -43,29 +43,29 @@ import Testing
         #expect(sections.map(\.kind) == [.openTabs, .recentServers, .recentFolders])
         #expect(sections.map(\.title) == ["Open Tabs", "Recent Servers", "Recent Folders"])
 
-        let open = section(.openTabs, sections)!
+        let open = try #require(section(.openTabs, sections))
         #expect(open.items.map(\.title) == ["api-prod", "db"])
         #expect(open.items.map(\.detail) == ["/srv/app", "/var/lib"])
         #expect(open.items.map(\.trailing) == ["⌘1", "⌘2"])
         #expect(open.items.map(\.tabState) == [.connected, .connected])
         #expect(open.items.map(\.action) == tabs.map { .switchToTab($0.id) })
 
-        let recent = section(.recentServers, sections)!
+        let recent = try #require(section(.recentServers, sections))
         #expect(recent.items.map(\.title) == ["web", "nas"])
         #expect(recent.items.map(\.trailing) == ["Yesterday", "Nov 12"])
         #expect(recent.items.map(\.action) == [.connect(web), .connect(nas)])
 
-        let recentFolders = section(.recentFolders, sections)!
+        let recentFolders = try #require(section(.recentFolders, sections))
         #expect(recentFolders.items.map(\.title) == ["/var/www", "/volume1"])
         #expect(recentFolders.items.map(\.detail) == ["", ""])
         #expect(recentFolders.items.map(\.trailing) == ["web", "nas"])
         #expect(recentFolders.items.map(\.action) == folders.map { .openFolder($0) })
     }
 
-    @Test func tabShortcutsStopAfterNine() {
+    @Test func tabShortcutsStopAfterNine() throws {
         let server = Server(name: "s", host: "h", user: "u")
         let tabs = (0..<11).map { _ in tab(server) }
-        let open = section(.openTabs, Palette.results(for: " ", in: input(tabs: tabs)))!
+        let open = try #require(section(.openTabs, Palette.results(for: " ", in: input(tabs: tabs))))
         #expect(open.items.count == 11)
         #expect(open.items.map(\.trailing) == (1...9).map { "⌘\($0)" } + ["", ""])
     }
@@ -75,11 +75,11 @@ import Testing
         #expect(Palette.results(for: "anything", in: input()).isEmpty)
     }
 
-    @Test func quickConnectStripsPassword() {
+    @Test func quickConnectStripsPassword() throws {
         let t = tree([Server(name: "deploy-box", host: "203.0.113.10", user: "deploy")])
         let sections = Palette.results(for: "deploy:s3cret@203.0.113.10", in: input(tree: t))
         #expect(sections.first?.kind == .quickConnect)
-        let item = sections.first!.items[0]
+        let item = try #require(sections.first).items[0]
         guard case .quickConnect(let address)? = item.action else {
             Issue.record("not a quick connect action")
             return
@@ -108,7 +108,7 @@ import Testing
         #expect(sections.first?.kind == .quickConnect)
         #expect(sections.first?.items.count == 1)
         #expect(sections.first?.items.first?.action == nil)
-        #expect(sections.first?.items.first?.title == "Add a user: user@host")
+        #expect(sections.first?.items.first?.title == "Specify a user: user@host")
     }
 
     @Test func bareHostOnlySearches() {
@@ -118,14 +118,14 @@ import Testing
         #expect(sections.map(\.kind) == [.servers])
     }
 
-    @Test func serverRowShowsGroupPathAndProtocol() {
+    @Test func serverRowShowsGroupPathAndProtocol() throws {
         let server = Server(name: "shop", proto: .ftps, host: "shop.example.com", port: 21, user: "deploy")
         var t = ServerTree()
         let clients = t.addFolder(name: "Clients", parent: nil)
         let eu = t.addFolder(name: "EU", parent: clients)
         t.addServer(server, parent: eu)
         t.addServer(Server(name: "shop-root", host: "root.example.com", user: "root"), parent: nil)
-        let servers = section(.servers, Palette.results(for: "shop", in: input(tree: t)))!
+        let servers = try #require(section(.servers, Palette.results(for: "shop", in: input(tree: t))))
         #expect(servers.items.map(\.title) == ["shop", "shop-root"])
         #expect(servers.items.map(\.detail) == ["deploy@shop.example.com", "root@root.example.com"])
         #expect(servers.items.map(\.trailing) == ["Clients ▸ EU · FTPS", "SFTP"])
@@ -135,17 +135,17 @@ import Testing
         #expect(servers.items[0].tabState == nil)
     }
 
-    @Test func serverWithTabSwitches() {
+    @Test func serverWithTabSwitches() throws {
         let api = Server(name: "api-prod", host: "10.0.0.1", user: "deploy")
         let sections = Palette.results(for: "api", in: input(tree: tree([api]), tabs: [tab(api)]))
-        let row = section(.servers, sections)!.items[0]
+        let row = try #require(section(.servers, sections)).items[0]
         #expect(row.trailing == "Switch to Tab")
         #expect(row.tabState == .connected)
         #expect(row.action == .connect(api))
         #expect(section(.tabs, sections) == nil)
     }
 
-    @Test func secondTabAndStaleTabListedInTabs() {
+    @Test func secondTabAndStaleTabListedInTabs() throws {
         let api = Server(name: "api-prod", host: "10.0.0.1", user: "deploy")
         var before = api
         before.host = "10.0.0.9"
@@ -153,10 +153,10 @@ import Testing
         let second = tab(api)
         let stale = tab(before, title: "api-prod")
         let sections = Palette.results(for: "api", in: input(tree: tree([api]), tabs: [first, second, stale]))
-        let row = section(.servers, sections)!.items[0]
+        let row = try #require(section(.servers, sections)).items[0]
         #expect(row.trailing == "Switch to Tab")
         #expect(row.tabState == .connecting)
-        let tabs = section(.tabs, sections)!
+        let tabs = try #require(section(.tabs, sections))
         #expect(tabs.items.map(\.action) == [.switchToTab(second.id), .switchToTab(stale.id)])
 
         let tabIDs = sections.flatMap(\.items).compactMap { item -> UUID? in
@@ -181,12 +181,12 @@ import Testing
         #expect(item.action == .switchToTab(quick.id))
     }
 
-    @Test func folderLastComponentRanksHigher() {
+    @Test func folderLastComponentRanksHigher() throws {
         let server = Server(name: "files", host: "10.0.0.5", user: "u")
         let folders = [RecentFolder(serverID: server.id, path: "/srv/uploads/app", time: Date()),
                        RecentFolder(serverID: server.id, path: "/var/www/prod-uploads", time: Date())]
         let sections = Palette.results(for: "uploads", in: input(tree: tree([server]), recentFolders: folders))
-        let items = section(.recentFolders, sections)!.items
+        let items = try #require(section(.recentFolders, sections)).items
         #expect(items.map(\.title) == ["/var/www/prod-uploads", "/srv/uploads/app"])
         #expect(items.map(\.titleRanges) == [[14..<21], [5..<12]])
         #expect(items.map(\.trailing) == ["files", "files"])
@@ -198,13 +198,13 @@ import Testing
         #expect(Palette.results(for: "", in: input(recentFolders: folders)).isEmpty)
     }
 
-    @Test func snippetsOnlyWithConnectedSSHTab() {
+    @Test func snippetsOnlyWithConnectedSSHTab() throws {
         let restart = Snippet(name: "Restart nginx", command: "sudo systemctl restart nginx\nsudo systemctl status nginx")
         let logs = Snippet(name: "Logs", command: "journalctl -u nginx -f")
         #expect(section(.snippets, Palette.results(for: "nginx", in: input())) == nil)
 
         let sections = Palette.results(for: "nginx", in: input(snippets: [restart, logs], snippetTabTitle: "api-prod"))
-        let items = section(.snippets, sections)!.items
+        let items = try #require(section(.snippets, sections)).items
         #expect(items.map(\.action) == [.runSnippet(restart.id), .runSnippet(logs.id)])
         #expect(items.map(\.trailing) == ["Run in api-prod", "Run in api-prod"])
         #expect(items.map(\.detail) == ["sudo systemctl restart nginx", "journalctl -u nginx -f"])
@@ -226,14 +226,14 @@ import Testing
         #expect(item.action == .command(newServer))
     }
 
-    @Test func groupsSortByScoreAndKeepInputOrderOnTies() {
+    @Test func groupsSortByScoreAndKeepInputOrderOnTies() throws {
         let commands = [
             MenuCommand(path: ["File", "Search Now"], shortcut: nil, indexPath: [1, 0]),
             MenuCommand(path: ["View", "Show Hidden Files"], shortcut: nil, indexPath: [3, 0]),
             MenuCommand(path: ["Help", "Slideshow"], shortcut: nil, indexPath: [5, 0]),
             MenuCommand(path: ["Edit", "Show Clipboard"], shortcut: nil, indexPath: [2, 0]),
         ]
-        let items = section(.commands, Palette.results(for: "show", in: input(commands: commands)))!.items
+        let items = try #require(section(.commands, Palette.results(for: "show", in: input(commands: commands)))).items
         #expect(items.map(\.title) == ["View › Show Hidden Files", "Edit › Show Clipboard",
                                        "Help › Slideshow", "File › Search Now"])
     }

@@ -115,4 +115,13 @@ import Testing
         #expect(!ServerAddress.nameHoldsPassword("tester@127.0.0.1"))
         #expect(!ServerAddress.nameHoldsPassword("prod: web@x"))
     }
+
+    @Test func quickConnectTargetBracketsIPv6AndDefaultsPort() {
+        #expect(ServerAddress.parse("deploy:s3cret@203.0.113.10")?.quickConnectTarget == "deploy@203.0.113.10:22")
+        #expect(ServerAddress.parse("root@[2001:db8::1]")?.quickConnectTarget == "root@[2001:db8::1]:22")
+        #expect(ServerAddress.parse("ftp://anon@files.example.com")?.quickConnectTarget == "anon@files.example.com:21")
+        #expect(ServerAddress.parse("ftps://anon@files.example.com")?.quickConnectTarget == "anon@files.example.com:21")
+        #expect(ServerAddress.parse("admin@nas:2222")?.quickConnectTarget == "admin@nas:2222")
+        #expect(ServerAddress.parse("ftp://example.com")?.quickConnectTarget == nil)
+    }
 }

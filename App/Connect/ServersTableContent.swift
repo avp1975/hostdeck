@@ -118,13 +118,10 @@ struct ServersTableContent: Equatable {
                 isConnected: connected.contains(hit.server.id), lastUsed: lastUsed(hit.server.id)))
         }
         if let quick {
-            if let user = quick.user {
-                let proto = quick.proto ?? .sftp
-                let host = quick.host.contains(":") ? "[\(quick.host)]" : quick.host
-                let port = String(quick.port ?? proto.defaultPort)
+            if let target = quick.quickConnectTarget {
+                let proto = (quick.proto ?? .sftp).displayName
                 items.append(Item(row: .quick, kind: .quick(
-                    address: "\(user)@\(host):\(port)", proto: proto.displayName,
-                    help: String(localized: "Connect to \(user)@\(host):\(port) (\(proto.displayName))"))))
+                    address: target, proto: proto, help: String(localized: "Connect to \(target) (\(proto))"))))
             } else {
                 items.append(Item(row: .quickNeedsUser, kind: .quickNeedsUser))
             }

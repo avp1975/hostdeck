@@ -143,7 +143,7 @@
 "Tabs" = "Tabs";
 "Snippets" = "Snippets";
 "Commands" = "Commands";
-"Connect to %@@%@:%@" = "Connect to %@@%@:%@";
-"Add a user: user@host" = "Add a user: user@host";
+"Connect to %@" = "Connect to %@";
+"Specify a user: user@host" = "Specify a user: user@host";
 "Switch to Tab" = "Switch to Tab";
 "Run in %@" = "Run in %@";
