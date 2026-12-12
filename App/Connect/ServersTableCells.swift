@@ -5,7 +5,6 @@ import AppKit
     @MainActor enum Style {
         static let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         static let groupFont = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
-        static let headerFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
 
         static func symbol(_ name: String, _ description: String? = nil, size: CGFloat = 13) -> NSImage? {
             NSImage(systemSymbolName: name, accessibilityDescription: description)?
@@ -33,6 +32,8 @@ import AppKit
             // Decoration: the row's text says what it is.
             icon.setAccessibilityElement(false)
             let field = ServersTableCells.label()
+            // A long name loses its middle, so the ends that tell similar names apart stay.
+            field.lineBreakMode = .byTruncatingMiddle
             // The name keeps its width; a group path after it is cut first.
             field.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
             field.setContentHuggingPriority(.defaultHigh, for: .horizontal)
@@ -95,9 +96,10 @@ import AppKit
 
     /// A one-line text cell for the other columns.
     final class TextCell: NSTableCellView {
-        init() {
+        init(lineBreakMode: NSLineBreakMode) {
             super.init(frame: .zero)
             let field = ServersTableCells.label()
+            field.lineBreakMode = lineBreakMode
             field.translatesAutoresizingMaskIntoConstraints = false
             addSubview(field)
             textField = field
@@ -116,27 +118,6 @@ import AppKit
             textField?.textColor = color
             textField?.font = Style.font
         }
-    }
-
-    /// A section header ("Recent", "All Servers") in the Name column.
-    final class HeaderCell: NSTableCellView {
-        init() {
-            super.init(frame: .zero)
-            let field = ServersTableCells.label()
-            field.font = Style.headerFont
-            field.textColor = .secondaryLabelColor
-            field.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(field)
-            textField = field
-            NSLayoutConstraint.activate([
-                field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-                field.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
-                field.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            ])
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError("not used") }
     }
 
     static func label() -> NSTextField {

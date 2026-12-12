@@ -16,8 +16,11 @@ struct SearchField: NSViewRepresentable {
     /// the result at once (e.g. a password taken out of a pasted address), without waiting for a
     /// SwiftUI update that may never come when `text` ends up unchanged.
     var sanitize: (String) -> String = { $0 }
-    /// The servers screen's search: larger text, and the extra-large control where the system has
-    /// one. The field keeps its own height: a frame taller than that draws a second box inside.
+    /// `.regular` in a toolbar, next to the toolbar's buttons; the text size follows the control's.
+    /// The field keeps its own height: a frame taller than that draws a second box inside.
+    var controlSize: NSControl.ControlSize = .large
+    /// A search that is the main thing on screen: larger text, and the extra-large control where
+    /// the system has one (instead of `controlSize`).
     var isProminent = false
 
     func makeCoordinator() -> Coordinator {
@@ -27,8 +30,8 @@ struct SearchField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSSearchField {
         let field = AutoFocusSearchField()
         field.placeholderString = placeholder
-        field.controlSize = .large
-        field.font = .systemFont(ofSize: isProminent ? 17 : NSFont.systemFontSize(for: .large))
+        field.controlSize = controlSize
+        field.font = .systemFont(ofSize: isProminent ? 17 : NSFont.systemFontSize(for: controlSize))
         if isProminent, #available(macOS 26, *) { field.controlSize = .extraLarge }
         field.delegate = context.coordinator
         field.stringValue = text

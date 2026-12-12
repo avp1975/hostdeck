@@ -10,6 +10,7 @@ import SwiftUI
 @MainActor @Observable
 final class AppModel {
     enum SidebarItem: Hashable {
+        /// The "Servers" row: the saved servers' screen.
         case connect
         case session(UUID)
     }
@@ -69,11 +70,17 @@ final class AppModel {
     var hintSystemImage = "doc.on.clipboard"
     @ObservationIgnored var hintGeneration = 0
 
-    /// The "Connect" row is selected (sessions may still be open).
+    /// The "Servers" row is selected (sessions may still be open).
     var showingConnect = false
     var connectQuery = ""
-    /// Bumped by ⌘T so the connect screen focuses its search field again.
+    /// Bumped by ⌘T so the servers screen focuses its filter again.
     var connectFocusRequest = 0
+    /// Where the servers screen would put a new server or group: the selected group, or the
+    /// selected server's group; nil (the root) otherwise. Set by that screen from its selection.
+    var serversContextFolder: UUID?
+    /// Where File › New Server… and New Group… put the new item: as the servers screen's buttons
+    /// would while it is shown; the root otherwise.
+    var newItemParent: UUID? { shownSession == nil ? serversContextFolder : nil }
     var sheet: LocalSheet?
     var alert: AppAlert?
     /// The tab whose snippet list is open over its terminal header.

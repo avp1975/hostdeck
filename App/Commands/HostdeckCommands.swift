@@ -12,7 +12,9 @@ struct HostdeckFileItemCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Connect…") { model.showConnect() }
                 .keyboardShortcut("t")
-            Button("New Server…") { model.newServer(parent: nil) }
+            Button("New Server…") { model.newServer(parent: model.newItemParent) }
+                .disabled(!model.canEditCatalog || model.isPresentingSheet)
+            Button("New Group…") { model.newFolder(parent: model.newItemParent) }
                 .disabled(!model.canEditCatalog || model.isPresentingSheet)
         }
 

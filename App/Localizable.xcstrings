@@ -235,58 +235,6 @@
         }
       }
     },
-    "%lld connected" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld connected"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld connected"
-                }
-              }
-            }
-          }
-        },
-        "uk" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "під’єднано %lld"
-                }
-              },
-              "few" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "під’єднано %lld"
-                }
-              },
-              "many" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "під’єднано %lld"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "під’єднано %lld"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld connections" : {
       "localizations" : {
         "en" : {
@@ -1913,6 +1861,16 @@
         }
       }
     },
+    "Filter or user@host" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фільтр або user@host"
+          }
+        }
+      }
+    },
     "Find" : {
       "localizations" : {
         "uk" : {
@@ -2353,7 +2311,7 @@
         }
       }
     },
-    "Last used" : {
+    "Last Used" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
@@ -2559,6 +2517,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Нова група"
+          }
+        }
+      }
+    },
+    "New Group…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нова група…"
           }
         }
       }
@@ -3153,16 +3121,6 @@
         }
       }
     },
-    "Recent" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Недавні"
-          }
-        }
-      }
-    },
     "Reconnect" : {
       "localizations" : {
         "uk" : {
@@ -3419,16 +3377,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виберіть сніпет, щоб редагувати його."
-          }
-        }
-      }
-    },
-    "Server name, host or user@host" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Назва сервера, хост або user@host"
           }
         }
       }
@@ -4669,22 +4617,12 @@
         }
       }
     },
-    "↩ connect" : {
+    "⌘K Search Everywhere" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "↩ під’єднатися"
-          }
-        }
-      }
-    },
-    "⌘T" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘T"
+            "value" : "⌘K Пошук усюди"
           }
         }
       }
@@ -5121,16 +5059,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сховати термінал (⌃`)"
-          }
-        }
-      }
-    },
-    "⌥↩ new tab" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌥↩ нова вкладка"
           }
         }
       }

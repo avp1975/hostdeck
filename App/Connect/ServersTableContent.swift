@@ -1,19 +1,11 @@
 import Foundation
 import HostdeckCore
 
-/// A row of the servers table. The same server can be shown twice (in Recent and in its group),
-/// so the section is part of the identity.
+/// A row of the servers table.
 enum ServersRow: Hashable {
-    enum Section: Hashable {
-        case recent, all
-    }
-
-    case header(Section)
-    /// A server in the Recent section.
-    case recent(UUID)
     /// A server or group of the tree, or a search result.
     case node(UUID)
-    /// "Quick Connect" to the address typed in the search field.
+    /// "Quick Connect" to the address typed in the filter.
     case quick
     /// The typed address has a scheme but no user.
     case quickNeedsUser
@@ -21,25 +13,24 @@ enum ServersRow: Hashable {
     /// The saved server or group the row stands for.
     var nodeID: UUID? {
         switch self {
-        case .recent(let id), .node(let id): id
-        case .header, .quick, .quickNeedsUser: nil
+        case .node(let id): id
+        case .quick, .quickNeedsUser: nil
         }
     }
 
     var isSelectable: Bool {
         switch self {
-        case .recent, .node, .quick: true
-        case .header, .quickNeedsUser: false
+        case .node, .quick: true
+        case .quickNeedsUser: false
         }
     }
 }
 
-/// What the servers table shows: the Recent section and the group tree, or the search results.
-/// Built from the model by the connect screen; the table reloads only when `items` change.
+/// What the servers table shows: the group tree, or the search results.
+/// Built from the model by the servers screen; the table reloads only when `items` change.
 struct ServersTableContent: Equatable {
     struct Item: Equatable {
         enum Kind: Equatable {
-            case header(String)
             /// `path`: the group path of a search result ("Clients ▸ Shop"), nil in the tree.
             case server(Server, path: String?, isConnected: Bool, lastUsed: String)
             /// `servers`: how many servers the group holds, its subgroups included.
@@ -63,7 +54,7 @@ struct ServersTableContent: Equatable {
     /// Servers and groups can be dragged into groups and to the root (the tree, not search results).
     var allowsMoving = false
 
-    /// Rows ↑/↓ in the search field walk through, top to bottom (children of collapsed groups skipped).
+    /// Rows ↑/↓ in the filter walk through, top to bottom (children of collapsed groups skipped).
     var selectableRows: [ServersRow] {
         var result: [ServersRow] = []
         func walk(_ items: [Item]) {
@@ -76,21 +67,16 @@ struct ServersTableContent: Equatable {
         return result
     }
 
-    /// Without a query: up to five recently used servers, then the tree. The two section headers
-    /// are shown only together with the Recent section.
+    /// Without a query: the group tree.
     static func browsing(
-        tree: ServerTree, recent: [Server], connected: Set<UUID>, canMove: Bool,
-        lastUsed: (UUID) -> String
+        tree: ServerTree, connected: Set<UUID>, canMove: Bool, lastUsed: (UUID) -> String
     ) -> ServersTableContent {
-        func server(_ server: Server, row: ServersRow) -> Item {
-            Item(row: row, kind: .server(
-                server, path: nil, isConnected: connected.contains(server.id), lastUsed: lastUsed(server.id)))
-        }
         var expanded: Set<UUID> = []
         func item(_ node: ServerNode) -> Item {
             switch node {
-            case .server(let s):
-                return server(s, row: .node(s.id))
+            case .server(let server):
+                return Item(row: .node(server.id), kind: .server(
+                    server, path: nil, isConnected: connected.contains(server.id), lastUsed: lastUsed(server.id)))
             case .folder(let folder, let children):
                 if folder.isExpanded { expanded.insert(folder.id) }
                 return Item(
@@ -98,14 +84,7 @@ struct ServersTableContent: Equatable {
                     children: children.map(item))
             }
         }
-        var items: [Item] = []
-        if !recent.isEmpty {
-            items.append(Item(row: .header(.recent), kind: .header(String(localized: "Recent"))))
-            items += recent.map { server($0, row: .recent($0.id)) }
-            items.append(Item(row: .header(.all), kind: .header(String(localized: "All Servers"))))
-        }
-        items += tree.roots.map(item)
-        return ServersTableContent(items: items, expanded: expanded, allowsMoving: canMove)
+        return ServersTableContent(items: tree.roots.map(item), expanded: expanded, allowsMoving: canMove)
     }
 
     /// With a query: the matching servers (with their group path) and the quick-connect row.

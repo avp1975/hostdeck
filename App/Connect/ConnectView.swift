@@ -2,23 +2,15 @@ import AppKit
 import HostdeckCore
 import SwiftUI
 
-/// A password typed in the search field (`ftp://user:secret@host`): taken out of the field at once
-/// and kept only for quick-connecting to this user and host.
-private struct QuickPassword {
-    let value: String
-    let user: String?
-    let host: String?
-}
-
-/// The servers screen: a big search field over a table of saved servers (Recent, then the group
-/// tree), quick connect by an address (`user@host[:port]`, `ftps://user@host/path`), and a status
-/// line with the counts and the keys.
+/// The servers screen: the filter in the toolbar over a table of the saved servers' group tree,
+/// quick connect by an address typed in the filter (`user@host[:port]`, `ftps://user@host/path`),
+/// and a status line with the number of servers.
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: ServersRow?
     @State private var pendingDelete: ServerNode?
-    @State private var quickPassword: QuickPassword?
-    /// Bumped when the day or the clock changes, so "Today" / "Yesterday" in Last used move on.
+    @State private var quickPassword = QuickConnectPassword()
+    /// Bumped when the day or the clock changes, so "Today" / "Yesterday" in Last Used move on.
     @State private var clockChanges = 0
 
     private var query: String { model.connectQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -48,49 +40,17 @@ struct ConnectView: View {
             return .searching(hits: hits, quick: quickAddress, connected: connectedIDs, lastUsed: lastUsed)
         }
         return .browsing(
-            tree: model.tree, recent: recent.recent(in: model.tree), connected: connectedIDs,
-            canMove: model.canEditCatalog, lastUsed: lastUsed)
-    }
-
-    /// Every edit of the search field: a password in it is taken out at once (the field shows the
-    /// address without it) and kept for quick connect.
-    private func removingPassword(_ text: String) -> String {
-        guard let withoutPassword = ServerAddress.removingPassword(from: text) else { return text }
-        let address = ServerAddress.parse(text)
-        // An empty one (`user:@host`, a `:` typed by hand) is no password.
-        quickPassword = address?.password.flatMap {
-            $0.isEmpty ? nil : QuickPassword(value: $0, user: address?.user, host: address?.host)
-        }
-        return withoutPassword
-    }
-
-    /// The kept password goes as soon as the query names another user or host (or none).
-    private func dropPasswordIfTargetChanged() {
-        guard let kept = quickPassword else { return }
-        let address = ServerAddress.parse(query)
-        if address?.user != kept.user || address?.host != kept.host { quickPassword = nil }
+            tree: model.tree, connected: connectedIDs, canMove: model.canEditCatalog, lastUsed: lastUsed)
     }
 
     var body: some View {
         @Bindable var model = model
         let content = content
         VStack(spacing: 0) {
-            SearchField(
-                text: $model.connectQuery,
-                placeholder: String(localized: "Server name, host or user@host"),
-                focusRequest: model.connectFocusRequest,
-                onMove: { moveSelection($0, in: content) },
-                onSubmit: { option in activate(selection ?? (isSearching ? content.selectableRows.first : nil), forceNew: option) },
-                sanitize: removingPassword,
-                isProminent: true)
-                .frame(maxWidth: 640)
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, model.canEditCatalog ? 16 : 8)
             if !model.canEditCatalog {
                 Label("The server list was not loaded — editing is disabled.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.secondary)
-                    .padding(.bottom, 12)
+                    .padding(.vertical, 8)
             }
             ServersTable(
                 content: content, selection: $selection, model: model,
@@ -119,6 +79,19 @@ struct ConnectView: View {
                 .help("New Server")
                 .disabled(!model.canEditCatalog)
             }
+            ToolbarItem(placement: .primaryAction) {
+                SearchField(
+                    text: $model.connectQuery,
+                    placeholder: String(localized: "Filter or user@host"),
+                    focusRequest: model.connectFocusRequest,
+                    onMove: { moveSelection($0, in: content) },
+                    onSubmit: { option in
+                        activate(selection ?? (isSearching ? content.selectableRows.first : nil), forceNew: option)
+                    },
+                    sanitize: { quickPassword.sanitize($0) },
+                    controlSize: .regular)
+                    .frame(width: 240)
+            }
         }
         .onAppear { resetSelection(in: content) }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
@@ -128,9 +101,10 @@ struct ConnectView: View {
             clockChanges += 1
         }
         .onChange(of: model.connectQuery) {
-            dropPasswordIfTargetChanged()
+            quickPassword.dropIfTargetChanged(query: query)
             resetSelection(in: self.content)
         }
+        .onChange(of: contextFolder, initial: true) { model.serversContextFolder = contextFolder }
         .confirmationDialog(
             deleteTitle,
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -161,24 +135,18 @@ struct ConnectView: View {
         }
     }
 
-    /// "6 servers · 2 connected · ↩ connect · ⌥↩ new tab"
+    /// "6 servers" on the left; on the right, the shortcut of the search that finds everything.
     private var statusLine: some View {
-        let servers = model.tree.allServers()
-        let connected = connectedIDs
-        let connectedCount = servers.filter { connected.contains($0.server.id) }.count
-        let parts = [
-            String(localized: "\(servers.count) servers"),
-            String(localized: "\(connectedCount) connected"),
-            String(localized: "↩ connect"),
-            String(localized: "⌥↩ new tab"),
-        ]
-        return Text(parts.joined(separator: " · "))
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+        HStack {
+            Text("\(model.tree.allServers().count) servers")
+            Spacer(minLength: 12)
+            Text("⌘K Search Everywhere")
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 
     // MARK: Actions
@@ -190,10 +158,9 @@ struct ConnectView: View {
         switch row {
         case .quick?:
             guard var address = quickAddress, address.user != nil else { return }
-            address.password = quickPassword?.value
-            quickPassword = nil
+            address.password = quickPassword.take(for: address)
             model.connectQuick(address)
-        case .node(let id)?, .recent(let id)?:
+        case .node(let id)?:
             switch model.tree.node(id) {
             case .server(let server)?:
                 model.connect(server, forceNew: forceNew)
@@ -202,12 +169,12 @@ struct ConnectView: View {
             case nil:
                 break
             }
-        case .header?, .quickNeedsUser?, nil:
+        case .quickNeedsUser?, nil:
             break
         }
     }
 
-    /// ↑/↓ in the search field move the table's selection (the focus stays in the field).
+    /// ↑/↓ in the filter move the table's selection (the focus stays in the field).
     private func moveSelection(_ delta: Int, in content: ServersTableContent) {
         let rows = content.selectableRows
         guard !rows.isEmpty else { return }
@@ -225,7 +192,7 @@ struct ConnectView: View {
     }
 
     /// Where "New Server" / "New Group" put the new item: the selected group, or the selected
-    /// server's group; the root otherwise.
+    /// server's group; the root otherwise and while filtering. The File menu's items use it too.
     private var contextFolder: UUID? {
         guard !isSearching, let id = selection?.nodeID else { return nil }
         if model.tree.folder(id) != nil { return id }

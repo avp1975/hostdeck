@@ -2,10 +2,10 @@ import AppKit
 import HostdeckCore
 import SwiftUI
 
-/// The servers table: an `NSOutlineView` with the columns Name, Address, Protocol and Last used,
-/// section headers, groups as disclosure rows (their expansion is saved in the catalog), context
-/// menus, ↩ / double-click, and drag and drop of servers and groups into groups and to the root.
-/// The search field above drives `selection` with ↑/↓; the table scrolls to it.
+/// The servers table: an `NSOutlineView` with the columns Name, Address, Protocol and Last Used,
+/// groups as disclosure rows (their expansion is saved in the catalog), context menus, ↩ /
+/// double-click, and drag and drop of servers and groups into groups and to the root.
+/// The filter in the toolbar drives `selection` with ↑/↓; the table scrolls to it.
 struct ServersTable: NSViewRepresentable {
     let content: ServersTableContent
     @Binding var selection: ServersRow?
@@ -40,7 +40,7 @@ extension ServersTable {
             case .name: String(localized: "Name")
             case .address: String(localized: "Address")
             case .proto: String(localized: "Protocol")
-            case .lastUsed: String(localized: "Last used")
+            case .lastUsed: String(localized: "Last Used")
             }
         }
 
@@ -55,7 +55,7 @@ extension ServersTable {
 
         var minWidth: CGFloat {
             switch self {
-            case .name: 120
+            case .name: 180
             case .address: 100
             case .proto: 50
             case .lastUsed: 70
@@ -91,11 +91,6 @@ extension ServersTable {
             }
             super.keyDown(with: event)
         }
-    }
-
-    /// A section header's row: no alternating stripe behind it.
-    final class HeaderRowView: NSTableRowView {
-        override func drawBackground(in dirtyRect: NSRect) {}
     }
 
     /// One row of the outline. A row that is still shown after the rows change keeps its
@@ -181,8 +176,9 @@ extension ServersTable {
             rowMenu.delegate = self
             rowMenu.autoenablesItems = false
             outline.menu = rowMenu
-            // Column widths are remembered between launches.
-            outline.autosaveName = "HostdeckServersTable"
+            // Column widths are remembered between launches. The key has a new version whenever
+            // the columns' widths change, so widths saved under the old ones are not applied.
+            outline.autosaveName = "HostdeckServersTable.v2"
             outline.autosaveTableColumns = true
             self.outline = outline
 
@@ -301,22 +297,8 @@ extension ServersTable {
 
         // MARK: Rows and cells
 
-        // Section headers are ordinary rows, not group rows: the system puts about 20 pt of
-        // extra space before every group row but the first, which left a wide empty band.
-
-        /// The first header sits at the top; a later one gets a little room above its text.
-        func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
-            guard let node = item as? Node, case .header = node.row else { return outlineView.rowHeight }
-            return node === roots.first ? 26 : 30
-        }
-
-        func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-            if case .header? = (item as? Node)?.row { return HeaderRowView() }
-            return nil
-        }
-
-        /// Headers and the "Specify a user" row cannot be selected. A click on one keeps the
-        /// selection; ↑/↓ step over it to the next row that can be.
+        /// The "Specify a user" row cannot be selected. A click on it keeps the selection; ↑/↓
+        /// step over it to the next row that can be.
         func outlineView(
             _ outlineView: NSOutlineView, selectionIndexesForProposedSelection proposed: IndexSet
         ) -> IndexSet {
@@ -333,20 +315,16 @@ extension ServersTable {
         }
 
         func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
-            guard let node = item as? Node else { return nil }
-            if case .header(let title) = node.item.kind {
-                guard tableColumn?.identifier == Column.name.identifier else { return nil }
-                let cell = reuse(outlineView, "header") { ServersTableCells.HeaderCell() }
-                cell.textField?.stringValue = title
-                return cell
-            }
-            guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
+            guard let node = item as? Node, let tableColumn,
+                  let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
             if column == .name {
                 let cell = reuse(outlineView, column.rawValue) { ServersTableCells.NameCell() }
                 configure(cell, node.item.kind)
                 return cell
             }
-            let cell = reuse(outlineView, column.rawValue) { ServersTableCells.TextCell() }
+            let cell = reuse(outlineView, column.rawValue) {
+                ServersTableCells.TextCell(lineBreakMode: column == .address ? .byTruncatingMiddle : .byTruncatingTail)
+            }
             configure(cell, column, node.item.kind)
             return cell
         }
@@ -376,8 +354,6 @@ extension ServersTable {
                 let text = String(localized: "Specify a user: user@host")
                 cell.configure(icon: Style.needsUser, tint: .secondaryLabelColor, name: text, nameColor: .secondaryLabelColor)
                 cell.toolTip = text
-            case .header:
-                break
             }
         }
 
@@ -456,7 +432,7 @@ extension ServersTable {
 
         // MARK: Drag and drop
 
-        /// Servers and groups of the tree (not Recent, not search results) go out as their id.
+        /// Servers and groups of the tree (not search results) go out as their id.
         func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
             guard shown?.allowsMoving == true, parent.model.canEditCatalog,
                   let node = item as? Node, case .node(let id) = node.row else { return nil }
@@ -466,20 +442,13 @@ extension ServersTable {
         }
 
         /// Onto a group: into it. Onto a server: just before it. Between rows of the tree: there.
-        /// Below the last row: to the end of the root. The Recent section takes no drops.
+        /// Below the last row: to the end of the root.
         func outlineView(
             _ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo,
             proposedItem item: Any?, proposedChildIndex index: Int
         ) -> NSDragOperation {
             guard let dragged = draggedNode(info) else { return [] }
-            guard let target = item as? Node else {
-                // Between the Recent rows: nowhere. The empty area: the end of the root.
-                let firstTreeRow = roots.firstIndex { if case .node = $0.row { true } else { false } } ?? roots.count
-                if index != NSOutlineViewDropOnItemIndex, index < firstTreeRow { return [] }
-                return .move
-            }
-            // A header or a Recent row is no place for a server.
-            guard case .node = target.row else { return [] }
+            guard let target = item as? Node else { return .move }
             if target.folderID != nil {
                 return dragged.contains(target) ? [] : .move
             }
@@ -499,11 +468,10 @@ extension ServersTable {
             if let target, target.folderID == nil { return false }
             if let target, dragged.contains(target) { return false }
             let siblings = target?.children ?? roots
-            // The position among the group's other servers and groups (headers and Recent rows
-            // are not in the tree; the dragged node is taken out first).
+            // The position among the group's other servers and groups, the dragged node taken out.
             let position = index == NSOutlineViewDropOnItemIndex
                 ? Int.max
-                : siblings.prefix(index).filter { if case .node = $0.row { $0 !== dragged } else { false } }.count
+                : siblings.prefix(index).filter { $0 !== dragged }.count
             parent.model.move(id, toParent: target?.folderID, index: position)
             return true
         }
@@ -527,7 +495,7 @@ extension ServersTable {
             switch row {
             case .quick?:
                 menu.addItem(action(String(localized: "Connect")) { [parent] in parent.activate(.quick, false) })
-            case .recent(let id)?, .node(let id)?:
+            case .node(let id)?:
                 switch model.tree.node(id) {
                 case .server(let server)?: buildServerMenu(menu, server)
                 case .folder(let folder, _)?: buildFolderMenu(menu, folder)
@@ -537,7 +505,7 @@ extension ServersTable {
                 let canEdit = model.canEditCatalog
                 menu.addItem(action(String(localized: "New Server…"), enabled: canEdit) { model.newServer(parent: nil) })
                 menu.addItem(action(String(localized: "New Group"), enabled: canEdit) { model.newFolder(parent: nil) })
-            case .header?, .quickNeedsUser?:
+            case .quickNeedsUser?:
                 break
             }
         }
