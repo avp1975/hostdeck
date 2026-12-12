@@ -15,14 +15,14 @@ import Testing
         #expect(hits[0].path == ["Clients", "Shop"])
     }
 
-    @Test func searchRanksPrefixFirst() {
+    @Test func searchRanksWordStartsFirst() {
         var t = ServerTree()
         t.addServer(Server(name: "my-prod", host: "a", user: "u"), parent: nil)
         t.addServer(Server(name: "prod-b", host: "b", user: "u"), parent: nil)
         t.addServer(Server(name: "prod-a", host: "c", user: "u"), parent: nil)
         t.addServer(Server(name: "p-r-o-d", host: "d", user: "u"), parent: nil)
         let names = ServerSearch.search("PROD", in: t).map(\.server.name)
-        #expect(names == ["prod-a", "prod-b", "my-prod", "p-r-o-d"])
+        #expect(names == ["my-prod", "prod-a", "prod-b", "p-r-o-d"])
         let scores = ServerSearch.search("prod", in: t).map(\.score)
         #expect(scores == scores.sorted(by: >))
     }
@@ -46,5 +46,20 @@ import Testing
         t.addServer(Server(name: "a", host: "a", user: "u"), parent: nil)
         #expect(ServerSearch.search("", in: t).isEmpty)
         #expect(ServerSearch.search("  ", in: t).isEmpty)
+    }
+
+    @Test func wordStartInNameRanksWithPrefix() {
+        var t = ServerTree()
+        t.addServer(Server(name: "production", host: "a", user: "u"), parent: nil)
+        t.addServer(Server(name: "api-prod", host: "b", user: "u"), parent: nil)
+        let hits = ServerSearch.search("prod", in: t)
+        #expect(hits.map(\.score) == [300, 300])
+        #expect(hits.map(\.server.name) == ["api-prod", "production"])
+    }
+
+    @Test func hitCarriesNameRanges() {
+        var t = ServerTree()
+        t.addServer(Server(name: "api-prod", host: "h", user: "u"), parent: nil)
+        #expect(ServerSearch.search("prod", in: t)[0].nameRanges == [4..<8])
     }
 }
