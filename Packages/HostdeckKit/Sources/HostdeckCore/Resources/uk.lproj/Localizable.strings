@@ -133,3 +133,17 @@
 "No answer for «%@»." = "Немає відповіді для «%@».";
 "Port %@ is in use." = "Порт %@ зайнятий.";
 "The server does not allow port forwarding (AllowTcpForwarding)." = "Сервер не дозволяє переадресацію портів (AllowTcpForwarding).";
+
+/* Search palette */
+"Quick Connect" = "Швидке під’єднання";
+"Open Tabs" = "Відкриті вкладки";
+"Recent Servers" = "Недавні сервери";
+"Recent Folders" = "Недавні папки";
+"Servers" = "Сервери";
+"Tabs" = "Вкладки";
+"Snippets" = "Сніпети";
+"Commands" = "Команди";
+"Connect to %@@%@:%@" = "Під’єднатися до %@@%@:%@";
+"Add a user: user@host" = "Додайте користувача: user@host";
+"Switch to Tab" = "Перейти до вкладки";
+"Run in %@" = "Виконати в %@";
