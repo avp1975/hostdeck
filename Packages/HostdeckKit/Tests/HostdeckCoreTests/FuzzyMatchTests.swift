@@ -34,7 +34,7 @@ import Testing
 
     @Test func caseInsensitiveAndCyrillic() {
         #expect(FuzzyMatch.match("API", in: "api-prod")?.kind == .wordStart)
-        let m = FuzzyMatch.match("сер", in: "Мій Сервер")
+        let m = FuzzyMatch.match("\u{0441}\u{0435}\u{0440}", in: "\u{041C}\u{0456}\u{0439} \u{0421}\u{0435}\u{0440}\u{0432}\u{0435}\u{0440}")
         #expect(m?.kind == .wordStart)
         #expect(m?.ranges == [4..<7])
     }

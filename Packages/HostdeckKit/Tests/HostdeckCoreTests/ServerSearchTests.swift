@@ -62,4 +62,12 @@ import Testing
         t.addServer(Server(name: "api-prod", host: "h", user: "u"), parent: nil)
         #expect(ServerSearch.search("prod", in: t)[0].nameRanges == [4..<8])
     }
+
+    @Test func hitCarriesAddressRanges() {
+        var t = ServerTree()
+        t.addServer(Server(name: "x", host: "files", user: "alice"), parent: nil)
+        let hit = ServerSearch.search("alice@", in: t)[0]
+        #expect(hit.nameRanges.isEmpty)
+        #expect(hit.addressRanges == [0..<6])
+    }
 }
