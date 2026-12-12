@@ -559,8 +559,11 @@ public final class Session: Identifiable {
         pendingFolder = nil
         do {
             try await open(folder)
+            startFolderNotice = nil
         } catch .cancelled {
-            // A newer navigation took over.
+            // A newer navigation took over; a drop stopped the load and the folder waits for the
+            // next connect.
+            if state != .connected, pendingFolder == nil { pendingFolder = folder }
         } catch {
             if state == .connected, !isClosed {
                 startFolderNotice = loc("The folder \(folder) is not available — showing \(path).")

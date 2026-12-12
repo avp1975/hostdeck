@@ -263,6 +263,48 @@ import Testing
         #expect(session.startFolderNotice == "The folder /gone is not available — showing /srv.")
     }
 
+    @Test func folderAskedWhileConnectingClearsStartFolderNotice() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/var/www", names: ["index.html"])
+        fs.setDelay(.list, "/home/tester", .milliseconds(300))
+        let manager = makeManager(factory)
+        // The start folder is missing: the connect falls back to home, with a notice.
+        let connecting = Task { await manager.connect(keyServer(initialPath: "/gone"), forceNew: false) }
+        #expect(await waitUntil { manager.sessions.first?.loadingPath == "/home/tester" })
+        let session = try #require(manager.sessions.first)
+
+        try await session.showFolder("/var/www")
+        await connecting.value
+
+        #expect(session.path == "/var/www")
+        #expect(session.startFolderNotice == nil)
+    }
+
+    @Test func folderAskedWhileConnectingSurvivesDropWhileItLoads() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        fs.setListing("/srv", names: ["s"])
+        fs.setListing("/var/www", names: ["index.html"])
+        fs.setDelay(.list, "/srv", .milliseconds(300))
+        let manager = makeManager(factory)
+        let connecting = Task { await manager.connect(keyServer(initialPath: "/srv"), forceNew: false) }
+        #expect(await waitUntil { manager.sessions.first?.loadingPath == "/srv" })
+        let session = try #require(manager.sessions.first)
+        try await session.showFolder("/var/www")
+        fs.setDelay(.list, "/var/www", .milliseconds(300))
+        #expect(await waitUntil { session.loadingPath == "/var/www" })
+
+        factory.lastConnection?.simulateDisconnect()
+        await connecting.value
+        try #require(session.state == .disconnected)
+        fs.setDelay(.list, "/var/www", nil)
+        await session.reconnect()
+
+        #expect(session.state == .connected)
+        #expect(session.path == "/var/www")
+    }
+
     @Test func showFolderInConnectedTabOpensIt() async throws {
         let factory = FakeConnectionFactory()
         factory.fileSystem.setListing("/a/y", names: ["z"])
