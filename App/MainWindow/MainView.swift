@@ -1,8 +1,11 @@
+import AppKit
 import SwiftUI
 
-/// The window: the "Connections" sidebar and the selected session or the connect screen.
+/// The window: the "Connections" sidebar and the selected session or the connect screen, and the
+/// search palette (⌘K) over them.
 struct MainView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Read once: changing `ideal` while the window is open would fight the user's drag.
     @State private var sidebarWidth = SidebarWidth.stored
     /// The prompt whose sheet actually appeared. A stray `nil` from SwiftUI (after a local sheet
@@ -25,6 +28,21 @@ struct MainView: View {
             }
         }
         .frame(minWidth: 640, minHeight: 400)
+        .overlay {
+            ZStack {
+                if model.isPaletteShown, let input = model.paletteInput {
+                    PaletteView(input: input)
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: model.isPaletteShown)
+        }
+        .background(WindowReader { model.mainWindow = $0 })
+        .onDisappear { model.hidePalette() }
+        // Any sheet or prompt replaces the palette.
+        .onChange(of: model.isPresentingSheet) { _, presenting in
+            if presenting { model.hidePalette() }
+        }
         .sheet(item: activeSheet) { sheet in
             MainSheetContent(sheet: sheet)
                 .onAppear {
@@ -61,6 +79,30 @@ struct MainView: View {
                     model.prompts.answer(prompt.id, .cancel)
                 }
             })
+    }
+}
+
+/// Reports the window the view is in (nil once it leaves it).
+private struct WindowReader: NSViewRepresentable {
+    let onChange: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> ReaderView {
+        let view = ReaderView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: ReaderView, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class ReaderView: NSView {
+        var onChange: (NSWindow?) -> Void = { _ in }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onChange(window)
+        }
     }
 }
 

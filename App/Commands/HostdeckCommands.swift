@@ -7,11 +7,15 @@ import SwiftUI
 /// drop `FileCommands`' groups placed after these.
 struct HostdeckFileItemCommands: Commands {
     let model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("Connect…") { model.showConnect() }
                 .keyboardShortcut("t")
+            Button("Search Everywhere…") { showPalette(model, openWindow) }
+                .keyboardShortcut("k")
+                .disabled(model.isPresentingSheet)
             Button("New Server…") { model.newServer(parent: model.newItemParent) }
                 .disabled(!model.canEditCatalog || model.isPresentingSheet)
             Button("New Group…") { model.newFolder(parent: model.newItemParent) }
@@ -84,7 +88,7 @@ struct HostdeckCommands: Commands {
         }
 
         CommandMenu("Connections") {
-            Button("Go to Connection…") { model.showSwitcher() }
+            Button("Go to Connection…") { showPalette(model, openWindow) }
                 .keyboardShortcut("j")
                 .disabled(model.isPresentingSheet)
             Divider()
@@ -168,6 +172,13 @@ struct HostdeckCommands: Commands {
         guard number <= sessions.count else { return String(localized: "Connection \(number)") }
         return "\(number). \(sessions[number - 1].server.displayName)"
     }
+}
+
+/// Shows the search palette in the main window, opening the window again if it was closed.
+@MainActor
+private func showPalette(_ model: AppModel, _ openWindow: OpenWindowAction) {
+    if model.mainWindow?.isVisible != true { openWindow(id: "main") }
+    model.showPalette()
 }
 
 private extension View {

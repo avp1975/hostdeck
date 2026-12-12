@@ -443,6 +443,58 @@
         }
       }
     },
+    "%lld results" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld result"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld results"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld результат"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld результати"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld результатів"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld результату"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld servers" : {
       "localizations" : {
         "en" : {
@@ -2011,16 +2063,6 @@
         }
       }
     },
-    "Go to Connection" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Перейти до з’єднання"
-          }
-        }
-      }
-    },
     "Go to Connection…" : {
       "localizations" : {
         "uk" : {
@@ -2627,16 +2669,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Без групи"
-          }
-        }
-      }
-    },
-    "No open connections" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Немає відкритих з’єднань"
           }
         }
       }
@@ -3357,6 +3389,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Збереження…"
+          }
+        }
+      }
+    },
+    "Search Everywhere" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пошук усюди"
+          }
+        }
+      }
+    },
+    "Search Everywhere…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пошук усюди…"
           }
         }
       }
@@ -4247,6 +4299,16 @@
         }
       }
     },
+    "Type a server name, a folder, a snippet or a menu command — or user@host to connect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введіть назву сервера, папку, сніпет або команду меню — чи user@host, щоб під’єднатися"
+          }
+        }
+      }
+    },
     "Type the owner or group to apply it inside folders." : {
       "localizations" : {
         "uk" : {
@@ -4613,6 +4675,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "…"
+          }
+        }
+      }
+    },
+    "↑↓ choose · ↩ open · ⌥↩ new tab · esc close" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "↑↓ вибрати · ↩ відкрити · ⌥↩ нова вкладка · esc закрити"
           }
         }
       }

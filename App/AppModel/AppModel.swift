@@ -90,6 +90,17 @@ final class AppModel {
     /// Bumped by every snippet sent to a terminal: only the latest one reports how it went.
     @ObservationIgnored var snippetDeliveryGeneration = 0
     var columnVisibility: NavigationSplitViewVisibility = .all
+    /// The search palette (⌘K) is over the window (see `AppModel+Palette`).
+    var isPaletteShown = false
+    /// What the palette searches: taken each time it is shown.
+    var paletteInput: PaletteInput?
+    /// A password typed into the palette's quick-connect address: kept for that connection only,
+    /// forgotten when the palette hides.
+    @ObservationIgnored var palettePassword = QuickConnectPassword()
+    /// Where the keyboard was in the main window when the palette was shown.
+    @ObservationIgnored weak var paletteReturnFocus: NSResponder?
+    /// The window `MainView` is in; nil while it is closed.
+    @ObservationIgnored weak var mainWindow: NSWindow?
 
     init() {
         let credentials = KeychainCredentialStore(service: StorageNames.keychainService)
@@ -302,11 +313,6 @@ final class AppModel {
         columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
     }
 
-    func showSwitcher() {
-        guard !isPresentingSheet else { return }
-        sheet = .switcher(id: UUID())
-    }
-
     // MARK: Sessions
 
     /// Without `forceNew`, an open tab is reused only if it has exactly this server's data;
@@ -314,11 +320,13 @@ final class AppModel {
     /// A cancelled prompt or a rejected host key or certificate removes the new tab; then a user
     /// who started on the connect screen goes back there instead of landing on some other tab.
     /// `initialPassword`: quick connect's password from the address, for this tab only.
-    func connect(_ server: Server, forceNew: Bool, initialPassword: String? = nil) {
+    /// `startFolder`: a new tab opens this folder in place of the server's start folder.
+    func connect(_ server: Server, forceNew: Bool, initialPassword: String? = nil, startFolder: String? = nil) {
         let fromConnectScreen = shownSession == nil
         showingConnect = false
         Task {
-            let opened = await open(server, forceNew: forceNew, initialPassword: initialPassword)
+            let opened = await open(
+                server, forceNew: forceNew, initialPassword: initialPassword, startFolder: startFolder)
             if fromConnectScreen, !opened { showingConnect = true }
         }
     }
@@ -339,13 +347,14 @@ final class AppModel {
 
     /// Selects a tab with exactly `server` (unless `forceNew`) or opens a new one.
     /// Returns whether a tab for it is open afterwards.
-    private func open(_ server: Server, forceNew: Bool, initialPassword: String? = nil) async -> Bool {
+    private func open(_ server: Server, forceNew: Bool, initialPassword: String? = nil,
+                      startFolder: String? = nil) async -> Bool {
         if !forceNew, let same = manager.sessions.first(where: { $0.server.sameConnection(as: server) }) {
             manager.selectedID = same.id
             return true
         }
         let before = Set(manager.sessions.map(\.id))
-        await manager.connect(server, forceNew: true, initialPassword: initialPassword)
+        await manager.connect(server, forceNew: true, initialPassword: initialPassword, startFolder: startFolder)
         let opened = manager.sessions.first { !before.contains($0.id) }
         // Only a connection the user started counts (not an automatic reconnect), and only for
         // saved servers: a quick connect has a new id every time.
@@ -472,7 +481,7 @@ final class AppModel {
     }
 
     /// ⌘W is off while a sheet the user opened (editor, folder name, go to folder, permissions,
-    /// switcher) or the delete confirmation is up. A host-key/password prompt does not block
+    /// snippet questions) or the delete confirmation is up. A host-key/password prompt does not block
     /// it: closing the tab is how such a prompt is withdrawn.
     var canCloseShown: Bool { sheet == nil && !isConfirmingDelete }
 

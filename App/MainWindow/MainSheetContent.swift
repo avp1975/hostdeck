@@ -23,8 +23,6 @@ struct MainSheetContent: View {
             ServerEditorSheet(request: request)
         case .local(.folderName(let request)):
             FolderNameSheet(request: request)
-        case .local(.switcher):
-            SessionSwitcher()
         case .local(.permissions(let request)):
             PermissionsSheet(request: request)
         case .local(.goToFolder(let request)):

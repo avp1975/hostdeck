@@ -2,8 +2,17 @@ import HostdeckCore
 import SwiftUI
 
 /// Green dot = connected, pulsing grey dot = connecting, yellow ⚠ = lost or failed.
+/// Also used by the search palette's tab rows.
 struct SessionStatusIcon: View {
-    let state: Session.State
+    let state: PaletteTabState
+
+    init(state: PaletteTabState) {
+        self.state = state
+    }
+
+    init(state: Session.State) {
+        self.state = PaletteTabState(state)
+    }
 
     var body: some View {
         Group {

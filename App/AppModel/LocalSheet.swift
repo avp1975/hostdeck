@@ -53,7 +53,6 @@ struct SnippetQuestionsRequest: Identifiable {
 enum LocalSheet: Identifiable {
     case editor(EditorRequest)
     case folderName(FolderNameRequest)
-    case switcher(id: UUID)
     case permissions(PermissionsRequest)
     case goToFolder(GoToFolderRequest)
     case snippetQuestions(SnippetQuestionsRequest)
@@ -62,7 +61,6 @@ enum LocalSheet: Identifiable {
         switch self {
         case .editor(let request): request.id
         case .folderName(let request): request.id
-        case .switcher(let id): id
         case .permissions(let request): request.id
         case .goToFolder(let request): request.id
         case .snippetQuestions(let request): request.id
