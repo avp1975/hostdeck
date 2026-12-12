@@ -12,7 +12,8 @@ Website: [hostdeck.didyk.pp.ua](https://hostdeck.didyk.pp.ua/) (English and Ukra
 
 - SFTP, FTP and FTPS (explicit TLS) in one app.
 - SSH terminal in the same window as the file browser; show or hide it from the toolbar, its height is remembered per server.
-- Servers screen with groups, recently used servers and search by name, host or `user@host`.
+- Servers screen with groups (a Servers row at the top of the sidebar with the server count) and a toolbar filter by name, host or `user@host`; type `user@host` or `user:pass@host` to connect without saving.
+- Search Everywhere (⌘K, also ⌘J): one palette over the window for open tabs, saved and recent servers, recently opened folders, terminal snippets and menu commands. Return opens, Option-Return opens a new tab.
 - Import of hosts from `~/.ssh/config`.
 - File browser with a transfers queue; up to 10 files of one connection transfer at once.
 - Built-in text editor and Quick Look preview.
