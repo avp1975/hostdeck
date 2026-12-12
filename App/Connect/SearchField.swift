@@ -9,11 +9,15 @@ struct SearchField: NSViewRepresentable {
     var placeholder: String
     /// Changing it puts the keyboard focus into the field again.
     var focusRequest = 0
+    /// Asked when the field appears in a window: whether it takes the keyboard focus then.
+    var focusesOnAppear: () -> Bool = { true }
     var onMove: (Int) -> Void = { _ in }
     var onSubmit: (_ option: Bool) -> Void = { _ in }
     var onCancel: (() -> Void)?
     /// The field lost the keyboard focus (called with the field).
     var onEndEditing: ((NSSearchField) -> Void)?
+    /// Tab and Shift-Tab do nothing: the keyboard stays in the field.
+    var keepsFocusOnTab = false
     /// Applied to every edit before it reaches `text`; when it changes the text, the field shows
     /// the result at once (e.g. a password taken out of a pasted address), without waiting for a
     /// SwiftUI update that may never come when `text` ends up unchanged.
@@ -31,6 +35,7 @@ struct SearchField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSSearchField {
         let field = AutoFocusSearchField()
+        field.focusesOnAppear = focusesOnAppear
         field.placeholderString = placeholder
         field.controlSize = controlSize
         field.font = .systemFont(ofSize: isProminent ? 17 : NSFont.systemFontSize(for: controlSize))
@@ -42,6 +47,7 @@ struct SearchField: NSViewRepresentable {
 
     func updateNSView(_ field: NSSearchField, context: Context) {
         context.coordinator.parent = self
+        (field as? AutoFocusSearchField)?.focusesOnAppear = focusesOnAppear
         if field.stringValue != text { field.stringValue = text }
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
@@ -86,6 +92,8 @@ struct SearchField: NSViewRepresentable {
                 // A non-empty field is cleared by NSSearchField itself.
                 guard parent.text.isEmpty, let onCancel = parent.onCancel else { return false }
                 onCancel()
+            case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+                return parent.keepsFocusOnTab
             default:
                 return false
             }
@@ -94,13 +102,15 @@ struct SearchField: NSViewRepresentable {
     }
 }
 
-/// Takes the keyboard focus when it appears in a window.
+/// Takes the keyboard focus when it appears in a window (unless `focusesOnAppear` says no).
 private final class AutoFocusSearchField: NSSearchField {
+    var focusesOnAppear: () -> Bool = { true }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
         Task { @MainActor [weak self] in
-            guard let self, self.window === window else { return }
+            guard let self, self.window === window, self.focusesOnAppear() else { return }
             window.makeFirstResponder(self)
         }
     }

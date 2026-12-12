@@ -75,6 +75,9 @@ final class AppModel {
     var connectQuery = ""
     /// Bumped by ⌘T so the servers screen focuses its filter again.
     var connectFocusRequest = 0
+    /// The servers screen was chosen in the sidebar: the keyboard stays there, and the screen's
+    /// filter does not take it as it appears (see `takeConnectFilterFocusOnAppear`).
+    @ObservationIgnored var connectFilterSkipsFocus = false
     /// Where the servers screen would put a new server or group: the selected group, or the
     /// selected server's group; nil (the root) otherwise. Set by that screen from its selection.
     var serversContextFolder: UUID?
@@ -272,7 +275,10 @@ final class AppModel {
         get { shownSession.map { .session($0.id) } ?? .connect }
         set {
             switch newValue {
-            case .connect: showConnect()
+            case .connect:
+                // Unlike ⌘T: the filter keeps its text and the keyboard stays in the sidebar.
+                if shownSession != nil { connectFilterSkipsFocus = true }
+                showingConnect = true
             case .session(let id): select(id)
             case nil: break
             }
@@ -283,6 +289,14 @@ final class AppModel {
         showingConnect = true
         connectQuery = ""
         connectFocusRequest += 1
+        connectFilterSkipsFocus = false
+    }
+
+    /// The servers screen's filter appeared in the window: whether it takes the keyboard focus
+    /// (it does, unless the screen was just chosen in the sidebar).
+    func takeConnectFilterFocusOnAppear() -> Bool {
+        defer { connectFilterSkipsFocus = false }
+        return !connectFilterSkipsFocus
     }
 
     func select(_ id: UUID) {

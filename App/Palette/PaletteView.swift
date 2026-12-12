@@ -52,6 +52,7 @@ struct PaletteView: View {
                 },
                 onCancel: { model.hidePalette() },
                 onEndEditing: { model.paletteFieldEndedEditing($0) },
+                keepsFocusOnTab: true,
                 sanitize: { model.palettePassword.sanitize($0) },
                 isProminent: true)
                 .padding(12)

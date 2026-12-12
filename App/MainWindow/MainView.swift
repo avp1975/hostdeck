@@ -44,6 +44,10 @@ struct MainView: View {
         .onChange(of: model.isPresentingSheet) { _, presenting in
             if presenting { model.hidePalette() }
         }
+        // Another tab (or the Servers screen) shown underneath, by a menu shortcut say: what the
+        // palette offers was taken from the tab it was opened over. A result chosen in the palette
+        // hides it before it switches tabs.
+        .onChange(of: model.shownSession?.id) { model.hidePalette(restoringFocus: false) }
         .sheet(item: activeSheet) { sheet in
             MainSheetContent(sheet: sheet)
                 .onAppear {

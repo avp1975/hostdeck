@@ -29,9 +29,9 @@ extension AppModel {
         DispatchQueue.main.async { [weak self] in self?.presentPalette() }
     }
 
-    /// Esc, a click beside the panel, or a sheet or a prompt coming up: the palette goes and the
-    /// keyboard goes back where it was (unless `restoringFocus` is false: the focus was already
-    /// taken elsewhere).
+    /// Esc, a click beside the panel, a sheet or a prompt coming up, or another tab shown
+    /// underneath: the palette goes and the keyboard goes back where it was (unless
+    /// `restoringFocus` is false: the focus was already taken elsewhere, or its view is gone).
     func hidePalette(restoringFocus: Bool = true) {
         guard isPaletteShown else { return }
         dismissPalette()
@@ -57,9 +57,10 @@ extension AppModel {
     /// and a menu command acts where the user was (as when chosen from the menu); a view the
     /// action brings up takes the focus itself.
     func perform(_ action: PaletteAction, newTab: Bool) {
-        // Taken before hiding the palette forgets it.
+        // Taken before hiding the palette forgets them.
         var password: String?
         if case .quickConnect(let address) = action { password = palettePassword.take(for: address) }
+        let snippetTabID = paletteInput?.snippetTabID
         hidePalette()
         switch action {
         case .connect(let server):
@@ -72,7 +73,8 @@ extension AppModel {
         case .openFolder(let folder):
             openRecentFolder(folder, newTab: newTab)
         case .runSnippet(let id):
-            guard let session = terminalSession,
+            // Only in the tab the row named, still shown and connected.
+            guard let session = terminalSession, session.id == snippetTabID, session.state == .connected,
                   let snippet = offeredSnippets(in: session).first(where: { $0.id == id }) else { return }
             runSnippet(snippet, in: session)
         case .command(let command):
@@ -84,6 +86,7 @@ extension AppModel {
 
     private func presentPalette() {
         guard !isPresentingSheet, !isPaletteShown else { return }
+        paletteRequested = nil
         paletteReturnFocus = mainWindow.flatMap(Self.focusedResponder(in:))
         palettePassword = QuickConnectPassword()
         paletteInput = makePaletteInput()
@@ -92,6 +95,7 @@ extension AppModel {
 
     private func dismissPalette() {
         isPaletteShown = false
+        paletteRequested = nil
         paletteInput = nil
         palettePassword = QuickConnectPassword()
     }
@@ -133,7 +137,7 @@ extension AppModel {
             tree: tree, tabs: tabs, recentServers: recent,
             recentFolders: recentFolders.recent(in: tree, limit: RecentFolders.totalLimit),
             snippets: snippetSession.map(offeredSnippets(in:)),
-            snippetTabTitle: snippetSession?.server.displayName ?? "",
+            snippetTabTitle: snippetSession?.server.displayName ?? "", snippetTabID: snippetSession?.id,
             commands: MainMenuReader.commands())
     }
 

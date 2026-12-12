@@ -21,7 +21,7 @@ public struct PaletteTab: Sendable {
     }
 }
 
-/// What the search palette searches: a snapshot of the app taken when the query changes.
+/// What the search palette searches: a snapshot of the app taken once, when the palette is shown.
 public struct PaletteInput: Sendable {
     public var tree: ServerTree
     /// In sidebar order.
@@ -34,17 +34,20 @@ public struct PaletteInput: Sendable {
     public var snippets: [Snippet]?
     /// The title of the tab snippets run in.
     public var snippetTabTitle: String
+    /// The tab snippets run in: a snippet runs only if it is still the shown tab when chosen.
+    public var snippetTabID: UUID?
     public var commands: [MenuCommand]
 
     public init(tree: ServerTree, tabs: [PaletteTab], recentServers: [(server: Server, lastUsed: String)],
                 recentFolders: [RecentFolder], snippets: [Snippet]?, snippetTabTitle: String,
-                commands: [MenuCommand]) {
+                snippetTabID: UUID? = nil, commands: [MenuCommand]) {
         self.tree = tree
         self.tabs = tabs
         self.recentServers = recentServers
         self.recentFolders = recentFolders
         self.snippets = snippets
         self.snippetTabTitle = snippetTabTitle
+        self.snippetTabID = snippetTabID
         self.commands = commands
     }
 }

@@ -84,6 +84,7 @@ struct ConnectView: View {
                     text: $model.connectQuery,
                     placeholder: String(localized: "Filter or user@host"),
                     focusRequest: model.connectFocusRequest,
+                    focusesOnAppear: { model.takeConnectFilterFocusOnAppear() },
                     onMove: { moveSelection($0, in: content) },
                     onSubmit: { option in
                         activate(selection ?? (isSearching ? content.selectableRows.first : nil), forceNew: option)
@@ -106,7 +107,11 @@ struct ConnectView: View {
         }
         .onChange(of: contextFolder, initial: true) { model.serversContextFolder = contextFolder }
         // File › New Server… / New Group… never aim at a group this screen no longer shows.
-        .onDisappear { model.serversContextFolder = nil }
+        .onDisappear {
+            model.serversContextFolder = nil
+            // A filter that never appeared (a hidden toolbar) leaves nothing for the next showing.
+            model.connectFilterSkipsFocus = false
+        }
         .confirmationDialog(
             deleteTitle,
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
