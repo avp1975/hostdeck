@@ -35,6 +35,8 @@ final class AppModel {
     let preferences = Preferences()
     /// When each saved server was last connected to.
     let recentServers = RecentServers()
+    /// The last folders shown for each saved server.
+    let recentFolders = RecentFolders()
     let prompts: PromptCenter
     /// FTPS certificates the user chose to trust ("Trust"), per `host:port`.
     let certificates: CertificateTrustStore
@@ -142,6 +144,12 @@ final class AppModel {
         }
         manager.agentSocketMissing = { [preferences] in preferences.sshAgent.missingSocketError }
         manager.trackTerminalFolder = { [preferences] in preferences.trackTerminalFolder }
+        manager.onFolderShown = { [weak self] session in
+            guard let self, let catalog = self.catalog,
+                  !self.transientIDs.contains(session.server.id),
+                  catalog.tree.server(session.server.id) != nil else { return }
+            self.recentFolders.record(serverID: session.server.id, path: session.path)
+        }
         setUpExternalEditing()
         quickLooks.preferredEditor = { [weak self] in self?.preferences.openWithAppURL }
         syncShowHiddenByDefault()
@@ -673,6 +681,7 @@ final class AppModel {
             try catalog.deleteServer(id)
             TerminalHeightStore(minimum: Double(TerminalSplitView.minPaneHeight)).forget(id)
             recentServers.forget(id)
+            recentFolders.forget(serverID: id)
             snippetStore.forgetServers([id])
             syncAutoReconnect()
         } catch {
