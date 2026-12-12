@@ -97,6 +97,8 @@ final class AppModel {
     /// A password typed into the palette's quick-connect address: kept for that connection only,
     /// forgotten when the palette hides.
     @ObservationIgnored var palettePassword = QuickConnectPassword()
+    /// When the palette was asked for while the main window was not key (it shows once it is).
+    @ObservationIgnored var paletteRequested: Date?
     /// Where the keyboard was in the main window when the palette was shown.
     @ObservationIgnored weak var paletteReturnFocus: NSResponder?
     /// The window `MainView` is in; nil while it is closed.

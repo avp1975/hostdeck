@@ -5,34 +5,62 @@ import HostdeckCore
 /// what choosing a result does.
 extension AppModel {
     /// File › Search Everywhere… and Connections › Go to Connection…. The main window comes
-    /// forward first (from an editor window, say). Not while a sheet or a prompt is up.
+    /// forward first (from an editor window, say; the menu command opens it again if it was
+    /// closed or minimized), and the palette appears once it is key. Not while a sheet or a
+    /// prompt is up.
     func showPalette() {
         guard !isPresentingSheet else { return }
-        if let window = mainWindow, window.isVisible, !window.isKeyWindow {
-            window.makeKeyAndOrderFront(nil)
-            // The menus follow the key window (an editor window has its own Close and Save):
-            // they are read once they have.
-            DispatchQueue.main.async { [weak self] in self?.presentPalette() }
-        } else {
+        if let window = mainWindow, window.isKeyWindow {
             presentPalette()
+            return
         }
+        paletteRequested = Date()
+        if let window = mainWindow, window.isVisible { window.makeKeyAndOrderFront(nil) }
+    }
+
+    /// The main window became key: shows the palette if it was asked for just before.
+    func mainWindowDidBecomeKey() {
+        guard let requested = paletteRequested else { return }
+        paletteRequested = nil
+        // A request the window never answered (it stayed behind a sheet, say) is dropped.
+        guard Date().timeIntervalSince(requested) < 2 else { return }
+        // The menus follow the key window (an editor window has its own Close and Save): they
+        // are read once they have.
+        DispatchQueue.main.async { [weak self] in self?.presentPalette() }
     }
 
     /// Esc, a click beside the panel, or a sheet or a prompt coming up: the palette goes and the
-    /// keyboard goes back where it was.
-    func hidePalette() {
+    /// keyboard goes back where it was (unless `restoringFocus` is false: the focus was already
+    /// taken elsewhere).
+    func hidePalette(restoringFocus: Bool = true) {
         guard isPaletteShown else { return }
         dismissPalette()
-        restorePaletteFocus()
+        if restoringFocus { restorePaletteFocus() } else { paletteReturnFocus = nil }
     }
 
-    /// Chooses a result (↩, or ⌥↩ with `newTab`). The palette is gone before the action runs, so a
-    /// sheet or a prompt the action brings up opens as usual.
+    /// The palette's field lost the keyboard. When another view in the window took it (the
+    /// toolbar's filter, say), the palette goes and the focus stays there. A click in the palette
+    /// itself, or the window losing key, leaves it.
+    func paletteFieldEndedEditing(_ field: NSView) {
+        // The new first responder is set after the field has ended editing.
+        DispatchQueue.main.async { [weak self, weak field] in
+            guard let self, let field, self.isPaletteShown, let window = field.window,
+                  let responder = window.firstResponder as? NSView else { return }
+            if let editor = responder as? NSTextView, editor.isFieldEditor, editor.delegate === field { return }
+            guard !field.isDescendant(of: responder) else { return }
+            self.hidePalette(restoringFocus: false)
+        }
+    }
+
+    /// Chooses a result (↩, or ⌥↩ with `newTab`). The palette is gone and the keyboard back where
+    /// it was before the action runs, so a sheet or a prompt the action brings up opens as usual,
+    /// and a menu command acts where the user was (as when chosen from the menu); a view the
+    /// action brings up takes the focus itself.
     func perform(_ action: PaletteAction, newTab: Bool) {
         // Taken before hiding the palette forgets it.
         var password: String?
         if case .quickConnect(let address) = action { password = palettePassword.take(for: address) }
-        dismissPalette()
+        hidePalette()
         switch action {
         case .connect(let server):
             connect(server, forceNew: newTab)
@@ -48,8 +76,6 @@ extension AppModel {
                   let snippet = offeredSnippets(in: session).first(where: { $0.id == id }) else { return }
             runSnippet(snippet, in: session)
         case .command(let command):
-            // The item acts where the keyboard was, as it would when chosen from the menu.
-            restorePaletteFocus()
             MainMenuReader.perform(command)
         }
     }
@@ -92,7 +118,8 @@ extension AppModel {
     private func makePaletteInput() -> PaletteInput {
         let tree = tree
         let now = Date()
-        let recent = recentServers.recent(in: tree, limit: 5).map { server in
+        // Not capped here: the palette drops servers with an open tab, then shows up to its limit.
+        let recent = recentServers.recent(in: tree, limit: .max).map { server in
             (server: server, lastUsed: LastUsedText.text(
                 recentServers.lastUsed(server.id), now: now, calendar: .current, locale: FileTableView.Style.locale))
         }

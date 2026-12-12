@@ -10,7 +10,6 @@ struct PaletteView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var selection: String?
-    @State private var resultsHeight: CGFloat = 0
 
     private static let width: CGFloat = 680
     private static let top: CGFloat = 96
@@ -52,6 +51,7 @@ struct PaletteView: View {
                     }
                 },
                 onCancel: { model.hidePalette() },
+                onEndEditing: { model.paletteFieldEndedEditing($0) },
                 sanitize: { model.palettePassword.sanitize($0) },
                 isProminent: true)
                 .padding(12)
@@ -81,34 +81,38 @@ struct PaletteView: View {
                 .frame(maxWidth: .infinity)
                 .padding(24)
         } else {
+            // As tall as the rows when they fit in what the window leaves; otherwise that height,
+            // scrolling.
             ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(sections) { section in
-                            Text(section.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.top, 10)
-                                .padding(.bottom, 4)
-                                .accessibilityAddTraits(.isHeader)
-                            ForEach(section.items) { item in
-                                row(item, section: section)
-                                    .id(item.id)
-                            }
-                        }
-                    }
-                    .padding(6)
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { resultsHeight = $0 }
+                ViewThatFits(in: .vertical) {
+                    rows(sections)
+                    ScrollView { rows(sections) }
                 }
-                // As tall as the rows, up to what the window leaves; then they scroll.
-                .frame(maxHeight: resultsHeight)
                 .onChange(of: selection) {
                     guard let selection else { return }
                     proxy.scrollTo(selection)
                 }
             }
         }
+    }
+
+    private func rows(_ sections: [PaletteSection]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(sections) { section in
+                Text(section.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(section.items) { item in
+                    row(item, section: section)
+                        .id(item.id)
+                }
+            }
+        }
+        .padding(6)
     }
 
     private func row(_ item: PaletteItem, section: PaletteSection) -> some View {
@@ -158,7 +162,7 @@ struct PaletteView: View {
         HStack {
             Text("↑↓ choose · ↩ open · ⌥↩ new tab · esc close")
             Spacer(minLength: 12)
-            Text("\(sections.reduce(0) { $0 + $1.items.count }) results")
+            Text("\(Self.selectable(in: sections).count) results")
         }
         .font(.caption)
         .foregroundStyle(.secondary)

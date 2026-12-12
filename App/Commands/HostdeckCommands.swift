@@ -174,11 +174,12 @@ struct HostdeckCommands: Commands {
     }
 }
 
-/// Shows the search palette in the main window, opening the window again if it was closed.
+/// Shows the search palette in the main window, opening the window again if it was closed or
+/// minimized. Asked for first: the palette appears when the window becomes key.
 @MainActor
 private func showPalette(_ model: AppModel, _ openWindow: OpenWindowAction) {
-    if model.mainWindow?.isVisible != true { openWindow(id: "main") }
     model.showPalette()
+    if model.mainWindow?.isVisible != true { openWindow(id: "main") }
 }
 
 private extension View {

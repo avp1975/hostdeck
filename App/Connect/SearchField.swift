@@ -12,6 +12,8 @@ struct SearchField: NSViewRepresentable {
     var onMove: (Int) -> Void = { _ in }
     var onSubmit: (_ option: Bool) -> Void = { _ in }
     var onCancel: (() -> Void)?
+    /// The field lost the keyboard focus (called with the field).
+    var onEndEditing: ((NSSearchField) -> Void)?
     /// Applied to every edit before it reaches `text`; when it changes the text, the field shows
     /// the result at once (e.g. a password taken out of a pasted address), without waiting for a
     /// SwiftUI update that may never come when `text` ends up unchanged.
@@ -63,6 +65,11 @@ struct SearchField: NSViewRepresentable {
             let clean = parent.sanitize(typed)
             if clean != typed { field.stringValue = clean }
             parent.text = clean
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSSearchField else { return }
+            parent.onEndEditing?(field)
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {

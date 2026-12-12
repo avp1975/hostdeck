@@ -37,7 +37,8 @@ struct MainView: View {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: model.isPaletteShown)
         }
-        .background(WindowReader { model.mainWindow = $0 })
+        .background(WindowReader(
+            onChange: { model.mainWindow = $0 }, onBecomeKey: { model.mainWindowDidBecomeKey() }))
         .onDisappear { model.hidePalette() }
         // Any sheet or prompt replaces the palette.
         .onChange(of: model.isPresentingSheet) { _, presenting in
@@ -82,26 +83,40 @@ struct MainView: View {
     }
 }
 
-/// Reports the window the view is in (nil once it leaves it).
+/// Reports the window the view is in (nil once it leaves it) and each time it becomes key.
 private struct WindowReader: NSViewRepresentable {
     let onChange: (NSWindow?) -> Void
+    let onBecomeKey: () -> Void
 
     func makeNSView(context: Context) -> ReaderView {
         let view = ReaderView()
-        view.onChange = onChange
+        updateNSView(view, context: context)
         return view
     }
 
     func updateNSView(_ view: ReaderView, context: Context) {
         view.onChange = onChange
+        view.onBecomeKey = onBecomeKey
     }
 
     final class ReaderView: NSView {
         var onChange: (NSWindow?) -> Void = { _ in }
+        var onBecomeKey: () -> Void = {}
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+            if let window {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(windowDidBecomeKey), name: NSWindow.didBecomeKeyNotification,
+                    object: window)
+            }
             onChange(window)
+            if window?.isKeyWindow == true { onBecomeKey() }
+        }
+
+        @objc private func windowDidBecomeKey(_ notification: Notification) {
+            onBecomeKey()
         }
     }
 }

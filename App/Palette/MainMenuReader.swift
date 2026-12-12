@@ -31,11 +31,9 @@ enum MainMenuReader {
     static func perform(_ command: MenuCommand) {
         DispatchQueue.main.async {
             guard let place = locate(command.indexPath) else { return }
-            let menu = place.menu, index = place.index
-            menu.update()
-            let item = menu.items[index]
+            let item = place.menu.items[place.index]
             guard title(of: item) == command.path.last, item.isEnabled, !item.isHidden else { return }
-            menu.performActionForItem(at: index)
+            place.menu.performActionForItem(at: place.index)
         }
     }
 
@@ -86,11 +84,14 @@ enum MainMenuReader {
 
     // MARK: Performing
 
+    /// Each menu on the way is brought up to date before its items are looked at.
     private static func locate(_ indexPath: [Int]) -> (menu: NSMenu, index: Int)? {
         guard var menu = NSApp.mainMenu, let last = indexPath.last else { return nil }
+        menu.update()
         for index in indexPath.dropLast() {
             guard menu.items.indices.contains(index), let submenu = menu.items[index].submenu else { return nil }
             menu = submenu
+            menu.update()
         }
         guard menu.items.indices.contains(last) else { return nil }
         return (menu, last)
