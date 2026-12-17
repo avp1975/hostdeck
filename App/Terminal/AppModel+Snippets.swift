@@ -61,7 +61,11 @@ extension AppModel {
     /// now; a missing selection or an unusable path is reported before any question is asked.
     /// With `{?Name}` placeholders a sheet asks for their values first.
     func runSnippet(_ snippet: Snippet, in session: Session) {
-        guard session.server.proto.supportsTerminal, session.state == .connected, !isPresentingSheet else { return }
+        guard session.server.proto.supportsTerminal, !isPresentingSheet else { return }
+        guard session.state == .connected else {
+            reportNoConnectionForSnippet(in: session)
+            return
+        }
         let context = SnippetContext(
             folder: session.terminalFolder ?? (session.path.isEmpty ? nil : session.path),
             selection: browser(for: session).selectedItems.map(\.path))
@@ -89,9 +93,7 @@ extension AppModel {
     func sendSnippet(_ snippet: Snippet, in session: Session, context: SnippetContext, answers: [String: String]) {
         guard session.state == .connected, manager.session(session.id) != nil else {
             // The connection went while the questions were asked.
-            if shownSession === session {
-                showHint(String(localized: "Not inserted: no connection to the server"), systemImage: "exclamationmark.triangle")
-            }
+            reportNoConnectionForSnippet(in: session)
             return
         }
         let text: String
@@ -127,7 +129,7 @@ extension AppModel {
                     systemImage: "info.circle")
             case .refusedMultiline:
                 showHint(
-                    String(localized: "Not inserted: this shell doesn't accept multi-line pastes — use one line or a newer shell"),
+                    String(localized: "Not inserted: multi-line snippets need the prompt of zsh, fish or bash 5.1 or newer"),
                     systemImage: "exclamationmark.triangle")
             case .cancelled:
                 // Typing into the terminal also ends the wait; that needs no word. Without a
@@ -140,6 +142,13 @@ extension AppModel {
                     systemImage: "exclamationmark.triangle")
             }
         }
+    }
+
+    /// The tab lost its connection after the snippet was offered; another tab's hint would be out
+    /// of place.
+    func reportNoConnectionForSnippet(in session: Session) {
+        guard shownSession === session else { return }
+        showHint(String(localized: "Not inserted: no connection to the server"), systemImage: "exclamationmark.triangle")
     }
 
     func reportSnippetError(_ error: SnippetError) {

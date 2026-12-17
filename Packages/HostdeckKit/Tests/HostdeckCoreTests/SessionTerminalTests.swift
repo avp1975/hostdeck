@@ -1034,6 +1034,80 @@ import Testing
         #expect(session.canTypeIntoTerminal)
     }
 
+    /// A shell without Hostdeck's prompt hook, just opened, whose paste route refuses lines until
+    /// `accepts` is set (the shell's line editor turns bracketed paste on with its first prompt).
+    @MainActor private final class LateBracketedPaste {
+        var accepts = false
+        var refused = 0
+        var pasted: [String] = []
+    }
+
+    private func hooklessShell() async throws -> (SessionManager, Session, ManualClock, LateBracketedPaste) {
+        let factory = FakeConnectionFactory()
+        factory.loginShell = "/bin/bash"
+        let (manager, session) = try await connected(factory)
+        manager.trackTerminalFolder = { false }
+        let clock = Self.manualClock(session)
+        let route = LateBracketedPaste()
+        session.terminalPaste = { text in
+            guard route.accepts || !text.contains("\n") else {
+                route.refused += 1
+                return false
+            }
+            route.pasted.append(text)
+            return true
+        }
+        await session.openTerminal(cols: 80, rows: 24)
+        try #require(session.shell != nil)
+        return (manager, session, clock, route)
+    }
+
+    @Test(arguments: [(true, SnippetDelivery.insertedNotRun), (false, .inserted)])
+    func linesWaitForANewShellToAcceptThem(_ run: Bool, _ expected: SnippetDelivery) async throws {
+        let (manager, session, _, route) = try await hooklessShell()
+        defer { withExtendedLifetime(manager) {} }
+        let delivery = Task { await session.deliverSnippet("echo a\necho b", run: run) }
+        #expect(await waitUntil { route.refused > 1 })
+        #expect(route.pasted.isEmpty)
+        route.accepts = true
+        #expect(await delivery.value == expected)
+        #expect(route.pasted == ["echo a\necho b"])
+    }
+
+    @Test func linesAreRefusedWhenANewShellNeverAcceptsThem() async throws {
+        let (manager, session, clock, route) = try await hooklessShell()
+        defer { withExtendedLifetime(manager) {} }
+        let delivery = Task { await session.deliverSnippet("echo a\necho b", run: false) }
+        #expect(await waitUntil { route.refused > 1 })
+        clock.advance(Session.multilinePasteWait)
+        #expect(await delivery.value == .refusedMultiline)
+        // The shell is no longer new: refused at once.
+        let refused = route.refused
+        #expect(await session.deliverSnippet("echo a\necho b", run: false) == .refusedMultiline)
+        #expect(route.refused == refused + 1)
+        #expect(route.pasted.isEmpty)
+    }
+
+    @Test func typingEndsTheWaitForLines() async throws {
+        let (manager, session, _, route) = try await hooklessShell()
+        defer { withExtendedLifetime(manager) {} }
+        let delivery = Task { await session.deliverSnippet("echo a\necho b", run: false) }
+        #expect(await waitUntil { route.refused > 1 })
+        session.noteTerminalInput(Array("l".utf8))
+        route.accepts = true
+        #expect(await delivery.value == .cancelled)
+        #expect(route.pasted.isEmpty)
+    }
+
+    @Test func disconnectEndsTheWaitForLines() async throws {
+        let (manager, session, _, route) = try await hooklessShell()
+        let delivery = Task { await session.deliverSnippet("echo a\necho b", run: false) }
+        #expect(await waitUntil { route.refused > 1 })
+        await manager.close(session.id)
+        #expect(await delivery.value == .cancelled)
+        #expect(route.pasted.isEmpty)
+    }
+
     @Test func withoutPasteRouteNothingIsWritten() async throws {
         let (manager, session, shell, _, _, _) = try await shellAtPrompt()
         defer { withExtendedLifetime(manager) {} }

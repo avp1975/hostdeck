@@ -2733,6 +2733,16 @@
         }
       }
     },
+    "Not inserted: multi-line snippets need the prompt of zsh, fish or bash 5.1 or newer" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вставлено: для багаторядкових сніпетів потрібне запрошення zsh, fish або bash 5.1 чи новішого"
+          }
+        }
+      }
+    },
     "Not inserted: no connection to the server" : {
       "localizations" : {
         "uk" : {
@@ -2759,16 +2769,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не вставлено: термінал відкривається надто довго"
-          }
-        }
-      }
-    },
-    "Not inserted: this shell doesn't accept multi-line pastes — use one line or a newer shell" : {
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не вставлено: ця оболонка не приймає багаторядкову вставку — використайте один рядок або новішу оболонку"
           }
         }
       }

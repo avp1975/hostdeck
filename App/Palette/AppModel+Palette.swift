@@ -73,8 +73,8 @@ extension AppModel {
         case .openFolder(let folder):
             openRecentFolder(folder, newTab: newTab)
         case .runSnippet(let id):
-            // Only in the tab the row named, still shown and connected.
-            guard let session = terminalSession, session.id == snippetTabID, session.state == .connected,
+            // Only in the tab the row named, still shown (`runSnippet` reports a lost connection).
+            guard let session = terminalSession, session.id == snippetTabID,
                   let snippet = offeredSnippets(in: session).first(where: { $0.id == id }) else { return }
             runSnippet(snippet, in: session)
         case .command(let command):

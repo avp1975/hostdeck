@@ -224,6 +224,12 @@ public final class Session: Identifiable {
     @ObservationIgnored private var shellAwaitsFirstPrompt = false
     /// How long a snippet waits for the first prompt of a terminal that is still opening.
     public static let snippetPromptWait: Duration = .seconds(10)
+    /// Until when a refused multi-line snippet is offered again to the running shell: one opened
+    /// without the prompt hook gives no sign of its first prompt, with which its line editor turns
+    /// bracketed paste on. nil for a shell with the hook, or without a shell.
+    @ObservationIgnored private var multilinePasteDeadline: ContinuousClock.Instant?
+    /// How long after its opening a shell without the prompt hook may take to accept lines.
+    public static let multilinePasteWait: Duration = .seconds(5)
     /// How often a waiting snippet looks at the prompt again: the prompt settles, and the wait
     /// runs out, on `terminalClock`, which gives no signal.
     static let snippetPollInterval: Duration = .milliseconds(20)
@@ -1018,7 +1024,8 @@ public final class Session: Identifiable {
     /// shell, another snippet, or the task's cancellation. Without a shell or a paste route
     /// nothing is written (the text is never typed into the shell around the terminal view).
     /// Text with a line end while bracketed paste is off is refused by the paste route
-    /// (`.refusedMultiline`, nothing written).
+    /// (`.refusedMultiline`, nothing written); to a shell without the prompt hook it is offered
+    /// again until `multilinePasteWait` after the shell opened.
     public func deliverSnippet(_ text: String, run: Bool) async -> SnippetDelivery {
         cancelSnippetWait()
         guard server.proto.supportsTerminal, !isClosed, state == .connected else { return .cancelled }
@@ -1039,10 +1046,18 @@ public final class Session: Identifiable {
                 if wait.cancelled || Task.isCancelled { return .cancelled }
             }
         }
-        guard !wait.cancelled, !Task.isCancelled, shell != nil, let terminalPaste else { return .cancelled }
+        guard !wait.cancelled, !Task.isCancelled, shell != nil, terminalPaste != nil else { return .cancelled }
         let pressReturn = run && canTypeIntoTerminal
         let generation = shellGeneration
-        guard terminalPaste(text) else { return .refusedMultiline }
+        while true {
+            // Read anew each time: the terminal view may go while the text waits.
+            guard let terminalPaste else { return .cancelled }
+            if terminalPaste(text) { break }
+            guard text.contains(where: \.isNewline), let deadline = multilinePasteDeadline,
+                  terminalClock() < deadline else { return .refusedMultiline }
+            try? await Task.sleep(for: Self.snippetPollInterval)
+            if wait.cancelled || Task.isCancelled { return .cancelled }
+        }
         guard pressReturn else { return run ? .insertedNotRun : .inserted }
 
         // The paste's bytes are on their way; anything typed meanwhile, or a new shell, means
@@ -1094,6 +1109,7 @@ public final class Session: Identifiable {
         terminalNotice = nil
         folderTracker = TerminalFolderTracker(token: token, pendingLines: pendingLines, clock: terminalClock)
         shellAwaitsFirstPrompt = token != nil
+        multilinePasteDeadline = token == nil ? terminalClock() + Self.multilinePasteWait : nil
 
         let (input, continuation) = AsyncStream.makeStream(of: TerminalInput.self)
         shellInput = continuation
@@ -1177,6 +1193,7 @@ public final class Session: Identifiable {
         terminalFolder = nil
         terminalAtPrompt = false
         shellAwaitsFirstPrompt = false
+        multilinePasteDeadline = nil
         shellInput?.finish()
         shellInput = nil
         shellWriter = nil
