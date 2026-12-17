@@ -69,7 +69,14 @@ struct ReleaseNotesTests {
     }
 
     @Test func htmlTagsAndCommentsAreLeftOut() {
-        #expect(lines("<!-- generated -->\n\n<b>hi</b> there") == ["hi there"])
+        #expect(lines("<!-- generated\nby GitHub -->\n\n<b>hi</b> there<br>again") == ["hi there\u{2028}again"])
+        #expect(lines("<img src=\"https://i.example/a.png\">\n\ntext") == ["text"])
+        #expect(lines("<details><summary>More</summary>\n\ntext\n\n</details>") == ["More", "text"])
+    }
+
+    @Test func imagesGiveTheirAlternativeText() {
+        #expect(lines("![window](https://i.example/a.png) ![](https://i.example/b.png)\n\n![](https://i.example/c.png)")
+            .map { $0.trimmingCharacters(in: .whitespaces) } == ["window"])
     }
 
     @Test func plainTextAndNothing() {

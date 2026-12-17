@@ -347,7 +347,8 @@ final class FileBrowserController {
 
     /// Runs `snippet` on the selection in this tab's terminal (see `AppModel.runSnippet`).
     func runSnippet(_ snippet: Snippet) {
-        guard canRunSnippet else { return }
+        // A connection lost while the menu was open goes through: the model reports it.
+        guard canRunSnippet || session.state != .connected else { return }
         model?.runSnippet(snippet, in: session)
     }
 

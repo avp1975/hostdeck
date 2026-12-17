@@ -18,9 +18,17 @@ enum ReleaseNotesText {
                 result.append(NSAttributedString(string: "\(marker)\t", attributes: [.font: NSFont.systemFont(ofSize: size)]))
             }
             result.append(text(of: block))
+            let range = NSRange(location: start, length: result.length - start)
             result.addAttributes(
                 [.paragraphStyle: paragraphStyle(for: block, after: previous), .foregroundColor: NSColor.labelColor],
-                range: NSRange(location: start, length: result.length - start))
+                range: range)
+            // Lines of code stay separate paragraphs, so that copied code has real line ends: only
+            // the first one is set apart from the block above.
+            let firstLineEnd = (result.string as NSString).range(of: "\n", range: range)
+            if firstLineEnd.location != NSNotFound {
+                let rest = NSRange(location: NSMaxRange(firstLineEnd), length: NSMaxRange(range) - NSMaxRange(firstLineEnd))
+                result.addAttribute(.paragraphStyle, value: paragraphStyle(for: block, after: nil), range: rest)
+            }
             previous = block
         }
         return result
@@ -36,9 +44,7 @@ enum ReleaseNotesText {
             if run.inlinePresentationIntent?.contains(.strikethrough) == true {
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             }
-            // One paragraph, so the lines of code are not spaced like paragraphs.
-            let string = String(block.text[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
-            result.append(NSAttributedString(string: string, attributes: attributes))
+            result.append(NSAttributedString(string: String(block.text[run.range].characters), attributes: attributes))
         }
         return result
     }

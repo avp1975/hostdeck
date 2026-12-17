@@ -134,7 +134,11 @@ extension AppModel {
             case .cancelled:
                 // Typing into the terminal also ends the wait; that needs no word. Without a
                 // shell the terminal did not open (in time).
-                guard session.state == .connected, session.shell == nil else { return }
+                guard session.state == .connected else {
+                    self.reportNoConnectionForSnippet(in: session)
+                    return
+                }
+                guard session.shell == nil else { return }
                 showHint(
                     session.isOpeningTerminal
                         ? String(localized: "Not inserted: the terminal is taking too long to open")

@@ -1108,6 +1108,33 @@ import Testing
         #expect(route.pasted.isEmpty)
     }
 
+    @Test func shellExitEndsTheWaitForLines() async throws {
+        let (manager, session, _, route) = try await hooklessShell()
+        defer { withExtendedLifetime(manager) {} }
+        let shell = try fakeShell(session)
+        let delivery = Task { await session.deliverSnippet("echo a\necho b", run: false) }
+        #expect(await waitUntil { route.refused > 1 })
+        shell.finish()
+        #expect(await delivery.value == .cancelled)
+        #expect(route.pasted.isEmpty)
+    }
+
+    @Test func anotherSnippetOrCancellationEndsTheWaitForLines() async throws {
+        let (manager, session, _, route) = try await hooklessShell()
+        defer { withExtendedLifetime(manager) {} }
+        let first = Task { await session.deliverSnippet("echo a\necho b", run: false) }
+        #expect(await waitUntil { route.refused > 1 })
+        #expect(await session.deliverSnippet("uptime", run: false) == .inserted)
+        #expect(await first.value == .cancelled)
+
+        let refused = route.refused
+        let second = Task { await session.deliverSnippet("echo c\necho d", run: false) }
+        #expect(await waitUntil { route.refused > refused + 1 })
+        second.cancel()
+        #expect(await second.value == .cancelled)
+        #expect(route.pasted == ["uptime"])
+    }
+
     @Test func withoutPasteRouteNothingIsWritten() async throws {
         let (manager, session, shell, _, _, _) = try await shellAtPrompt()
         defer { withExtendedLifetime(manager) {} }

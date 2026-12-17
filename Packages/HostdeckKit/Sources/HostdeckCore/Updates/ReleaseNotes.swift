@@ -65,10 +65,18 @@ public enum ReleaseNotes {
         var result = AttributedString()
         for run in source.runs {
             let intent = run.inlinePresentationIntent ?? []
-            let characters = String(source[run.range].characters)
-            if intent.contains(.inlineHTML) { continue }
-            if intent.contains(.blockHTML), characters.hasPrefix("<!--") { continue }
-            let isBreak = intent.contains(.softBreak) || intent.contains(.lineBreak)
+            // U+FFFC stands for an image without alternative text.
+            var characters = String(source[run.range].characters).replacingOccurrences(of: "\u{FFFC}", with: "")
+            var isBreak = intent.contains(.softBreak) || intent.contains(.lineBreak)
+            if intent.contains(.inlineHTML) {
+                guard characters.lowercased().hasPrefix("<br") else { continue }
+                isBreak = true
+            } else if intent.contains(.blockHTML) {
+                characters = characters
+                    .replacingOccurrences(of: "(?s)<!--.*?-->|<[^>]*>", with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "\n", with: "\u{2028}")
+            }
             var piece = AttributedString(isBreak ? "\u{2028}" : characters)
             let style = intent.intersection([.stronglyEmphasized, .emphasized, .code, .strikethrough])
             if !style.isEmpty { piece.inlinePresentationIntent = style }
