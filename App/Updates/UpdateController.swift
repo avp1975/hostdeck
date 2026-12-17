@@ -128,23 +128,17 @@ final class UpdateController {
 
     /// The release notes as read-only styled text in a scroll view. Nothing is loaded from the network.
     private static func notesView(_ notes: String) -> NSView {
-        let text = (try? AttributedString(markdown: notes, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(notes)
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 160))
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         let textView = NSTextView(frame: scroll.bounds)
         textView.isEditable = false
         textView.drawsBackground = false
-        textView.textContainerInset = NSSize(width: 4, height: 4)
+        textView.textContainerInset = NSSize(width: 4, height: 6)
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
-        let styled = NSMutableAttributedString(attributedString: NSAttributedString(text))
-        styled.addAttributes([.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
-                              .foregroundColor: NSColor.labelColor],
-                             range: NSRange(location: 0, length: styled.length))
-        textView.textStorage?.setAttributedString(styled)
+        textView.textStorage?.setAttributedString(ReleaseNotesText.attributedString(for: notes))
         scroll.documentView = textView
         return scroll
     }
