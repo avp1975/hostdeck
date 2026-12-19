@@ -132,13 +132,11 @@ final class SFTPFileSystemTests {
 
     @Test func relativePathsAreRefusedAndNothingIsDeleted() async throws {
         let (connection, fs) = try await connect()
-        defer { Task { await connection.close() } }
         // A folder in the SFTP working directory (home), reachable by its relative name.
         let home = try await fs.home()
         let name = "hostdeck-rel-\(UUID().uuidString)"
         let absolute = RemotePath.join(home, name)
         try await sh(connection, "mkdir -p -- \(RemotePath.shellQuote(absolute))/inner && touch -- \(RemotePath.shellQuote(absolute))/inner/f")
-        defer { Task { _ = try? await connection.client.executeCommand("rm -rf -- \(RemotePath.shellQuote(absolute))") } }
 
         func expectRefused(_ body: () async throws -> Void) async {
             do {
@@ -151,19 +149,28 @@ final class SFTPFileSystemTests {
                 }
             }
         }
-        await expectRefused { _ = try await fs.list(name) }
-        await expectRefused { _ = try await fs.stat(name) }
-        await expectRefused { _ = try await fs.realpath(name) }
-        await expectRefused { try await fs.delete(RemoteItem(path: name, name: name, kind: .directory)) }
-        await expectRefused { try await fs.delete(RemoteItem(path: "\(name)/inner/f", name: "f", kind: .file)) }
-        await expectRefused { try await fs.chmod(name, Permissions(mode: 0o700)) }
-        await expectRefused { try await fs.mkdir("\(name)/new") }
-        await expectRefused { try await fs.rename("\(name)/inner", to: "\(absolute)/moved") }
+        var failure: Error?
+        do {
+            await expectRefused { _ = try await fs.list(name) }
+            await expectRefused { _ = try await fs.stat(name) }
+            await expectRefused { _ = try await fs.realpath(name) }
+            await expectRefused { try await fs.delete(RemoteItem(path: name, name: name, kind: .directory)) }
+            await expectRefused { try await fs.delete(RemoteItem(path: "\(name)/inner/f", name: "f", kind: .file)) }
+            await expectRefused { try await fs.chmod(name, Permissions(mode: 0o700)) }
+            await expectRefused { try await fs.mkdir("\(name)/new") }
+            await expectRefused { try await fs.rename("\(name)/inner", to: "\(absolute)/moved") }
 
-        // Nothing was touched.
-        let left = try await fs.list(RemotePath.join(absolute, "inner"))
-        #expect(left.map(\.name) == ["f"])
-        #expect(try await fs.realpath(absolute) == absolute)
+            // Nothing was touched.
+            let left = try await fs.list(RemotePath.join(absolute, "inner"))
+            #expect(left.map(\.name) == ["f"])
+            #expect(try await fs.realpath(absolute) == absolute)
+        } catch {
+            failure = error
+        }
+        // Waited for, before the connection closes: else the folder stays on the server.
+        _ = try? await connection.client.executeCommand("rm -rf -- \(RemotePath.shellQuote(absolute))")
+        await connection.close()
+        if let failure { throw failure }
     }
 
     @Test func manyListingsDoNotExhaustHandles() async throws {

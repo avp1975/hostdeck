@@ -284,12 +284,19 @@ public final class HostdeckTerminalView: TerminalView {
     /// Builds the context menu for a right click (unless the program takes mouse clicks).
     var contextMenu: (() -> NSMenu?)?
 
+    /// The least contrast of text with its background (WCAG AA for text of this size).
+    static let minimumTextContrast: CGFloat = 4.5
+
     /// One character cell of the font (an estimate of SwiftTerm's own, which is internal).
     private(set) var cellSize: NSSize
 
     override init(frame: CGRect, font: NSFont?) {
         cellSize = Self.cellSize(of: font ?? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
         super.init(frame: frame, font: font)
+        // The standard 16 colours do not suit both themes (dark blue on the dark background, yellow
+        // on the light one): text too close to its background is lightened or darkened just
+        // enough to be read. Backgrounds and shapes keep the program's colours.
+        minimumContrastRatio = Self.minimumTextContrast
         applySystemColors()
     }
 

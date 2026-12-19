@@ -3053,6 +3053,16 @@
         }
       }
     },
+    "Port Forwarding…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переадресація портів…"
+          }
+        }
+      }
+    },
     "Port Forwarding — %@" : {
       "localizations" : {
         "uk" : {

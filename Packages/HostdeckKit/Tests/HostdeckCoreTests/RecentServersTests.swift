@@ -68,7 +68,7 @@ import Testing
     }
 
     @Test func textToday() {
-        #expect(text(date(2026, 11, 27, 14, 2), now: date(2026, 11, 27, 18)) == "Today, 2:02 PM")
+        #expect(text(date(2026, 11, 27, 14, 2), now: date(2026, 11, 27, 18)) == "Today at 2:02 PM")
     }
     @Test func textYesterday() {
         #expect(text(date(2026, 11, 26, 23), now: date(2026, 11, 27, 1)) == "Yesterday")

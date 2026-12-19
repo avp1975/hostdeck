@@ -253,6 +253,17 @@ final class AppModel {
     /// The file panel of the shown tab (menu commands act on it).
     var shownBrowser: FileBrowserController? { shownSession.map(browser(for:)) }
 
+    /// The shown tab has its files and their toolbar on screen, free for a list to open there.
+    private var showsFileToolbar: Bool {
+        guard let session = shownSession, !session.path.isEmpty, !isPresentingSheet else { return false }
+        if case .failed = session.state { return false }
+        return true
+    }
+    /// The Connections menu's "Transfers": the shown tab has jobs to list.
+    var canShowTransfers: Bool { showsFileToolbar && shownSession?.transfers.jobs.isEmpty == false }
+    /// The Connections menu's "Port Forwarding…": SFTP tabs only.
+    var canShowForwards: Bool { showsFileToolbar && shownSession?.server.proto.supportsTerminal == true }
+
     /// Each tab's file panel state, kept while the tab is open so its selection and sort
     /// survive switching tabs.
     func browser(for session: Session) -> FileBrowserController {

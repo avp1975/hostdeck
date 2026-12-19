@@ -38,6 +38,11 @@ final class FileBrowserController {
     var sort = FileSort.default
     /// The transfer list (popover of the toolbar indicator) is open.
     var isShowingTransfers = false
+    /// The port forward list (popover of the toolbar indicator) is open.
+    var isShowingForwards = false
+    /// "Port Forwarding…" was chosen while the tab has no rules: the indicator is in the toolbar
+    /// for its list to hang from, and opens it as it appears.
+    private(set) var revealsForwards = false
     /// Finished jobs the user has seen in the transfer list.
     private var seenJobs: Set<UUID> = []
 
@@ -392,6 +397,25 @@ final class FileBrowserController {
             : String(localized: "Choose a folder for \(items.count) items")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         follow(session.transfers.download(items, to: url), refreshing: nil)
+    }
+
+    /// The toolbar has the port forward indicator: the tab has rules, or its list is open.
+    /// Forwards ride on the SSH connection, so FTP tabs never have it.
+    var showsForwards: Bool {
+        session.server.proto.supportsTerminal
+            && (!session.forwards.isEmpty || isShowingForwards || revealsForwards)
+    }
+
+    /// The menu's "Port Forwarding…".
+    func showForwards() {
+        if showsForwards { isShowingForwards = true } else { revealsForwards = true }
+    }
+
+    /// The indicator appeared in the toolbar.
+    func forwardsIndicatorAppeared() {
+        guard revealsForwards else { return }
+        revealsForwards = false
+        isShowingForwards = true
     }
 
     /// Something to show in the toolbar: a job runs, the list is open, or a job finished that

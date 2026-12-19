@@ -73,17 +73,12 @@ struct FileBrowserView: View {
                 TransfersButton(browser: browser)
             }
         }
-        // Forwards ride on the SSH connection: SFTP tabs only.
-        if session.server.proto.supportsTerminal {
+        if browser.showsForwards {
             ToolbarItem(placement: .primaryAction) {
-                ForwardsIndicator(session: session)
+                ForwardsIndicator(browser: browser)
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            ProgressView()
-                .controlSize(.small)
-                .opacity(session.loadingPath == nil ? 0 : 1)
-                .help(session.loadingPath.map { String(localized: "Loading \($0)") } ?? "")
             Button { browser.chooseAndUpload() } label: { Label("Upload…", systemImage: "arrow.up.doc") }
                 .help("Upload files and folders to this folder (⇧⌘U)")
                 .disabled(!browser.canUpload)
@@ -96,8 +91,19 @@ struct FileBrowserView: View {
             Button { browser.newFile() } label: { Label("New File", systemImage: "doc.badge.plus") }
                 .help("New File (⌥⌘N)")
                 .disabled(!browser.canOperate)
-            Button { browser.refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                .help("Refresh (⌘R)")
+            Button { browser.refresh() } label: {
+                Label {
+                    Text("Refresh")
+                } icon: {
+                    if session.loadingPath == nil {
+                        Image(systemName: "arrow.clockwise")
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+                .help(session.loadingPath.map { String(localized: "Loading \($0)") } ?? String(localized: "Refresh (⌘R)"))
                 .disabled(!browser.canOperate)
             Toggle(isOn: terminalShown) { Label("Terminal", systemImage: "apple.terminal") }
                 .toggleStyle(.button)

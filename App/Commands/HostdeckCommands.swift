@@ -99,6 +99,11 @@ struct HostdeckCommands: Commands {
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])
                 .disabled(model.manager.sessions.isEmpty)
             Divider()
+            Button("Transfers") { model.shownBrowser?.isShowingTransfers = true }
+                .disabled(!model.canShowTransfers)
+            Button("Port Forwarding…") { model.shownBrowser?.showForwards() }
+                .disabled(!model.canShowForwards)
+            Divider()
             ForEach(1...9, id: \.self) { number in
                 Button(title(number)) { model.select(index: number - 1) }
                     .keyboardShortcut(KeyEquivalent(Character(String(number))), modifiers: .command)

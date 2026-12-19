@@ -3,15 +3,18 @@ import HostdeckCore
 import SwiftUI
 
 /// The toolbar indicator of an SFTP tab's port forwards: "⇄ N", N being the rules listening
-/// now (just "⇄" while the tab has no rules). A click opens the list.
+/// now. A click opens the list. Shown only while the tab has rules or the list is open
+/// (`FileBrowserController.showsForwards`); the first rule is added from the menu's
+/// "Port Forwarding…" or the server's form.
 struct ForwardsIndicator: View {
-    let session: Session
+    let browser: FileBrowserController
     @Environment(AppModel.self) private var model
-    @State private var isShowingList = false
 
     var body: some View {
+        @Bindable var browser = browser
+        let session = browser.session
         let active = session.forwards.filter(\.state.isActive).count
-        Button { isShowingList.toggle() } label: {
+        Button { browser.isShowingForwards.toggle() } label: {
             HStack(spacing: 3) {
                 Image(systemName: "arrow.left.arrow.right")
                 if !session.forwards.isEmpty {
@@ -23,10 +26,13 @@ struct ForwardsIndicator: View {
         .help("Port Forwarding")
         .accessibilityLabel(Text("Port Forwarding"))
         .accessibilityValue(session.forwards.isEmpty ? Text(verbatim: "") : Text(verbatim: "\(active)"))
-        .popover(isPresented: $isShowingList, arrowEdge: .bottom) {
+        .popover(isPresented: $browser.isShowingForwards, arrowEdge: .bottom) {
             ForwardsList(session: session)
                 .environment(model)
+                // Closed by switching tabs: it does not come back by itself later.
+                .onDisappear { browser.isShowingForwards = false }
         }
+        .onAppear { browser.forwardsIndicatorAppeared() }
     }
 }
 

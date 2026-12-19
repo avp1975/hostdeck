@@ -101,7 +101,7 @@
 "only methods Hostdeck does not support yet, such as keyboard-interactive" = "лише методи, які Hostdeck поки не підтримує, як-от keyboard-interactive";
 "self-signed" = "самопідписаний";
 "“%@” — %@:%@" = "«%@» — %@:%@";
-"Today, %@" = "Сьогодні, %@";
+"Today at %@" = "Сьогодні, %@";
 "Yesterday" = "Учора";
 "—" = "—";
 "%lld of %lld selected" = "Вибрано %lld з %lld";

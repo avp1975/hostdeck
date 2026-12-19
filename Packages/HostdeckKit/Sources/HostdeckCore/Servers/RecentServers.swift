@@ -37,7 +37,7 @@ import Observation
 }
 
 public enum LastUsedText {
-    /// "Today, 2:02 PM" / "Yesterday" / "Nov 12" (this year) / "Nov 12, 2025" / "—" (nil).
+    /// "Today at 2:02 PM" / "Yesterday" / "Nov 12" (this year) / "Nov 12, 2025" / "—" (nil).
     public static func text(_ date: Date?, now: Date, calendar: Calendar, locale: Locale) -> String {
         guard let date else { return loc("—") }
         var calendar = calendar
@@ -45,7 +45,7 @@ public enum LastUsedText {
         if calendar.isDate(date, inSameDayAs: now) {
             let time = date.formatted(
                 Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
-            return loc("Today, \(time)")
+            return loc("Today at \(time)")
         }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
             return loc("Yesterday")
