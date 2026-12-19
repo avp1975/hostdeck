@@ -25,6 +25,8 @@ public final class TerminalController: NSObject {
     public let view: HostdeckTerminalView
     /// «Show in Files» from the terminal's context menu; set by the app.
     public var onShowFolderInFiles: (() -> Void)?
+    /// Opens a clicked link; tests replace it.
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Keeps the OSC 1337 observation alive.
     private var oscObservation: TerminalOscObservation?
 
@@ -248,12 +250,11 @@ extension TerminalController: TerminalViewDelegate {
 
     public func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 
-    /// Only web and mail links open (on this Mac). A bare path names a file on the server,
-    /// so it is never handed to the local default handler.
-    public func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        guard let url = URL(string: link), let scheme = url.scheme?.lowercased(),
-              ["http", "https", "mailto"].contains(scheme) else { return }
-        NSWorkspace.shared.open(url)
+    /// Only web and mail links open, on this Mac (`TerminalLink`); anything else does nothing.
+    /// SwiftTerm's own handling would look a path up among this Mac's files and show alerts.
+    public func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        guard let url = TerminalLink.url(for: request.link) else { return }
+        openURL(url)
     }
 }
 
@@ -365,6 +366,16 @@ public final class HostdeckTerminalView: TerminalView {
             mirror = current.superclassMirror
         }
         return nil
+    }
+
+    /// The pointing hand and the link preview promise only what a click does.
+    public override func pointerShowsHand(overLink link: String, isExplicit: Bool) -> Bool {
+        TerminalLink.url(for: link) != nil
+    }
+
+    /// A path in the output is the server's: never looked up among this Mac's files.
+    public override func resolveLocalLink(_ link: String, shellDirectory: URL?) -> TerminalLocalLinkResolution {
+        .blocked
     }
 
     public override func menu(for event: NSEvent) -> NSMenu? {
