@@ -3,8 +3,8 @@ import AppKit
 import SwiftTerm
 import Testing
 
-/// Output from a server (or a file shown with `cat`) must not take the app down: each of these
-/// sequences used to crash, hang or overfill a terminal view. A failure here ends the test run.
+/// Output from a server (or a file shown with `cat`) must not take the app down. Each of these
+/// sequences crashed or hung some version of SwiftTerm. A crash here ends the test run.
 @MainActor
 @Suite(.english)
 struct HostileOutputTests {
@@ -23,6 +23,8 @@ struct HostileOutputTests {
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [
+        // An inline GIF that declares a zero width: its aspect ratio is not a number.
+        "\(esc)]1337;File=inline=1;width=5:R0lGODlhAAABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7\u{7}",
         "\(esc)[8;24;80t",
         "\(esc)P q#0~~\(end)",
         "\(esc)Pq#99999999999999999999~\(end)",
