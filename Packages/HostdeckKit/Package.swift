@@ -14,7 +14,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/orlandos-nl/Citadel", exact: "0.12.1"),
-        .package(url: "https://github.com/Wellz26/swift-nio-ssh", exact: "0.3.7"),
+        .package(url: "https://github.com/Wellz26/swift-nio-ssh", exact: "0.3.8"),
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.1"),
         .package(url: "https://github.com/apple/swift-crypto", exact: "3.15.1"),
         .package(url: "https://github.com/apple/swift-nio", exact: "2.105.0"),

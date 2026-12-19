@@ -2040,7 +2040,7 @@ This product contains a derivation of "TokenBucket.swift" from Swift Package Man
 ## swift-nio-ssh
 
 - URL: https://github.com/Wellz26/swift-nio-ssh
-- Version: 0.3.7
+- Version: 0.3.8
 
 ### LICENSE.txt
 
