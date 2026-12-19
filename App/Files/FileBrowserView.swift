@@ -11,6 +11,12 @@ struct FileBrowserView: View {
     var body: some View {
         let browser = model.browser(for: session)
         VStack(spacing: 0) {
+            PathBar(
+                serverName: session.server.displayName, path: session.path, loadingPath: session.loadingPath
+            ) { path in
+                browser.open(path)
+            }
+            Divider()
             FileTableView(
                 browser: browser,
                 token: FileListToken(browser),
@@ -62,11 +68,6 @@ struct FileBrowserView: View {
             Button { browser.goUp() } label: { Label("Enclosing Folder", systemImage: "chevron.up") }
                 .help("Enclosing Folder (⌘↑)")
                 .disabled(!browser.canGoUp)
-        }
-        ToolbarItem(placement: .principal) {
-            PathCrumbs(path: session.path, loadingPath: session.loadingPath) { path in
-                browser.open(path)
-            }
         }
         if browser.showsTransfers {
             ToolbarItem(placement: .primaryAction) {
@@ -124,99 +125,5 @@ struct FileBrowserView: View {
             return String(localized: "Delete “\(FileBrowserController.displayName(items[0].name))”?")
         }
         return String(localized: "Delete \(items.count) items?")
-    }
-}
-
-/// The shown folder as clickable crumbs. While another folder loads, its crumb is grey: an
-/// ancestor of the shown folder is greyed in place, a subfolder is appended in grey, and any
-/// other folder is appended as "→ name".
-struct PathCrumbs: View {
-    let path: String
-    let loadingPath: String?
-    let open: (String) -> Void
-
-    /// More crumbs than this collapse the middle ones into a "…" menu.
-    private static let limit = 6
-
-    private struct Crumb: Identifiable {
-        let name: String
-        let path: String
-        let pending: Bool
-        var id: String { path }
-    }
-
-    var body: some View {
-        let crumbs = self.crumbs
-        HStack(spacing: 3) {
-            if crumbs.count > Self.limit {
-                crumb(crumbs[0])
-                separator
-                Menu("…") {
-                    ForEach(crumbs[1..<(crumbs.count - Self.limit + 2)]) { crumb in
-                        Button(FileBrowserController.displayName(crumb.name)) { open(crumb.path) }
-                    }
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                ForEach(crumbs.suffix(Self.limit - 2)) { crumb in
-                    separator
-                    self.crumb(crumb)
-                }
-            } else {
-                ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
-                    if index > 0 { separator }
-                    self.crumb(crumb)
-                }
-            }
-            if let other = otherTarget {
-                Image(systemName: "arrow.right")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                Text(FileBrowserController.displayName(other == "/" ? "/" : other.split(separator: "/").last.map(String.init) ?? other))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help(other)
-            }
-        }
-        .fixedSize()
-    }
-
-    private var separator: some View {
-        Image(systemName: "chevron.right")
-            .font(.caption2)
-            .foregroundStyle(.tertiary)
-    }
-
-    private func crumb(_ crumb: Crumb) -> some View {
-        Button { open(crumb.path) } label: {
-            Text(FileBrowserController.displayName(crumb.name))
-                .lineLimit(1)
-                .foregroundStyle(crumb.pending ? .secondary : .primary)
-        }
-        .buttonStyle(.borderless)
-        .help(crumb.path)
-    }
-
-    private var crumbs: [Crumb] {
-        guard !path.isEmpty else { return [] }
-        let shown = RemotePath.components(path)
-        var result = shown.map { Crumb(name: $0.name, path: $0.path, pending: $0.path == loadingPath) }
-        if let loadingPath, isDescendant(loadingPath, of: path) {
-            result += RemotePath.components(loadingPath).dropFirst(shown.count)
-                .map { Crumb(name: $0.name, path: $0.path, pending: true) }
-        }
-        return result
-    }
-
-    /// A loading folder that is neither on the shown path nor below it.
-    private var otherTarget: String? {
-        guard let loadingPath, !path.isEmpty, loadingPath != path,
-              !isDescendant(loadingPath, of: path), !isDescendant(path, of: loadingPath) else { return nil }
-        return loadingPath
-    }
-
-    private func isDescendant(_ child: String, of parent: String) -> Bool {
-        child != parent && child.hasPrefix(parent == "/" ? "/" : parent + "/")
     }
 }

@@ -849,6 +849,16 @@
         }
       }
     },
+    "Ask when connecting" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запитати під час під’єднання"
+          }
+        }
+      }
+    },
     "Back" : {
       "localizations" : {
         "uk" : {
@@ -1117,6 +1127,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Закрити без вивантаження"
+          }
+        }
+      }
+    },
+    "Collapsed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Згорнуто"
           }
         }
       }
@@ -1873,6 +1893,16 @@
         }
       }
     },
+    "Expanded" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Розгорнуто"
+          }
+        }
+      }
+    },
     "Expected:" : {
       "localizations" : {
         "uk" : {
@@ -2473,6 +2503,16 @@
         }
       }
     },
+    "More Options" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додаткові параметри"
+          }
+        }
+      }
+    },
     "More requests in the queue: %lld" : {
       "localizations" : {
         "uk" : {
@@ -3003,6 +3043,16 @@
         }
       }
     },
+    "Path" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шлях"
+          }
+        }
+      }
+    },
     "Permissions" : {
       "localizations" : {
         "uk" : {
@@ -3259,6 +3309,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Замінити"
+          }
+        }
+      }
+    },
+    "Required" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обов’язково"
           }
         }
       }
@@ -3909,12 +3969,12 @@
         }
       }
     },
-    "The password is stored in Keychain. You can leave it empty — it will be requested when connecting." : {
+    "The password is stored in Keychain." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Пароль зберігається у Зв’язці ключів. Можна залишити поле порожнім — пароль буде запитано під час під’єднання."
+            "value" : "Пароль зберігається у Зв’язці ключів."
           }
         }
       }

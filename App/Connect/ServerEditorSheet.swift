@@ -31,6 +31,8 @@ struct ServerEditorSheet: View {
     @State private var parent: UUID?
     /// The port forward rules (saved for SFTP only).
     @State private var forwards: [ForwardDraft]
+    /// "More Options" is open: from the start when the server has any of them set.
+    @State private var showsMore: Bool
     @FocusState private var hostFocused: Bool
     @State private var error: String?
     @State private var warning: String?
@@ -60,6 +62,8 @@ struct ServerEditorSheet: View {
         _nameEncoding = State(initialValue: server.nameEncoding ?? .auto)
         _parent = State(initialValue: request.parent)
         _forwards = State(initialValue: server.portForwards.map(ForwardDraft.init))
+        _showsMore = State(initialValue: !(server.initialPath ?? "").isEmpty || server.jumpServerID != nil
+            || (server.nameEncoding ?? .auto) != .auto || !server.portForwards.isEmpty)
     }
 
     var body: some View {
@@ -68,114 +72,11 @@ struct ServerEditorSheet: View {
                 .font(.headline)
                 .padding([.horizontal, .top], 20)
             Form {
-                Section {
-                    Picker("Protocol", selection: protocolSelection) {
-                        ForEach(ServerProtocol.allCases, id: \.self) { proto in
-                            Text(proto.displayName).tag(proto)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                } footer: {
-                    if proto == .ftp {
-                        Text("The password and files are sent unencrypted. If your host supports FTPS, choose it.")
-                            .formFooter()
-                    }
-                }
-                Section {
-                    TextField("Host", text: $host, prompt: Text("example.com"))
-                        .focused($hostFocused)
-                        .onSubmit { recognizeAddress(in: host) }
-                        .onChange(of: host) { old, new in
-                            // More than one character put in at once is a paste (also over a
-                            // selection): recognised at once. Typed text waits for Return or leaving
-                            // the field (a half-typed `u@h`).
-                            if TextInsertion.inserted(from: old, to: new).count > 1 { recognizeAddress(in: new) }
-                        }
-                        .onChange(of: hostFocused) {
-                            if !hostFocused { recognizeAddress(in: host) }
-                        }
-                    TextField("Port", value: $port, format: .number.grouping(.never))
-                    TextField("User", text: $user)
-                } footer: {
-                    if hostNeedsHint {
-                        Text("Enter only a host name or an IP address.")
-                            .formFooter(warning: true)
-                    }
-                }
-                Section {
-                    if proto.supportsKeyAuth {
-                        Picker("Sign-in method", selection: $method) {
-                            Text("Password").tag(SignInMethod.password)
-                            Text("Key File").tag(SignInMethod.keyFile)
-                            Text("SSH Agent").tag(SignInMethod.agent)
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                    if logsInWithAgent {
-                        AgentKeyPicker(selection: $agentKey, keys: agentKeys)
-                    } else if logsInWithKeyFile {
-                        LabeledContent("Key file") {
-                            HStack {
-                                TextField("Key file", text: $keyPath, prompt: Text("~/.ssh/id_ed25519"))
-                                    .labelsHidden()
-                                Button("Choose…", action: chooseKeyFile)
-                            }
-                        }
-                    } else {
-                        SecureField("Password", text: $password, prompt: Text(request.isNew ? "" : String(localized: "Unchanged")))
-                    }
-                } footer: {
-                    if logsInWithAgent {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let agentProblem { Text(agentProblem).formFooter(warning: true) }
-                            if let agentSecretNotice { Text(agentSecretNotice).formFooter() }
-                        }
-                    } else {
-                        Text(authFooter)
-                            .formFooter()
-                    }
-                }
-                Section {
-                    TextField("Name", text: $name, prompt: Text(namePrompt))
-                        .onChange(of: name) { old, new in
-                            // Names are free text: only a paste (more than one character at once) is
-                            // taken for an address, typed text never is.
-                            if TextInsertion.inserted(from: old, to: new).count > 1 { recognizePastedName(new) }
-                        }
-                    TextField("Start folder", text: $initialPath, prompt: Text("Home folder"))
-                    Picker("Group", selection: $parent) {
-                        Text("No group").tag(UUID?.none)
-                        ForEach(model.tree.allFolders(), id: \.folder.id) { item in
-                            Text(item.path.joined(separator: " ▸ ")).tag(Optional(item.folder.id))
-                        }
-                    }
-                    if proto.supportsKeyAuth {
-                        Picker("Jump server", selection: jumpSelection) {
-                            Text("None").tag(UUID?.none)
-                            ForEach(jumpCandidates) { server in
-                                Text(server.displayName).tag(Optional(server.id))
-                            }
-                        }
-                    }
-                    if proto != .sftp {
-                        Picker("Name encoding", selection: $nameEncoding) {
-                            ForEach(NameEncoding.allCases, id: \.self) { encoding in
-                                Text(encoding.displayName).tag(encoding)
-                            }
-                        }
-                    }
-                } footer: {
-                    if nameNeedsHint {
-                        Text("Remove the password from the name.")
-                            .formFooter(warning: true)
-                    } else if proto.supportsKeyAuth, jumpSelection.wrappedValue != nil {
-                        Text("Hostdeck connects to this server through the jump server.")
-                            .formFooter()
-                    }
-                }
-                if proto.supportsTerminal {
-                    PortForwardsSection(drafts: $forwards)
-                }
+                protocolSection
+                addressSection
+                signInSection
+                nameSection
+                moreOptions
             }
             // The look of the Settings window; the sheet's own background shows through, so the
             // title and the buttons sit on the same surface as the sections.
@@ -218,6 +119,167 @@ struct ServerEditorSheet: View {
         } message: { text in
             Text(text)
         }
+    }
+
+    // MARK: Sections
+
+    @ViewBuilder
+    private var protocolSection: some View {
+        Section {
+            Picker("Protocol", selection: protocolSelection) {
+                ForEach(ServerProtocol.allCases, id: \.self) { proto in
+                    Text(proto.displayName).tag(proto)
+                }
+            }
+            .pickerStyle(.segmented)
+        } footer: {
+            if proto == .ftp {
+                Text("The password and files are sent unencrypted. If your host supports FTPS, choose it.")
+                    .formFooter()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var addressSection: some View {
+        Section {
+            TextField("Host", text: $host, prompt: Text("example.com"))
+                .focused($hostFocused)
+                .onSubmit { recognizeAddress(in: host) }
+                .onChange(of: host) { old, new in
+                    // More than one character put in at once is a paste (also over a
+                    // selection): recognised at once. Typed text waits for Return or leaving
+                    // the field (a half-typed `u@h`).
+                    if TextInsertion.inserted(from: old, to: new).count > 1 { recognizeAddress(in: new) }
+                }
+                .onChange(of: hostFocused) {
+                    if !hostFocused { recognizeAddress(in: host) }
+                }
+            TextField("Port", value: $port, format: .number.grouping(.never))
+            TextField("User", text: $user, prompt: Text("Required"))
+        } footer: {
+            if hostNeedsHint {
+                Text("Enter only a host name or an IP address.")
+                    .formFooter(warning: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var signInSection: some View {
+        Section {
+            if proto.supportsKeyAuth {
+                Picker("Sign-in method", selection: $method) {
+                    Text("Password").tag(SignInMethod.password)
+                    Text("Key File").tag(SignInMethod.keyFile)
+                    Text("SSH Agent").tag(SignInMethod.agent)
+                }
+                .pickerStyle(.segmented)
+            }
+            if logsInWithAgent {
+                AgentKeyPicker(selection: $agentKey, keys: agentKeys)
+            } else if logsInWithKeyFile {
+                LabeledContent("Key file") {
+                    HStack {
+                        TextField("Key file", text: $keyPath, prompt: Text("~/.ssh/id_ed25519"))
+                            .labelsHidden()
+                        Button("Choose…", action: chooseKeyFile)
+                    }
+                }
+            } else {
+                SecureField("Password", text: $password, prompt: Text(passwordPrompt))
+            }
+        } footer: {
+            if logsInWithAgent {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let agentProblem { Text(agentProblem).formFooter(warning: true) }
+                    if let agentSecretNotice { Text(agentSecretNotice).formFooter() }
+                }
+            } else {
+                Text(authFooter)
+                    .formFooter()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var nameSection: some View {
+        Section {
+            TextField("Name", text: $name, prompt: Text(namePrompt))
+                .onChange(of: name) { old, new in
+                    // Names are free text: only a paste (more than one character at once) is
+                    // taken for an address, typed text never is.
+                    if TextInsertion.inserted(from: old, to: new).count > 1 { recognizePastedName(new) }
+                }
+            Picker("Group", selection: $parent) {
+                Text("No group").tag(UUID?.none)
+                ForEach(model.tree.allFolders(), id: \.folder.id) { item in
+                    Text(item.path.joined(separator: " ▸ ")).tag(Optional(item.folder.id))
+                }
+            }
+        } footer: {
+            if nameNeedsHint {
+                Text("Remove the password from the name.")
+                    .formFooter(warning: true)
+            }
+        }
+    }
+
+    /// What most servers do not need, behind "More Options".
+    @ViewBuilder
+    private var moreOptions: some View {
+        Section {
+            if showsMore {
+                TextField("Start folder", text: $initialPath, prompt: Text("Home folder"))
+                if proto.supportsKeyAuth {
+                    Picker("Jump server", selection: jumpSelection) {
+                        Text("None").tag(UUID?.none)
+                        ForEach(jumpCandidates) { server in
+                            Text(server.displayName).tag(Optional(server.id))
+                        }
+                    }
+                }
+                if proto != .sftp {
+                    Picker("Name encoding", selection: $nameEncoding) {
+                        ForEach(NameEncoding.allCases, id: \.self) { encoding in
+                            Text(encoding.displayName).tag(encoding)
+                        }
+                    }
+                }
+            }
+        } header: {
+            moreOptionsButton
+        } footer: {
+            if showsMore {
+                if proto.supportsKeyAuth, jumpSelection.wrappedValue != nil {
+                    Text("Hostdeck connects to this server through the jump server.")
+                        .formFooter()
+                }
+            } else if proto.supportsTerminal, let problem = ForwardDraft.problem(forwards.map(\.rule)) {
+                // It keeps the form from being saved: said here while its rows are hidden.
+                Text(problem)
+                    .formFooter(warning: true)
+            }
+        }
+        if showsMore, proto.supportsTerminal {
+            PortForwardsSection(drafts: $forwards)
+        }
+    }
+
+    /// Opens and closes the settings most servers do not need.
+    private var moreOptionsButton: some View {
+        Button { showsMore.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .rotationEffect(.degrees(showsMore ? 90 : 0))
+                    .accessibilityHidden(true)
+                Text("More Options")
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(showsMore ? Text("Expanded") : Text("Collapsed"))
     }
 
     // MARK: Values
@@ -323,6 +385,11 @@ struct ServerEditorSheet: View {
         }
     }
 
+    /// What an empty "Password" means.
+    private var passwordPrompt: String {
+        request.isNew || dropsStoredSecret ? String(localized: "Ask when connecting") : String(localized: "Unchanged")
+    }
+
     private var authFooter: String {
         if logsInWithKeyFile {
             return String(localized: "If the key is encrypted, its passphrase will be requested when connecting.")
@@ -335,7 +402,7 @@ struct ServerEditorSheet: View {
             return String(localized: "The address or user changed: the saved password will be deleted. Enter a new one, or it will be requested when connecting.")
         }
         return request.isNew
-            ? String(localized: "The password is stored in Keychain. You can leave it empty — it will be requested when connecting.")
+            ? String(localized: "The password is stored in Keychain.")
             : String(localized: "Leave empty to keep the saved password.")
     }
 
@@ -363,7 +430,10 @@ struct ServerEditorSheet: View {
         }
         host = address.host
         if let newUser = address.user { user = newUser }
-        if let path = address.path { initialPath = path }
+        if let path = address.path {
+            initialPath = path
+            showsMore = true
+        }
         if let secret = address.password {
             password = secret
             method = .password

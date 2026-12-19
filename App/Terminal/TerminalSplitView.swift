@@ -26,7 +26,7 @@ struct TerminalSplitView: View {
         return Binding(get: { store.height(for: id) }, set: { store.save($0, for: id) })
     }
 
-    static let minFilesHeight: CGFloat = 120
+    static let minFilesHeight: CGFloat = 120 + PathBar.height
     static let minTerminalHeight: CGFloat = 80
     /// The least the terminal pane can be: the header, its divider line and the output.
     /// The remembered `terminalHeight` is a pane height, so it is never below this.
