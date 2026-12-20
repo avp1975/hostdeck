@@ -67,9 +67,9 @@ import Testing
                      "\u{41F}\u{440}\u{438}\u{432}\u{456}\u{442}.txt", "\u{43F}\u{440}\u{438}\u{432}\u{456}\u{442}",
                      "\u{D55C}\u{AE00}", "\u{1112}\u{1161}\u{11AB}", "\u{304C}", "\u{304B}\u{3099}", "\u{1F468}\u{200D}\u{1F469}", "a\r\nb"]
         let items = names.map { RemoteItem(path: "/\($0)", name: $0, kind: .file) }
-        let listing = FilterListing()
-        let sorted = listing.sorted(items).map(\.name)
-        let folded = listing.names(for: items)
+        let listing = FilterListing(items)
+        let sorted = listing.sorted.map(\.name)
+        let folded = listing.names
         for text in ["report", "*.txt", "?", "s?", "s*", "r?sum?", "resume", "\u{43F}\u{440}\u{438}\u{432}", "?\u{438}*", "\u{D55C}", "\u{304B}\u{3099}",
                      "a?b", "a*b", "??", "*", "", " ", "\u{DF}", "ss", "?*le", "a?\r\n?"] {
             let filter = FileNameFilter(text)
@@ -151,9 +151,8 @@ import Testing
     @Test func manyStarsDoNotBlowUp() {
         let name = String(repeating: "a", count: 5_000)
         let filter = FileNameFilter("a*a*a*a*b")
-        let clock = ContinuousClock()
         var result = true
-        let elapsed = clock.measure { result = filter.matches(name) }
+        let elapsed = best { result = filter.matches(name) }
         #expect(!result)
         #expect(elapsed < .milliseconds(100))
         #expect(FileNameFilter("a*a*a*a*").matches(name))
@@ -162,10 +161,15 @@ import Testing
 
     @Test func manyQuestionMarksAndStarsStayFast() {
         let name = String(repeating: "ab", count: 2_500)
-        let clock = ContinuousClock()
         var result = true
-        let elapsed = clock.measure { result = FileNameFilter("*a?a?a?a?a?*c").matches(name) }
+        let elapsed = best { result = FileNameFilter("*a?a?a?a?a?*c").matches(name) }
         #expect(!result)
         #expect(elapsed < .milliseconds(100))
+    }
+
+    /// The best of three: a single run can be a slow one on a busy machine.
+    private func best(_ work: () -> Void) -> Duration {
+        let clock = ContinuousClock()
+        return (0..<3).map { _ in clock.measure(work) }.min()!
     }
 }

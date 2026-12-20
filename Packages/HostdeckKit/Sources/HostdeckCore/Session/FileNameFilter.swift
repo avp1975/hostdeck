@@ -211,36 +211,26 @@ struct FoldCache {
     }
 }
 
-/// The shown listing in display order, with its names folded for the filter. Both are made when
-/// first needed and dropped when the listing changes, so that each further letter typed only
+/// One listing in display order, with its names folded for the filter. Both are made when first
+/// needed and kept as long as the listing is shown, so that each further letter typed only
 /// matches: sorting thousands of names costs far more than matching them, and filtering keeps
-/// the order, so the sort is done once.
+/// the order, so the sort is done once. A new listing gets a new `FilterListing`.
 final class FilterListing {
-    private var cache = FoldCache()
-    private var sortedItems: [RemoteItem]?
-    private var foldedNames: [FoldedName]?
+    private let items: [RemoteItem]
+
+    init(_ items: [RemoteItem]) {
+        self.items = items
+    }
 
     /// Folders first, then Finder-like name order.
-    func sorted(_ items: [RemoteItem]) -> [RemoteItem] {
-        if let sortedItems { return sortedItems }
-        let made = items.sorted { a, b in
-            if a.opensAsFolder != b.opensAsFolder { return a.opensAsFolder }
-            return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
-        sortedItems = made
-        return made
+    private(set) lazy var sorted = items.sorted { a, b in
+        if a.opensAsFolder != b.opensAsFolder { return a.opensAsFolder }
+        return a.name.localizedStandardCompare(b.name) == .orderedAscending
     }
 
-    /// The names of `sorted(items)`, folded, in the same order.
-    func names(for items: [RemoteItem]) -> [FoldedName] {
-        if let foldedNames { return foldedNames }
-        let made = sorted(items).map { cache.folded($0.name) }
-        foldedNames = made
-        return made
-    }
-
-    func invalidate() {
-        sortedItems = nil
-        foldedNames = nil
-    }
+    /// The names of `sorted`, folded, in the same order.
+    private(set) lazy var names: [FoldedName] = {
+        var cache = FoldCache()
+        return sorted.map { cache.folded($0.name) }
+    }()
 }

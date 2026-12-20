@@ -27,12 +27,13 @@ final class FileBrowserController {
     /// Selected items, in table order, and the folder they were selected in.
     private var selection: [RemoteItem] = []
     private var selectionFolder = ""
-    /// The filter text the selected rows were shown under. It only saves narrowing them again, so
+    /// What the table showed when the rows were selected. It only saves looking for them again, so
     /// a change of it alone is nothing to observe.
-    @ObservationIgnored private var selectionFilter = ""
-    /// The selection narrowed to the rows shown under `filter`. The menus, the toolbar and the
-    /// status line ask for it dozens of times before the table has reloaded.
-    @ObservationIgnored private var narrowed: (filter: String, items: [RemoteItem])?
+    @ObservationIgnored private var selectionToken: FileListToken?
+    /// The selected items still in sight under a later token. The menus, the toolbar and the status
+    /// line ask for them dozens of times before the table has reloaded, and with thousands of files
+    /// each answer takes its time.
+    @ObservationIgnored private var narrowed: (token: FileListToken, items: [RemoteItem])?
     /// A row to start inline editing on (after "New Folder" or "Rename"); the table clears it.
     var pendingEdit: String?
     /// An inline name field is open: commands stay off so ⌘⌫ etc. go to the text, not the files.
@@ -67,38 +68,36 @@ final class FileBrowserController {
 
     // MARK: Selection
 
-    /// The selection, if it was made in the shown folder. Never an item the name filter hides,
-    /// even before the table has reloaded its rows: whatever acts on the selection must not touch
-    /// a file that is out of sight.
+    /// The selection, if it was made in the shown folder. Never an item out of sight (see
+    /// `Session.inSight`), even before the table has reloaded its rows.
     var selectedItems: [RemoteItem] {
         guard selectionFolder == session.path else { return [] }
-        let filter = session.nameFilter
+        let token = FileListToken(self)
         let selection = selection
-        guard selectionFilter != filter, !selection.isEmpty else { return selection }
-        if let narrowed, narrowed.filter == filter { return narrowed.items }
-        let shown = Set(session.visibleItems.map(\.id))
-        let items = selection.filter { shown.contains($0.id) }
-        narrowed = (filter, items)
+        guard selectionToken != token, !selection.isEmpty else { return selection }
+        if let narrowed, narrowed.token == token { return narrowed.items }
+        let items = session.inSight(selection)
+        narrowed = (token, items)
         return items
     }
     var selectedIDs: Set<String> { Set(selectedItems.map(\.id)) }
 
-    /// `items` are rows shown for `folder` under `filter`.
-    func setSelection(_ items: [RemoteItem], in folder: String, filter: String) {
-        selectionFilter = filter
+    /// `items` are rows of the list that `token` stands for.
+    func setSelection(_ items: [RemoteItem], shownAs token: FileListToken) {
+        selectionToken = token
         narrowed = nil
         // The table reports after every reload, mostly the rows it had: setting them again would
         // have the whole panel drawn twice for each letter typed into the filter.
         if selection != items { selection = items }
-        if selectionFolder != folder { selectionFolder = folder }
+        if selectionFolder != token.path { selectionFolder = token.path }
     }
 
     /// Selects an item just made or renamed, unless it is out of sight. Returns whether it is shown.
     @discardableResult
     private func selectIfShown(_ item: RemoteItem) -> Bool {
-        let isShown = session.visibleItems.contains { $0.id == item.id }
-        setSelection(isShown ? [item] : [], in: session.path, filter: session.nameFilter)
-        return isShown
+        let items = session.inSight([item])
+        setSelection(items, shownAs: FileListToken(self))
+        return !items.isEmpty
     }
 
     private var single: RemoteItem? {

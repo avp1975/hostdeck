@@ -61,7 +61,7 @@ public final class Session: Identifiable {
         }
     }
     public private(set) var items: [RemoteItem] = [] {
-        didSet { listing.invalidate() }
+        didSet { listing = FilterListing(items) }
     }
     public private(set) var history = NavigationHistory("")
     public private(set) var loadingPath: String?
@@ -77,8 +77,8 @@ public final class Session: Identifiable {
     /// `nameFilter` parsed once per change of the text, not once per file. Observed, so that a
     /// view reading only `visibleItems` updates while the text is typed.
     private var parsedNameFilter = FileNameFilter("")
-    /// The listing sorted, and its names folded for the filter; a cache, not state anyone watches.
-    @ObservationIgnored private let listing = FilterListing()
+    /// `items` sorted, and their names folded for the filter; a cache, not state anyone watches.
+    @ObservationIgnored private var listing = FilterListing([])
     /// The login's home folder (absolute), known once connected; resolves `~` in typed paths.
     public private(set) var homePath: String?
     /// The server's «Start Folder» (or a folder asked for with `showFolder` before the tab
@@ -186,13 +186,23 @@ public final class Session: Identifiable {
     /// sorted listing).
     public var visibleItems: [RemoteItem] {
         let filter = parsedNameFilter
-        let sorted = listing.sorted(items)
-        let folded = filter.isEmpty ? [] : listing.names(for: items)
+        // Read for whoever observes this: `listing` is not watched.
+        guard !items.isEmpty else { return [] }
+        let folded = filter.isEmpty ? [] : listing.names
         var shown: [RemoteItem] = []
-        for (index, item) in sorted.enumerated() where showHidden || !item.isHidden {
+        for (index, item) in listing.sorted.enumerated() where showHidden || !item.isHidden {
             if filter.isEmpty || filter.matches(folded[index]) { shown.append(item) }
         }
         return shown
+    }
+
+    /// Those of `selected` that are in sight, in their order. A file the name filter hides, a
+    /// hidden one while hidden files are off, or one no longer listed is left out: whatever acts
+    /// on a selection must not touch a file the person does not see.
+    public func inSight(_ selected: [RemoteItem]) -> [RemoteItem] {
+        guard !selected.isEmpty else { return [] }
+        let shown = Set(visibleItems.map(\.id))
+        return selected.filter { shown.contains($0.id) }
     }
 
     /// A name filter is on. Text of spaces only is none.

@@ -442,7 +442,7 @@ extension FileTableView {
             guard let table, let shown else { return }
             let items = table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
             appliedSelection = Set(items.map(\.id))
-            browser.setSelection(items, in: shown.path, filter: shown.nameFilter)
+            browser.setSelection(items, shownAs: shown)
         }
 
         /// The filter field hands the keyboard over: the first row is selected. With no rows

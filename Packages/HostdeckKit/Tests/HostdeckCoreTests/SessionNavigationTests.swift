@@ -738,6 +738,78 @@ import Testing
         #expect(session.visibleItems.map(\.name) == ["report-new.txt"])
     }
 
+    @Test func aReconnectThatLandsInAnotherFolderResetsTheFilter() async throws {
+        let factory = FakeConnectionFactory()
+        let (manager, session) = try await filteredWithManager(factory)
+        defer { withExtendedLifetime(manager) {} }
+        try await session.open("/a/reports")
+        session.nameFilter = "report"
+        #expect(session.visibleItems.map(\.name) == ["report-2"])
+
+        factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        #expect(session.nameFilter == "report")
+        factory.fileSystem.setError(.list, "/a/reports", .notFound(path: "/a/reports"))
+        await session.reconnect()
+        #expect(session.state == .connected)
+        #expect(session.path == "/a")
+        #expect(session.nameFilter.isEmpty)
+        #expect(session.visibleItems.count == 3)
+    }
+
+    @Test func onlyItemsInSightAreLeftOfASelection() async throws {
+        let factory = FakeConnectionFactory()
+        let session = try await filtered(factory)
+        func names(_ items: [RemoteItem]) -> [String] { items.map(\.name) }
+        #expect(session.inSight([]).isEmpty)
+        #expect(Set(names(session.inSight(session.items))) == ["Report.txt", "notes.txt", "reports"])
+
+        session.showHidden = true
+        // The order of the selection, not of the listing.
+        let all = session.visibleItems.reversed() as [RemoteItem]
+        #expect(names(session.inSight(all)) == ["Report.txt", "notes.txt", ".report-hidden", "reports"])
+
+        // Typed letter by letter, then cleared.
+        for (text, left) in [("r", ["Report.txt", ".report-hidden", "reports"]), ("report.", ["Report.txt"]),
+                             ("report.z", []), ("*.TXT", ["Report.txt", "notes.txt"]),
+                             ("", ["Report.txt", "notes.txt", ".report-hidden", "reports"])] {
+            session.nameFilter = text
+            #expect(names(session.inSight(all)) == left, "\(text)")
+        }
+
+        session.nameFilter = "report"
+        session.showHidden = false
+        #expect(names(session.inSight(all)) == ["Report.txt", "reports"])
+        session.showHidden = true
+        #expect(names(session.inSight(all)) == ["Report.txt", ".report-hidden", "reports"])
+
+        // Gone from the server since it was selected, also with no filter on.
+        factory.fileSystem.setListing("/a", [FakeFileSystem.file("/a/notes.txt"), FakeFileSystem.dir("/a/reports")])
+        try await session.refresh()
+        #expect(names(session.inSight(all)) == ["reports"])
+        session.nameFilter = ""
+        #expect(names(session.inSight(all)) == ["notes.txt", "reports"])
+
+        // Another folder has none of them.
+        try await session.open("/a/reports")
+        #expect(session.inSight(all).isEmpty)
+    }
+
+    @Test func itemsInSightWithNamesInAnyScript() async throws {
+        let factory = FakeConnectionFactory()
+        let session = try await filtered(factory)
+        let cyrillic = "\u{417}\u{432}\u{456}\u{442}.txt", accented = "re\u{301}sume\u{301}.txt"
+        let hangul = "\u{D55C}\u{AE00}.txt", emoji = "\u{1F468}\u{200D}\u{1F469}.png"
+        factory.fileSystem.setListing("/w", names: [cyrillic, accented, hangul, emoji])
+        try await session.open("/w")
+        let all = session.items
+        for (text, left) in [("\u{437}\u{412}\u{406}", [cyrillic]), ("R\u{C9}SUM\u{C9}", [accented]), ("resume", [accented]),
+                             ("\u{1112}\u{1161}\u{11AB}", [hangul]), ("?.png", [emoji]), ("*.txt", [cyrillic, accented, hangul])] {
+            session.nameFilter = text
+            #expect(session.inSight(all).map(\.name) == left, "\(text)")
+        }
+    }
+
     @Test func textTypedBeforeTheFirstListingIsKept() async throws {
         let factory = FakeConnectionFactory()
         factory.fileSystem.setListing("/a", names: ["report", "other"])
