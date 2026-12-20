@@ -188,7 +188,8 @@ public final class Session: Identifiable {
     /// The secrets that last logged in (the target's and its jump servers'); RAM only, for
     /// reconnects during the tab's life.
     @ObservationIgnored private var rememberedSecrets: [CredentialKey: String] = [:]
-    /// The servers whose last secret was rejected: their next prompt says so (`retry: true`).
+    /// The servers whose last secret was refused as wrong: their next prompt says so
+    /// (`retry: true`).
     @ObservationIgnored private var rejectedSecrets: Set<UUID> = []
     /// Bumped by every connect attempt, drop and close; a stale attempt stops at its next step.
     @ObservationIgnored private var attempt = 0
@@ -540,9 +541,9 @@ public final class Session: Identifiable {
             state = previous
             endReconnectingNotice()
             return .cancelled
-        case .failed(let error, let rejected):
-            rememberedSecrets = rememberedSecrets.filter { !rejected.contains($0.key.serverID) }
-            rejectedSecrets.formUnion(rejected)
+        case .failed(let error, let rejected, let refused):
+            rememberedSecrets = rememberedSecrets.filter { !refused.contains($0.key.serverID) }
+            rejectedSecrets = rejected
             attemptFailed(error, interactive: interactive)
             return .failed(error)
         case .opened(let c, let secrets):

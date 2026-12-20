@@ -80,10 +80,12 @@ public final class SessionManager {
     /// Which tab's rule holds each forwarded port, per server (see `claimForwardPort`).
     @ObservationIgnored private var forwardClaims: [ForwardClaim: UUID] = [:]
     /// Passwords that were in use when a server refused the person's answer: it does not say
-    /// whether the password or the code was wrong. They stay stored, but the next interactive
-    /// attempt of any tab asks before using one again (see `openConnection`). A set, because tabs
-    /// can hold different passwords of one server. In memory only.
-    @ObservationIgnored private var doubtfulPasswords: [CredentialKey: Set<String>] = [:]
+    /// whether the password or the code was wrong. They stay stored, but an interactive attempt of
+    /// any tab asks before using one again (see `openConnection`). A set, because tabs can hold
+    /// different passwords of one server; each is in doubt until it signs in, is refused as wrong
+    /// or is typed again. In memory only; once no open tab needs a server, only its stored
+    /// password stays here (`dropUnusedDoubts`).
+    @ObservationIgnored private(set) var doubtfulPasswords: [CredentialKey: Set<String>] = [:]
 
     /// After a drop the tab reconnects by itself, never asking for secrets: at
     /// `autoReconnectDelay`, then at the times of `autoReconnectBackoff` after its first one
@@ -165,6 +167,7 @@ public final class SessionManager {
     public func close(_ id: UUID) async {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         let session = sessions.remove(at: index)
+        dropUnusedDoubts()
         if selectedID == id {
             selectedID = sessions.isEmpty ? nil : sessions[min(index, sessions.count - 1)].id
         }
@@ -209,8 +212,10 @@ public final class SessionManager {
         /// that a typed one had to replace.
         case opened(RemoteConnection, secrets: [CredentialKey: String])
         case cancelled
-        /// `rejected`: the servers of the chain that refused a secret during this attempt.
-        case failed(RemoteError, rejected: Set<UUID>)
+        /// `rejected`: the servers given as rejected, brought up to date: those whose last secret
+        /// was refused as wrong. `refused`: the servers of the chain that refused a secret as wrong
+        /// during this attempt, whatever was tried after it.
+        case failed(RemoteError, rejected: Set<UUID>, refused: Set<UUID>)
     }
 
     /// One server of the chain (a jump server or the target) and the secret it signs in with.
@@ -227,8 +232,8 @@ public final class SessionManager {
         /// Reported when the secret is missing and nobody may be asked.
         var lastError: RemoteError
 
-        /// `doubtful`: the server's passwords to ask about before using them again.
-        init(server: Server, secret: (CredentialKey) -> String?, doubtful: (CredentialKey) -> Set<String>, retry: Bool) {
+        /// `secret`: the known secret, and whether to ask for it all the same.
+        init(server: Server, secret: (CredentialKey) -> (value: String?, mustAsk: Bool), retry: Bool) {
             self.server = server
             switch server.auth {
             case .password:
@@ -241,16 +246,14 @@ public final class SessionManager {
                 kind = nil
                 keyPath = ""
             }
-            var doubts: Set<String> = []
+            var known: (value: String?, mustAsk: Bool) = (nil, false)
             if let kind {
-                let key = CredentialKey(serverID: server.id, kind: kind, identity: server.identity)
-                self.secret = secret(key)
-                doubts = doubtful(key)
+                known = secret(CredentialKey(serverID: server.id, kind: kind, identity: server.identity))
             }
+            self.secret = known.value
             // A key may be unencrypted: try it without a passphrase first.
-            mustAsk = kind == .password && (self.secret.map(doubts.contains) ?? true)
-            // With a doubt the last password was not known to be wrong, whatever came before it.
-            self.retry = retry && doubts.isEmpty
+            mustAsk = kind == .password && (known.value == nil || known.mustAsk)
+            self.retry = retry
             lastError = kind == .passphrase ? .passphraseRequired : .authFailed
         }
 
@@ -278,12 +281,14 @@ public final class SessionManager {
     ///
     /// Every server of the chain signs in its own way, with its own secret: the in-memory one
     /// (`memorySecrets`; like Keychain's, used only while the server's identity and sign-in method
-    /// stay those it was kept for), else Keychain, else (interactive only) a prompt naming
-    /// that server; missing secrets are asked outermost first. When a server rejects its secret,
-    /// that secret is deleted from Keychain if it came from there, and the user is asked again
-    /// for that server only, with `retry: true` (also the first time for the servers in
-    /// `rejected`), until success or cancel. A prompted secret with `remember` is saved only after
-    /// a successful login. Non-interactive (auto-reconnect) never asks.
+    /// stay those it was kept for, and not while it is in doubt and Keychain has another one that
+    /// is not), else Keychain, else (interactive only) a prompt naming that server; missing
+    /// secrets are asked outermost first. When a server rejects its secret, that secret is deleted
+    /// from Keychain if it came from there, and the user is asked again for that server only, with
+    /// `retry: true` (also the first time for the servers in `rejected`, whose last secret was
+    /// refused as wrong in an earlier attempt), until success or cancel. A prompted secret with
+    /// `remember` is saved only after a successful login. Non-interactive (auto-reconnect) never
+    /// asks.
     /// The SSH agent holds its own secrets: no secret is asked for a server signing in with it.
     ///
     /// A server may also ask questions of its own while signing in: `askServerQuestion` answers
@@ -291,9 +296,10 @@ public final class SessionManager {
     /// attempt fails with `.signInNeedsAnswer`. `awaitingConfirmation` hears whether a server has
     /// yet to react to an answer, the last time with false, before this returns. When the answer
     /// is refused, comes too late or is missing, no secret is deleted: the password may be right.
-    /// After a refusal it is in doubt, though: interactive attempts then ask for that server's
-    /// password first, with `retry: false`, as long as they would use the same one. The doubt ends
-    /// when that server signs in, the password is deleted or the person types one. A password that
+    /// After a refusal it is in doubt, though: an interactive attempt that would use this very
+    /// password asks for that server's password first, not calling it wrong (`retry: false`). The
+    /// doubt ends when this password signs in, is refused as wrong (`.authFailed`) or is typed
+    /// again; another password that is typed or signs in says nothing about it. A password that
     /// a server refused while it took another one, typed into its question, is deleted from
     /// Keychain and neither saved nor returned.
     func openConnection(server: Server, memorySecrets: [CredentialKey: String], rejected previouslyRejected: Set<UUID>,
@@ -303,15 +309,17 @@ public final class SessionManager {
         do {
             jumps = try jumpServers(server)
         } catch {
-            return .failed(error, rejected: [])
+            return .failed(error, rejected: previouslyRejected, refused: [])
         }
         var links = (jumps + [server]).map { link in
-            Link(server: link, secret: { key in memorySecrets[key] ?? self.storedSecret(key) },
-                 doubtful: { key in interactive ? self.doubtfulPasswords[key] ?? [] : [] },
-                 retry: previouslyRejected.contains(link.id))
+            Link(server: link, secret: { key in
+                let known = self.knownSecret(key, memory: memorySecrets[key])
+                return (known.value, mustAsk: known.inDoubt && interactive)
+            }, retry: previouslyRejected.contains(link.id))
         }
         let target = links.count - 1
-        var rejected: Set<UUID> = []
+        var rejected = previouslyRejected
+        var refused: Set<UUID> = []
 
         /// A jump server's failure names it, like the connection's own.
         func reported(_ error: RemoteError, at index: Int) -> RemoteError {
@@ -323,19 +331,21 @@ public final class SessionManager {
         let firstAgentLink = links.firstIndex { $0.kind == nil }
         let agentSocket = firstAgentLink == nil ? nil : agentSocketPath()
         if let firstAgentLink, agentSocket == nil {
-            return .failed(reported(agentSocketMissing(), at: firstAgentLink), rejected: [])
+            return .failed(reported(agentSocketMissing(), at: firstAgentLink), rejected: rejected, refused: [])
         }
 
         while true {
             for index in links.indices where links[index].mustAsk {
                 guard interactive else {
-                    return .failed(reported(links[index].lastError, at: index), rejected: rejected)
+                    return .failed(reported(links[index].lastError, at: index), rejected: rejected,
+                                   refused: refused)
                 }
                 guard let answer = await askSecret(links[index].request) else { return .cancelled }
                 links[index].secret = answer.value
                 links[index].remember = answer.remember
                 links[index].mustAsk = false
-                if let key = links[index].key { doubtfulPasswords[key] = nil }
+                rejected.remove(links[index].server.id)  // nobody has refused this one yet
+                if let key = links[index].key { endDoubt(answer.value, key) }
             }
             if Task.isCancelled { return .cancelled }
 
@@ -355,11 +365,12 @@ public final class SessionManager {
                 var secrets: [CredentialKey: String] = [:]
                 for link in links {
                     guard let secret = link.secret, let key = link.key else { continue }
-                    doubtfulPasswords[key] = nil
                     if link.kind == .password, connection.savedPasswordsRefused.contains(link.server.id) {
+                        // Not what signed in: a doubt stays for the tabs that still hold it.
                         deleteStored(secret, key)
                         continue
                     }
+                    endDoubt(secret, key)
                     secrets[key] = secret
                     if link.remember { try? self.credentials.setSecret(secret, for: key) }
                 }
@@ -377,7 +388,7 @@ public final class SessionManager {
                 case (.authFailed, .password?), (.wrongPassphrase, .passphrase?):
                     if let secret = links[index].secret, let key = links[index].key {
                         deleteStored(secret, key)
-                        doubtfulPasswords[key]?.remove(secret)
+                        endDoubt(secret, key)
                     }
                     links[index].secret = nil
                     links[index].remember = false
@@ -385,20 +396,24 @@ public final class SessionManager {
                     links[index].lastError = reason
                     links[index].mustAsk = true
                     rejected.insert(links[index].server.id)
+                    refused.insert(links[index].server.id)
                 case (.passphraseRequired, .passphrase?):
                     links[index].secret = nil
                     links[index].remember = false
                     links[index].lastError = reason
                     links[index].mustAsk = true
-                case (.answerRefused, .password?):
-                    if let secret = links[index].secret, let key = links[index].key {
+                case (.answerRefused, let kind):
+                    rejected.remove(links[index].server.id)  // its secret may be right
+                    if kind == .password, let secret = links[index].secret, let key = links[index].key {
                         doubtfulPasswords[key, default: []].insert(secret)
+                        // The tab may have closed meanwhile.
+                        if Task.isCancelled { dropUnusedDoubts() }
                     }
-                    return .failed(error, rejected: rejected)
+                    return .failed(error, rejected: rejected, refused: refused)
                 case (.cancelled, _):
                     return .cancelled
                 default:
-                    return .failed(error, rejected: rejected)
+                    return .failed(error, rejected: rejected, refused: refused)
                 }
             }
         }
@@ -406,6 +421,37 @@ public final class SessionManager {
 
     private func storedSecret(_ key: CredentialKey) -> String? {
         (try? credentials.secret(key)) ?? nil
+    }
+
+    /// The secret to sign in with: the tab's own (`memory`), else the stored one. The stored one
+    /// also takes the place of the tab's own when only that is in doubt: it was changed since.
+    private func knownSecret(_ key: CredentialKey, memory: String?) -> (value: String?, inDoubt: Bool) {
+        let doubts = doubtfulPasswords[key] ?? []
+        if let memory, !doubts.contains(memory) { return (memory, false) }
+        let stored = storedSecret(key)
+        if let stored, !doubts.contains(stored) { return (stored, false) }
+        let value = memory ?? stored
+        return (value, inDoubt: value != nil)
+    }
+
+    private func endDoubt(_ secret: String, _ key: CredentialKey) {
+        doubtfulPasswords[key]?.remove(secret)
+        if doubtfulPasswords[key]?.isEmpty == true { doubtfulPasswords[key] = nil }
+    }
+
+    /// Forgets the doubtful passwords of servers that no open tab connects to or goes through,
+    /// except the stored ones: no tab is left that could use them.
+    private func dropUnusedDoubts() {
+        guard !doubtfulPasswords.isEmpty else { return }
+        var inUse: Set<UUID> = []
+        for session in sessions {
+            inUse.insert(session.server.id)
+            for jump in (try? jumpServers(session.server)) ?? [] { inUse.insert(jump.id) }
+        }
+        for (key, doubts) in doubtfulPasswords where !inUse.contains(key.serverID) {
+            let kept = storedSecret(key).map { doubts.intersection([$0]) } ?? []
+            doubtfulPasswords[key] = kept.isEmpty ? nil : kept
+        }
     }
 
     /// Deletes the stored secret if it still is `secret` (it may have been changed meanwhile).

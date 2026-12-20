@@ -698,12 +698,12 @@ import Testing
         script.install(on: manager)
 
         let outcome = await manager.openConnection(server: target, memorySecrets: [:], rejected: [], interactive: false)
-        guard case .failed(let error, let rejected) = outcome else {
+        guard case .failed(let error, let rejected, let refused) = outcome else {
             Issue.record("expected .failed, got \(outcome)")
             return
         }
         #expect(error == jumpAuthFailed(jump))
-        #expect(rejected.isEmpty)
+        #expect(rejected.isEmpty && refused.isEmpty)
         #expect(script.requests.isEmpty)
         #expect(factory.connectCount == 0)
     }

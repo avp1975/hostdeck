@@ -213,6 +213,76 @@ import Testing
         #expect(stand.secrets.requests.isEmpty)
     }
 
+    /// Another password being refused too says nothing in favour of the stored one.
+    @Test func theStoredPasswordStaysInDoubtWhenATypedOneIsRefused() async throws {
+        let stand = try Stand(saved: "stale", answers: [("right", true), ("right", true)])
+        stand.factory.script(.fail(.answerRefused), .fail(.answerRefused))
+        let session = try await stand.connect()
+        await session.reconnect()
+        #expect(session.state == .failed(.answerRefused))
+        await session.reconnect()
+        #expect(session.state == .connected)
+        #expect(stand.secrets.requests.count == 2)
+        #expect(stand.passwords == ["stale", "right", "right"])
+        #expect(try stand.store.secret(key(stand.server)) == "right")
+    }
+
+    @Test func theStoredPasswordStaysInDoubtWhenAnotherOneSignsIn() async throws {
+        let stand = try Stand(saved: "stale", answers: [("right", false), ("right", false), ("right", false)])
+        stand.factory.script(.fail(.answerRefused))
+        try await stand.connect()
+        for tab in 1...3 {
+            #expect(try await stand.connect().state == .connected)
+            #expect(stand.secrets.requests.count == tab)
+        }
+        #expect(stand.passwords == ["stale", "right", "right", "right"])
+        #expect(try stand.store.secret(key(stand.server)) == "stale")
+    }
+
+    /// A connected and dropped tab that holds "stale" in memory, refused once since.
+    private func tabWithADoubtfulPassword(_ stand: Stand) async throws -> Session {
+        let session = try await stand.connect()
+        session.allowsAutoReconnect = false
+        await drop(session, stand.factory)
+        stand.factory.script(.fail(.answerRefused))
+        await session.reconnect()
+        #expect(session.state == .failed(.answerRefused))
+        return session
+    }
+
+    @Test func aTabTakesThePasswordSavedInAnotherTab() async throws {
+        let stand = try Stand(saved: "stale", answers: [("right", true), ("unused", false)])
+        let first = try await tabWithADoubtfulPassword(stand)
+        #expect(try await stand.connect().state == .connected)
+        await first.reconnect()
+        #expect(first.state == .connected)
+        #expect(stand.secrets.requests.count == 1)
+        #expect(stand.passwords == ["stale", "stale", "right", "right"])
+    }
+
+    @Test func aTabTakesThePasswordChangedInTheServerForm() async throws {
+        let stand = try Stand(saved: "stale", answers: [("unused", false)])
+        let session = try await tabWithADoubtfulPassword(stand)
+        try stand.store.setSecret("changed", for: key(stand.server))
+        await session.reconnect()
+        #expect(session.state == .connected)
+        #expect(stand.secrets.requests.isEmpty)
+        #expect(stand.passwords == ["stale", "stale", "changed"])
+    }
+
+    @Test func aTabAsksWhenItsOwnAndTheStoredPasswordAreInDoubt() async throws {
+        let stand = try Stand(saved: "stale", answers: [("typed", false)])
+        let session = try await tabWithADoubtfulPassword(stand)
+        try stand.store.setSecret("changed", for: key(stand.server))
+        stand.factory.script(.fail(.answerRefused))
+        await session.reconnect()
+        #expect(stand.secrets.requests.isEmpty)
+        await session.reconnect()
+        #expect(session.state == .connected)
+        #expect(stand.secrets.requests == [.password(server: stand.server, retry: false)])
+        #expect(stand.passwords == ["stale", "stale", "changed", "typed"])
+    }
+
     /// Two tabs can hold different passwords of one server, and both can be in doubt.
     @Test func everyTabsPasswordIsDoubtedByItself() async throws {
         let stand = try Stand(saved: nil, answers: [("one", false), ("two", false), ("1", false)])
@@ -242,6 +312,114 @@ import Testing
             .password(server: stand.server, retry: true), .password(server: stand.server, retry: false),
         ])
         #expect(stand.passwords == ["saved", "second", "third"])
+    }
+
+    /// A password known to be wrong is gone from the tab, though the one typed next is in doubt.
+    @Test func aWrongPasswordIsForgottenWhenTheNextOnesAnswerIsRefused() async throws {
+        let stand = try Stand(saved: nil, answers: [("first", false), ("second", false), ("third", false)])
+        let session = try await stand.connect()
+        session.allowsAutoReconnect = false
+        await drop(session, stand.factory)
+        stand.factory.script(.fail(.authFailed), .fail(.answerRefused))
+        await session.reconnect()
+        #expect(session.state == .failed(.answerRefused))
+        await session.reconnect()
+        #expect(stand.secrets.requests.map(isRetry) == [false, true, false])
+        #expect(stand.passwords == ["first", "first", "second", "third"])
+    }
+
+    /// The prompt says "wrong" only about the tab's last password, not about an earlier one.
+    @Test(arguments: [RemoteError.answerRefused, .timeout])
+    func anEarlierWrongPasswordIsNotHeldAgainstTheNextOne(_ error: RemoteError) async throws {
+        let stand = try Stand(saved: nil, answers: [("first", false), ("second", false), ("third", false)])
+        let session = try await stand.connect()
+        stand.factory.script(.fail(.authFailed), .fail(error))
+        await drop(session, stand.factory)
+        stand.gate.releaseNext()  // the automatic attempt finds "first" wrong
+        #expect(await eventually { stand.gate.requested.count == 2 && session.state == .disconnected })
+        await session.reconnect()
+        #expect(session.state == .failed(error))
+        await session.reconnect()
+        #expect(stand.secrets.requests.map(isRetry) == [false, true, false])
+        #expect(stand.passwords == ["first", "first", "second", "third"])
+    }
+
+    @Test func anotherTabsDoubtDoesNotHideAWrongPassword() async throws {
+        let stand = try Stand(saved: nil, answers: [("first", false), ("other", false), ("new", false)])
+        let session = try await stand.connect()
+        let connection = stand.factory.lastConnection
+        stand.factory.script(.fail(.answerRefused), .fail(.authFailed))
+        try await stand.connect()
+        connection?.simulateDisconnect()
+        stand.gate.releaseNext()
+        #expect(await eventually { stand.gate.requested.count == 2 && session.state == .disconnected })
+        await session.reconnect()
+        #expect(stand.secrets.requests.map(isRetry) == [false, false, true])
+    }
+
+    private func isRetry(_ request: SecretRequest) -> Bool {
+        switch request {
+        case .password(_, let retry), .passphrase(_, _, let retry): retry
+        }
+    }
+
+    @Test func closingTheLastTabKeepsOnlyTheStoredPasswordsDoubt() async throws {
+        let stand = try Stand(saved: "stale", answers: [("typed", false)])
+        stand.factory.script(.fail(.answerRefused), .fail(.answerRefused))
+        let first = try await stand.connect()
+        let second = try await stand.connect()
+        #expect(stand.manager.doubtfulPasswords == [key(stand.server): ["stale", "typed"]])
+        await stand.manager.close(first.id)
+        #expect(stand.manager.doubtfulPasswords == [key(stand.server): ["stale", "typed"]])
+        await stand.manager.close(second.id)
+        #expect(stand.manager.doubtfulPasswords == [key(stand.server): ["stale"]])
+    }
+
+    /// Quick connect: every tab is a server of its own, with nothing stored.
+    @Test func aQuickConnectLeavesNoDoubtBehind() async throws {
+        let stand = try Stand(saved: nil)
+        stand.factory.script(.fail(.answerRefused))
+        await stand.manager.connect(stand.server, forceNew: true, initialPassword: "typed")
+        #expect(stand.manager.doubtfulPasswords == [key(stand.server): ["typed"]])
+        await stand.manager.close(try #require(stand.manager.sessions.first).id)
+        #expect(stand.manager.doubtfulPasswords.isEmpty)
+    }
+
+    /// The server's refusal can arrive when its tab is gone already.
+    @Test func aRefusalAfterTheTabClosedLeavesNoDoubtBehind() async throws {
+        let stand = try Stand(saved: nil, answers: [("typed", false)])
+        var asking = false, ended = false
+        stand.manager.askServerQuestion = { _, _ in
+            asking = true
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
+            return nil
+        }
+        stand.factory.signIn = { [code] links throws(RemoteError) in
+            _ = try? await links[0].ask(code)
+            throw .answerRefused
+        }
+        Task {
+            await stand.manager.connect(stand.server, forceNew: true)
+            ended = true
+        }
+        #expect(await eventually { asking })
+        await stand.manager.close(try #require(stand.manager.sessions.first).id)
+        #expect(await eventually { ended })
+        #expect(stand.manager.doubtfulPasswords.isEmpty)
+    }
+
+    /// A jump server's password is in use as long as a tab goes through it.
+    @Test func aJumpServersDoubtLastsWhileATabGoesThroughIt() async throws {
+        let (jump, target) = jumpPair()
+        let stand = try Stand(target, answers: [("jump-pw", false)])
+        useChain([jump, target], on: stand.manager)
+        stand.factory.script(.fail(failed(jump, .answerRefused)))
+        let session = try await stand.connect()
+        await stand.manager.connect(keyServer("other"), forceNew: false)
+        await stand.manager.close(try #require(stand.manager.sessions.last).id)
+        #expect(stand.manager.doubtfulPasswords == [key(jump): ["jump-pw"]])
+        await stand.manager.close(session.id)
+        #expect(stand.manager.doubtfulPasswords.isEmpty)
     }
 
     @Test func onlyTheJumpServersPasswordIsInDoubt() async throws {
@@ -440,6 +618,37 @@ import Testing
         #expect(session.state == .connected)
     }
 
+    /// One server's reaction does not end the wait for another one.
+    @Test func overlappingWaitsEndWithTheLast() async throws {
+        let (jump, target) = jumpPair()
+        let stand = try Stand(target)
+        try stand.store.setSecret("jump-pw", for: key(jump))
+        useChain([jump, target], on: stand.manager)
+        let step = Mutex(0)
+        stand.factory.signIn = { links throws(RemoteError) in
+            links[0].credentials.questions?.waiting(true)
+            links[1].credentials.questions?.waiting(true)
+            links[0].credentials.questions?.waiting(false)
+            while step.withLock({ $0 }) < 1 { try? await Task.sleep(for: .milliseconds(1)) }
+            links[1].credentials.questions?.waiting(false)
+            // The attempt goes on, so only the call above can end the wait.
+            while step.withLock({ $0 }) < 2 { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+        let connecting = Task { try await stand.connect() }
+        #expect(await eventually { stand.factory.connectCount == 1 })
+        let session = try #require(stand.manager.sessions.first)
+        #expect(await eventually { session.isAwaitingConfirmation })
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(1))
+            #expect(session.isAwaitingConfirmation)
+        }
+        step.withLock { $0 = 1 }
+        #expect(await eventually { !session.isAwaitingConfirmation })
+        #expect(session.state == .connecting)
+        step.withLock { $0 = 2 }
+        _ = try await connecting.value
+    }
+
     /// However an attempt ends, nothing waits afterwards, also when the server's last word comes
     /// late or never.
     @Test(arguments: [FakeConnectResult.succeed, .fail(.timeout), .fail(.cancelled), .fail(.answerRefused)])
@@ -491,14 +700,18 @@ import Testing
         let stand = try Stand()
         stand.factory.signIn = { links throws(RemoteError) in
             links[0].credentials.questions?.waiting(true)
-            try await fakeDelay(.seconds(60))
+            try await fakeDelay(.seconds(3600))
         }
-        let connecting = Task { await stand.manager.connect(stand.server, forceNew: true) }
+        var ended = false
+        Task {
+            await stand.manager.connect(stand.server, forceNew: true)
+            ended = true
+        }
         #expect(await eventually { stand.manager.sessions.first?.isAwaitingConfirmation == true })
         let session = try #require(stand.manager.sessions.first)
         await stand.manager.close(session.id)
         #expect(!session.isAwaitingConfirmation)
-        await connecting.value
+        #expect(await eventually { ended })  // cancelled, not waited out
         #expect(!session.isAwaitingConfirmation)
     }
 
@@ -571,13 +784,17 @@ import Testing
     @Test func aDropBeforeTheFirstFolderNeedsTheAnswerToo() async throws {
         let stand = try Stand()
         stand.factory.signInNeededAnswer = true
-        stand.factory.fileSystem.setDelay(.list, "/home/tester", .seconds(60))
-        let connecting = Task { try await stand.connect() }
+        stand.factory.fileSystem.setDelay(.list, "/home/tester", .seconds(3600))
+        var ended = false
+        Task {
+            await stand.manager.connect(stand.server, forceNew: true)
+            ended = true
+        }
         #expect(await eventually { !stand.factory.fileSystem.calls(.list).isEmpty })
         let session = try #require(stand.manager.sessions.first)
         await drop(session, stand.factory)
         #expect(session.reconnectNeedsAnswer)
-        _ = await connecting.result
+        #expect(await eventually { ended })  // cancelled, not waited out
         #expect(session.state == .disconnected)
         #expect(stand.gate.requested.isEmpty)
     }
