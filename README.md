@@ -15,12 +15,14 @@ Website: [hostdeck.didyk.pp.ua](https://hostdeck.didyk.pp.ua/) (English and Ukra
 - Servers screen with groups (a Servers row at the top of the sidebar with the server count) and a toolbar filter by name, host or `user@host`; type `user@host` or `user:pass@host` to connect without saving.
 - Search Everywhere (⌘K, also ⌘J): one palette over the window for open tabs, saved and recent servers, recently opened folders, terminal snippets and menu commands. Return opens, Option-Return opens a new tab.
 - Import of hosts from `~/.ssh/config`.
+- A filter for the files of the current folder (⌘F): part of a name, or a mask with `*` and `?`. Selecting, downloading and deleting then touch only the files you see.
 - File browser with a transfers queue; up to 10 files of one connection transfer at once.
 - Built-in text editor and Quick Look preview.
 - "Open With" to edit a remote file in an external app; changes are uploaded when you save.
 - FTPS certificate trust: you decide whether to trust a self-signed or mismatched certificate.
 - Known-hosts verification for SSH servers.
 - SSH agent sign-in: the system agent, 1Password and Secretive; the key is chosen from the agent and its private part never reaches Hostdeck.
+- Two-factor sign-in (keyboard-interactive): servers that ask for a one-time code, a password or a confirmation on the phone, also behind a jump server. Your answers are sent to the server and never stored.
 - Jump servers: connect through one or more bastion hosts (`ProxyJump` chains), with a host key check at every hop.
 - Keys: ed25519, ECDSA (P-256, P-384, P-521) and RSA, in OpenSSH format (encrypted or not) and unencrypted PEM.
 - The terminal's folder: "Show in Files" from the terminal, and "Open in Terminal" types `cd` at the prompt (optional, in Settings > Terminal).
@@ -89,10 +91,12 @@ cd Packages/HostdeckKit
 swift test
 ```
 
-Integration tests run against a Docker test stand: an OpenSSH server, vsftpd and Pure-FTPd.
+`Packages/swift-nio-ssh` is a modified copy of the SSH library (see `HOSTDECK_CHANGES.md` there); it has its own tests, run the same way in its folder.
+
+Integration tests run against a Docker test stand: OpenSSH servers (one of them with one-time codes), vsftpd and Pure-FTPd.
 
 ```sh
-scripts/it-up.sh        # starts hostdeck-it-sshd (2222), hostdeck-it-ftpd (2121), hostdeck-it-pureftpd (2122)
+scripts/it-up.sh        # starts hostdeck-it-sshd (2222), hostdeck-it-sshd-2fa (2223, 2224), hostdeck-it-ftpd (2121), hostdeck-it-pureftpd (2122)
 cd Packages/HostdeckKit
 HOSTDECK_IT=1 swift test --no-parallel
 ```
