@@ -204,6 +204,19 @@ final class SignInConnectionTests {
         await jump.stop()
     }
 
+    @Test func jumpServerDropsWhileTheTargetAsks() async throws {
+        let target = try await SignInServer.start(Self.twoSteps), jump = try await SignInServer.start { _ in .accept }
+        let opening = open(target, via: jump)
+        try await eventually { asker.asked.count == 1 }
+        jump.hangUp()
+        #expect(try await promptError(opening) == .answerTimedOut)
+        try await eventually { asker.withdrawn.count == 1 }
+        try await asker.answer(["typed"])
+        #expect(asker.waiting.count == 0)
+        await target.stop()
+        await jump.stop()
+    }
+
     @Test func targetHangsUpAfterTheAnswer() async throws {
         let target = try await SignInServer.start { $0 == .password("wrong") ? .hangUp : Self.twoSteps($0) }
         let jump = try await SignInServer.start { _ in .accept }
@@ -224,7 +237,9 @@ final class SignInConnectionTests {
         await jump.stop()
     }
 
-    @Test func targetHangsUpWhileTheHostKeyIsDecided() async throws {
+    /// `dropped`: whose connections end.
+    @Test(arguments: ["target", "jump server"])
+    func hangUpWhileTheHostKeyIsDecided(dropped: String) async throws {
         let target = try await SignInServer.start(Self.twoSteps), jump = try await SignInServer.start { _ in .accept }
         let asked = Recorder<Bool>(), store = knownHosts.store, targetPort = target.port, jumpPort = jump.port
         let opening = Task {
@@ -240,7 +255,7 @@ final class SignInConnectionTests {
                 })
         }
         try await eventually { asked.count == 1 }
-        target.hangUp()
+        (dropped == "target" ? target : jump).hangUp()
         #expect(try await promptError(opening) == .connectionReset)
         await target.stop()
         await jump.stop()

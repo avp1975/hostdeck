@@ -144,9 +144,10 @@ struct SignInPlan {
             // Nobody typed anything, so asking again would only send another request to a phone;
             // and the password is not what was refused.
             if attempt.toldPerson { return .fail(.answerRefused) }
-            if attempt.usedSavedPassword { return .fail(.authFailed) }
-            // The server has enough of the refused answers; the password is not to blame.
+            // After a refused answer the server may have locked the account, so this refusal does
+            // not show that the password is wrong.
             if wasRetry { return .fail(.answerRefused) }
+            if attempt.usedSavedPassword { return .fail(.authFailed) }
             // Offered, yet refused without a question: nothing stands behind it on the server.
             guard available.contains(.password) else { return .fail(notOffered(available)) }
             return passedFirstStep ? asking(.password(typed: true)) : .password(typed: false)

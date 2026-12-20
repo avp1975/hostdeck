@@ -23,8 +23,9 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// How long the server may take to react to an answer, which it may first have confirmed on
     /// the person's phone.
     static let reactionTime: Duration = .seconds(60)
-    /// How many rounds without questions are answered in one attempt: each gives the server
-    /// more time, and nobody sees a window to cancel.
+    /// How many rounds without questions are answered in one attempt, and in the steps accepted
+    /// after it as long as the person is not asked anything: each gives the server more time, and
+    /// nobody sees a window to cancel.
     static let maxRoundsWithoutQuestions = 16
 
     /// A question the person has not answered yet.
@@ -51,10 +52,11 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         var questionCount = 0
         /// What the server said without asking the person anything; shown with its next question.
         var message = ""
+        /// See `maxRoundsWithoutQuestions`.
+        var roundsWithoutQuestions = 0
         // Of the running attempt.
         var savedPasswordSent = false
         var askedPerson = false
-        var roundsWithoutQuestions = 0
         /// An answer of the person was sent and not accepted so far.
         var answerPending = false
         /// The last thing `questions.waiting` was told.
@@ -115,9 +117,9 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         }
         guard isRunning else { return nextChallengePromise.fail(ConnectAborted()) }
         let (step, password) = state.withLock { state in
+            if state.askedPerson || !partialSuccess { state.roundsWithoutQuestions = 0 }
             state.savedPasswordSent = false
             state.askedPerson = false
-            state.roundsWithoutQuestions = 0
             if partialSuccess { state.answerPending = false }
             let step = state.plan.next(available: availableMethods, partialSuccess: partialSuccess)
             return (step, state.savedPassword ?? "")
@@ -228,7 +230,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// For the next window, if there is one.
     private func keep(_ message: String) {
         guard !message.isEmpty else { return }
-        state.withLock { $0.message = Self.message([$0.message, message]) }
+        state.withLock { $0.message = Self.message(message, after: $0.message) }
     }
 
     /// The server's texts as one message, safe to show; empty ones are left out.
@@ -236,6 +238,19 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         let limit = ServerQuestion.maxMessageLength
         let parts = texts.map { ServerQuestion.clean($0, limit: limit) }.filter { !$0.isEmpty }
         return ServerQuestion.clean(parts.joined(separator: "\n"), limit: limit)
+    }
+
+    /// `message` whole, below what is left over for the `older` one (both as `message(_:)` gives
+    /// them): a long notice must not push out what belongs to the question itself.
+    private static func message(_ message: String, after older: String) -> String {
+        guard !message.isEmpty, !older.isEmpty else { return older + message }
+        // `clean` bounds the scalars too, at four for a character; one of each is the line feed.
+        let limit = ServerQuestion.maxMessageLength
+        let room = min(limit - message.count - 1, (4 * limit - message.unicodeScalars.count - 1) / 4)
+        let shortened = ServerQuestion.clean(older, limit: room)
+        // A scrap of a few words tells nothing.
+        guard shortened == older || room >= 40 else { return message }
+        return shortened + "\n" + message
     }
 
     /// Shows the question and calls `complete` with the answers on `eventLoop`, the connection's
@@ -249,7 +264,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         }
         attempt.pauseClock()
         let (id, question) = state.withLock { state in
-            let question = ServerQuestion(message: Self.message([state.message, message]), prompts: prompts,
+            let question = ServerQuestion(message: Self.message(message, after: state.message), prompts: prompts,
                                           isRetry: state.plan.isRetry && !state.askedPerson)
             state.message = ""
             state.askedPerson = true
@@ -282,7 +297,9 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         state.withLock { state in
             state.plan.noteQuestion(answeredByPerson: true)
             for index in question.passwordPrompts {
-                state.plan.noteTypedPassword(isSaved: answers[index] == state.savedPassword)
+                // The bytes are what the server compares; equal strings may differ in them.
+                let isSaved = state.savedPassword.map { $0.utf8.elementsEqual(answers[index].utf8) } ?? false
+                state.plan.noteTypedPassword(isSaved: isSaved)
             }
             state.answerPending = true
         }

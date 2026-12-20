@@ -205,6 +205,16 @@ struct SignInPlanTests {
         #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
     }
 
+    /// A server that locks the account after wrong codes refuses the password it took before.
+    @Test func savedPasswordRefusedAfterARefusedAnswer() {
+        var (plan, _) = started(.password, [.password, .keyboardInteractive])
+        plan.noteQuestion(answeredByPerson: false)
+        plan.noteQuestion(answeredByPerson: true)
+        #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .questions)
+        plan.noteQuestion(answeredByPerson: false)
+        #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
+    }
+
     // MARK: The saved password proved wrong
 
     /// Two attempts refused with the saved password and a code; in the third the person types
@@ -253,6 +263,20 @@ struct SignInPlanTests {
         _ = plan.next(available: [.keyboardInteractive], partialSuccess: false)
         plan.noteQuestion(answeredByPerson: false)
         plan.noteQuestion(answeredByPerson: true)
+        plan.noteSignedIn()
+        #expect(!plan.savedPasswordRefused)
+    }
+
+    /// A server that asks for two passwords gets the saved one and another each time, so the
+    /// saved one was not what was wrong.
+    @Test func savedPasswordAcceptedTogetherWithAnother() {
+        var (plan, _) = started(.password, [.keyboardInteractive])
+        for attempt in 1...2 {
+            plan.noteQuestion(answeredByPerson: false)
+            plan.noteQuestion(answeredByPerson: true)
+            plan.noteTypedPassword(isSaved: false)
+            if attempt == 1 { _ = plan.next(available: [.keyboardInteractive], partialSuccess: false) }
+        }
         plan.noteSignedIn()
         #expect(!plan.savedPasswordRefused)
     }

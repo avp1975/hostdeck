@@ -1,6 +1,7 @@
 import Foundation
 import HostdeckCore
 import HostdeckTestSupport
+import NIOCore
 import NIOSSH
 import Testing
 @testable import HostdeckSSH
@@ -48,6 +49,40 @@ struct SSHConnectionErrorMappingTests {
         let error = await openError(port: server.port)
         await server.stop()
         #expect(error?.userMessage == "The server closed the connection.")
+    }
+
+    /// What a target's channel gets when the connection to its jump server drops.
+    @Test func lostJumpConnectionIsConnectionReset() async throws {
+        let server = try await SignInServer.start { _ in .accept }
+        let knownHosts = TempKnownHosts()
+        defer { knownHosts.remove() }
+        let connection = try await SSHConnection.open(
+            server: Server(host: "127.0.0.1", port: server.port, user: "u"),
+            credentials: Credentials(password: "p"), knownHosts: knownHosts.store, decide: { _, _ in true })
+        let channel = connection.channel, opened = channel.eventLoop.makePromise(of: Channel.self)
+        try await channel.eventLoop.submit {
+            let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+            channel.pipeline.fireChannelInactive()
+            ssh.createChannel(opened, nil)
+        }.get()
+        let error = try await #require(throws: NIOSSHError.self) { _ = try await opened.futureResult.get() }
+        await connection.close()
+        await server.stop()
+        #expect(error.type == .tcpShutdown)
+
+        let attempt = ConnectAttempt(timeout: .seconds(5))
+        #expect(SSHConnection.map(error, host: "h", attempt: attempt) == .connectionReset)
+        // What the server said before tells more.
+        _ = attempt.noteServerBytes(Array("HTTP/1.1 400 Bad Request\r\n".utf8))
+        #expect(SSHConnection.map(error, host: "h", attempt: attempt) == .notSSH)
+    }
+
+    /// Greets as SSH and goes on with something else.
+    @Test func garbageAfterTheGreetingIsNotSSH() async throws {
+        let server = try await ScriptedTCPServer.start(reply: "SSH-2.0-x\r\n\u{0}\u{0}\u{0}\u{5}garbage")
+        let error = await openError(port: server.port)
+        await server.stop()
+        #expect(error == .notSSH)
     }
 
     // MARK: Which login refusal (a refusal lists what the server still offers)

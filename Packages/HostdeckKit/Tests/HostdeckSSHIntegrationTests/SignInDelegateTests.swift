@@ -287,8 +287,8 @@ struct SignInDelegateTests {
     }
 
     /// Refused with the code twice, then signed in with `typed` for the password.
-    private func signedInAtLast(typing typed: String, inOneRound: Bool) async throws -> SignIn {
-        let signIn = SignIn()
+    private func signedInAtLast(typing typed: String, saved: String = "stored", inOneRound: Bool) async throws -> SignIn {
+        let signIn = SignIn(password: saved)
         try await signIn.startQuestions()
         for round in 1...3 {
             if inOneRound {
@@ -315,6 +315,9 @@ struct SignInDelegateTests {
         #expect(try await signedInAtLast(typing: "new", inOneRound: inOneRound).delegate.savedPasswordRefused)
         // The codes were wrong, and the password is the same.
         #expect(try await !signedInAtLast(typing: "stored", inOneRound: inOneRound).delegate.savedPasswordRefused)
+        // Looks the same, but the server gets other bytes.
+        #expect(try await signedInAtLast(typing: "caf\u{E9}", saved: "cafe\u{301}", inOneRound: inOneRound)
+            .delegate.savedPasswordRefused)
     }
 
     // MARK: Questions
@@ -383,6 +386,41 @@ struct SignInDelegateTests {
         #expect(asked.prompts.map(\.text.count) == [ServerQuestion.maxPromptLength])
     }
 
+    /// What belongs to the question itself is never pushed out by what was said before it.
+    @Test func ownTextOfAQuestionIsKeptWhole() async throws {
+        let signIn = SignIn(Self.key)
+        try await signIn.startQuestions()
+        func ask(after notice: String, _ own: String) async throws -> String {
+            try await signIn.challenge(notice, [])
+            let answers = try await signIn.challenge(own, Self.code)
+            try await signIn.asker.answer(["1"])
+            try await eventually { answers.count == 1 }
+            return try #require(signIn.asker.asked.all.last).message
+        }
+        let notice = String(repeating: "m", count: 3000), limit = ServerQuestion.maxMessageLength
+        let short = try await ask(after: notice, "Challenge 4711")
+        #expect(short == String(repeating: "m", count: limit - 16) + "\u{2026}\nChallenge 4711")
+        #expect(short.count == limit)
+        // No room for more than a scrap of the notice, but a short one fits.
+        let long = String(repeating: "q", count: limit - 10)
+        #expect(try await ask(after: notice, long) == long)
+        #expect(try await ask(after: "Notice", long) == "Notice\n" + long)
+        // Accents count too.
+        let accents = String(repeating: "e" + String(repeating: "\u{301}", count: 13), count: 500) + " 4711"
+        #expect(try await ask(after: notice, accents).hasSuffix("\n" + accents))
+    }
+
+    @Test func newerNoticeIsKeptWhole() async throws {
+        let signIn = SignIn(Self.key)
+        try await signIn.startQuestions()
+        try await signIn.challenge(String(repeating: "m", count: 3000), [])
+        try await signIn.challenge("Challenge 4711", [])
+        let answers = try await signIn.challenge(Self.code)
+        try await signIn.asker.answer(["1"])
+        try await eventually { answers.count == 1 }
+        #expect(signIn.asker.asked.all[0].message.hasSuffix("m\u{2026}\nChallenge 4711"))
+    }
+
     @Test func promptsWithoutTextAreNamed() async throws {
         let signIn = SignIn(Self.key)
         try await signIn.startQuestions()
@@ -447,6 +485,29 @@ struct SignInDelegateTests {
         for _ in 1...16 { #expect(try await signIn.challenge(message, []).all == [.sent([])]) }
         #expect(try await signIn.challenge(message, []).all == [.failed])
         #expect(signIn.attempt.failure == .answerRefused)
+    }
+
+    /// A step the server accepts without asking anybody anything gives it no new rounds.
+    @Test func roundsWithoutQuestionsAreLimitedOverStepsNobodyWasAskedIn() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        for _ in 1...16 {
+            #expect(try await signIn.challenge([]).all == [.sent([])])
+            #expect(try await signIn.request([.keyboardInteractive], partialSuccess: true).all == [.questions])
+        }
+        #expect(try await signIn.challenge([]).all == [.failed])
+        #expect(signIn.attempt.failure == .answerRefused)
+    }
+
+    @Test func roundsWithoutQuestionsStartAnewAfterAnAcceptedAnswer() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        for _ in 1...16 { try await signIn.challenge([]) }
+        let code = try await signIn.challenge(Self.code)
+        try await signIn.asker.answer(["1"])
+        try await eventually { code.count == 1 }
+        try await signIn.request([.keyboardInteractive], partialSuccess: true)
+        #expect(try await signIn.challenge([]).all == [.sent([])])
     }
 
     // MARK: Ends

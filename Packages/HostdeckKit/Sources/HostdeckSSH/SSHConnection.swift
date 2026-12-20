@@ -321,6 +321,9 @@ public final class SSHConnection: RemoteConnection {
             return .connectionReset
         case let error as NIOSSHError where error.type == .keyExchangeNegotiationFailure:
             return .other(loc("Could not agree on SSH encryption algorithms with the server."))
+        case let error as NIOSSHError where error.type == .tcpShutdown:
+            // The connection to the jump server dropped, and this one, a channel of it, with it.
+            return .connectionReset
         case is NIOSSHError:
             // Garbage where SSH packets were expected (e.g. a non-SSH service on this port).
             return .notSSH
