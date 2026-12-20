@@ -47,8 +47,6 @@ struct MainSheetContent: View {
             VerificationPrompt(question: question, server: server, queued: queued) { answers in
                 model.prompts.answer(prompt.id, answers.map { .answers($0) } ?? .cancel)
             }
-            // The next round of questions starts with empty fields and the focus in the first one.
-            .id(prompt.id)
             .interactiveDismissDisabled()
         case .hostKey(let server, let check, _):
             HostKeyPrompt(server: server, check: check, queued: queued) { trusted in

@@ -53,6 +53,12 @@ struct MainView: View {
                 .onAppear {
                     if case .prompt(let prompt) = sheet { shownPromptID = prompt.id }
                 }
+                // When one prompt follows another at once, SwiftUI keeps the sheet and only swaps
+                // its content. Without an identity of its own the next prompt would inherit the
+                // state of the one before: a password typed for one server would stand in the
+                // field of the next and could be sent to it. Outside `onAppear`, so that runs for
+                // each prompt too.
+                .id(sheet.id)
         }
         .alert(
             model.alert?.title ?? "",

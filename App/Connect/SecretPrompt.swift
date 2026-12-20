@@ -86,6 +86,8 @@ struct SecretPrompt: View {
         }
         .padding(20)
         .frame(width: 440)
-        .onAppear { fieldFocused = true }
+        // Not in `onAppear`: when this prompt takes over the sheet of the one before it, the old
+        // field still holds the focus then and takes it away again as it goes.
+        .task { fieldFocused = true }
     }
 }

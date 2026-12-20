@@ -5,8 +5,8 @@ import SwiftUI
 /// The questions a server asks while signing in: a one-time code, a password, a choice of how to
 /// confirm. Only the title, the server line and the notes are Hostdeck's own words; the message and
 /// the prompts are the server's, so they are plain text (no links, no markup) inside this frame.
-/// The answers live in this view only and go with it: whoever shows the next question must give it
-/// a new identity (`MainSheetContent` uses the prompt's id), so its fields start empty.
+/// The answers live in this view only and go with it; `MainView` gives each prompt a new one, so
+/// the fields of the next question start empty.
 struct VerificationPrompt: View {
     let question: ServerQuestion
     /// The server that asks: the jump server itself when the question comes from one.
