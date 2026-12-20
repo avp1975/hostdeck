@@ -124,8 +124,9 @@ def check_package_tables(target, english, ukrainian):
             problem(f"{where}: missing plural “{key}”")
             continue
         uk_entry = uk_plurals[key]
-        if uk_entry.get("NSStringLocalizedFormatKey") != entry.get("NSStringLocalizedFormatKey"):
-            problem(f"{where}: plural “{key}” has another NSStringLocalizedFormatKey than in en.lproj")
+        # The words around the number are translated; what is filled in must be the same.
+        if specifiers(uk_entry.get("NSStringLocalizedFormatKey", "")) != specifiers(entry.get("NSStringLocalizedFormatKey", "")):
+            problem(f"{where}: plural “{key}” fills in other values than in en.lproj")
         for name, rule in plural_forms(entry).items():
             uk_rule = plural_forms(uk_entry).get(name, {})
             for form in UK_PLURAL_FORMS:
