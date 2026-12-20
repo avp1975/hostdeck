@@ -290,7 +290,8 @@ final class SignInConnectionTests {
         }
         try await eventually { asked.count == 1 }
         (dropped == "target" ? target : jump).hangUp()
-        #expect(try await promptError(opening) == .connectionReset)
+        let error = try await promptError(opening)
+        #expect(error == .connectionReset)
         await target.stop()
         await jump.stop()
     }

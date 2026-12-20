@@ -186,8 +186,10 @@ public final class SSHConnection: RemoteConnection {
                 attempt.record(.cancelled)
             }
         } catch {
+            // Read first: aborting withdraws a host key question, which then counts as refused.
+            let reason = attempt.failure
             attempt.abort()  // closes the channel if it is still open
-            if let reason = attempt.failure { throw reason }
+            if let reason { throw reason }
             throw map(error, host: server.host, attempt: attempt)
         }
     }

@@ -83,10 +83,29 @@ public struct ServerQuestions: Sendable {
     /// True once an answer is sent, false when the server reacted (so the window can show that
     /// it is waiting).
     public var waiting: @Sendable (Bool) -> Void
+    /// What the server said and no window has shown, cleaned like a question's message; "" once a
+    /// window shows it or the server accepts the sign-in. A message that comes without a question
+    /// is told before the `waiting` that follows it. If the sign-in fails, the last one may be why.
+    public var unseenMessage: @Sendable (String) -> Void
 
     public init(ask: @escaping @Sendable (ServerQuestion) async -> [String]?,
-                waiting: @escaping @Sendable (Bool) -> Void) {
+                waiting: @escaping @Sendable (Bool) -> Void,
+                unseenMessage: @escaping @Sendable (String) -> Void = { _ in }) {
         self.ask = ask
         self.waiting = waiting
+        self.unseenMessage = unseenMessage
+    }
+}
+
+/// Something a server said while signing in, outside any question. Plain text from the server,
+/// already cleaned (`ServerQuestion.clean`).
+public struct ServerMessage: Equatable, Sendable {
+    public var text: String
+    /// The display name of the jump server that said it; nil for the server of the tab.
+    public var jumpServer: String?
+
+    public init(text: String, jumpServer: String?) {
+        self.text = text
+        self.jumpServer = jumpServer
     }
 }

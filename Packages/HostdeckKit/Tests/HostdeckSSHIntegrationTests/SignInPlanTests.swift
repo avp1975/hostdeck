@@ -200,7 +200,13 @@ struct SignInPlanTests {
         var (plan, _) = started(.password, [.password, .keyboardInteractive])
         plan.noteQuestion(answeredByPerson: false)
         plan.noteMessage()
-        #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
+        #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .fail(.signInRefused))
+        // After a refused answer it is not plain what the server did not like.
+        (plan, _) = started(.password, [.keyboardInteractive])
+        plan.noteQuestion(answeredByPerson: true)
+        _ = plan.next(available: [.keyboardInteractive], partialSuccess: false)
+        plan.noteMessage()
+        #expect(plan.next(available: [.keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
     }
 
     /// The saved password was the first step and did its part.
@@ -272,7 +278,7 @@ struct SignInPlanTests {
         (plan, _) = started(.password, Self.both)
         plan.noteMessage()
         #expect(plan.next(available: Self.both, partialSuccess: false) == .password(typed: false))
-        #expect(plan.next(available: Self.both, partialSuccess: false) == .fail(.answerRefused))
+        #expect(plan.next(available: Self.both, partialSuccess: false) == .fail(.signInRefused))
     }
 
     @Test func noLastResort() {

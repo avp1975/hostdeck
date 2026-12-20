@@ -134,6 +134,7 @@
 "Port %@ is in use." = "Port %@ is in use.";
 "The server does not allow port forwarding (AllowTcpForwarding)." = "The server does not allow port forwarding (AllowTcpForwarding).";
 "The server did not accept the answer." = "The server did not accept the answer.";
+"The server refused the sign-in." = "The server refused the sign-in.";
 "The server closed the connection while waiting for the answer." = "The server closed the connection while waiting for the answer.";
 "Signing in needs your answer." = "Signing in needs your answer.";
 "The server wants one more sign-in step that Hostdeck does not support." = "The server wants one more sign-in step that Hostdeck does not support.";

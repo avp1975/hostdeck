@@ -2523,6 +2523,16 @@
         }
       }
     },
+    "Message from the jump server “%@”" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повідомлення від проміжного сервера «%@»"
+          }
+        }
+      }
+    },
     "Message from the server" : {
       "localizations" : {
         "uk" : {

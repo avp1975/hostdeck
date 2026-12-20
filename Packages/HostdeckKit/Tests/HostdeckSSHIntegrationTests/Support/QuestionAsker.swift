@@ -7,6 +7,8 @@ final class QuestionAsker: Sendable {
     let asked = Recorder<ServerQuestion>()
     let waiting = Recorder<Bool>()
     let withdrawn = Recorder<ServerQuestion>()
+    /// What no window has shown, after each change.
+    let unseen = Recorder<String>()
     private let open = Mutex<[CheckedContinuation<[String]?, Never>]>([])
 
     var questions: ServerQuestions {
@@ -21,7 +23,8 @@ final class QuestionAsker: Sendable {
                     withdrawn.append(question)
                 }
             },
-            waiting: { [self] in waiting.append($0) })
+            waiting: { [self] in waiting.append($0) },
+            unseenMessage: { [self] in unseen.append($0) })
     }
 
     /// Answers the oldest open question (waiting for one to appear); nil cancels.

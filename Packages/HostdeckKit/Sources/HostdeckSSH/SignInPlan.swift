@@ -65,6 +65,11 @@ struct SignInPlan {
     /// refusal alone does not tell the password from the code asked with it.)
     private(set) var savedPasswordRefused = false
 
+    /// What a refusal now means when it is not plain that the login itself was refused.
+    var refusal: RemoteError {
+        refusedAnswers > 0 || attempt.askedPerson ? .answerRefused : .signInRefused
+    }
+
     /// `canAsk`: somebody is there to answer the server's questions.
     init(login: Login, canAsk: Bool) {
         self.login = login
@@ -152,7 +157,7 @@ struct SignInPlan {
         case .key:
             return .fail(keyRefused)
         case .password(typed: false):
-            if isLastResort { return .fail(.answerRefused) }
+            if isLastResort { return .fail(refusal) }
             // A server that wants a code as well refuses the right password just like a wrong one.
             if !canAsk, available.contains(.keyboardInteractive) { return .fail(.signInNeedsAnswer) }
             return .fail(.authFailed)
@@ -215,7 +220,7 @@ struct SignInPlan {
     /// itself. Whether a refusal is then about the password cannot be told.
     private mutating func lastResort(_ available: NIOSSHAvailableUserAuthenticationMethods) -> Step {
         guard login == .password, !passedFirstStep, !savedPasswordSent, available.contains(.password) else {
-            return .fail(.answerRefused)
+            return .fail(refusal)
         }
         isLastResort = true
         return .password(typed: false)

@@ -71,6 +71,7 @@ struct RemoteErrorTests {
 
     @Test func signInQuestionMessages() {
         #expect(RemoteError.answerRefused.userMessage == "The server did not accept the answer.")
+        #expect(RemoteError.signInRefused.userMessage == "The server refused the sign-in.")
         #expect(RemoteError.answerTimedOut.userMessage == "The server closed the connection while waiting for the answer.")
         #expect(RemoteError.signInNeedsAnswer.userMessage == "Signing in needs your answer.")
     }

@@ -81,6 +81,8 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     case forwardingRefused
     /// The server did not accept the answer to its question while signing in.
     case answerRefused
+    /// The same without any answer to blame: the person was asked nothing.
+    case signInRefused
     /// The server closed the connection while it waited for the answer.
     case answerTimedOut
     /// The server asks a question while signing in and nobody may be asked (a background
@@ -143,6 +145,7 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
         case let .portInUse(port): loc("Port \(String(port)) is in use.")  // "16379", never "16,379"
         case .forwardingRefused: loc("The server does not allow port forwarding (AllowTcpForwarding).")
         case .answerRefused: loc("The server did not accept the answer.")
+        case .signInRefused: loc("The server refused the sign-in.")
         case .answerTimedOut: loc("The server closed the connection while waiting for the answer.")
         case .signInNeedsAnswer: loc("Signing in needs your answer.")
         case .cancelled: loc("Cancelled.")

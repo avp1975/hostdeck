@@ -9,11 +9,11 @@ struct DisconnectedBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: session.state == .connecting ? .top : .center, spacing: 8) {
             if session.state == .connecting {
                 ProgressView()
                     .controlSize(.small)
-                SignInProgressText(session: session, usual: Text("Reconnecting…"))
+                SignInProgressText(session: session, usual: Text("Reconnecting…"), isCompact: true)
                 Spacer()
             } else {
                 Image(systemName: "exclamationmark.triangle.fill")

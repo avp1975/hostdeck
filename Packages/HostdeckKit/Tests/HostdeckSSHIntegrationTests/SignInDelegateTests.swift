@@ -424,6 +424,51 @@ struct SignInDelegateTests {
         #expect(signIn.attempt.failure == nil)
     }
 
+    // MARK: Messages no window shows
+
+    /// Known by the time the waiting starts, and still when the server refuses.
+    @Test func messageWithoutAQuestionIsToldAtOnce() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        try await signIn.challenge(name: "Sign-in", "Enter 42\u{1B} in the app", [])
+        #expect(signIn.asker.unseen.all == ["Sign-in\nEnter 42 in the app"])
+        #expect(signIn.asker.waiting.all == [true])
+        #expect(try await signIn.request([.keyboardInteractive]).all == [.failed])
+        #expect(signIn.attempt.failure == .signInRefused)
+        try await signIn.connectionEnds()
+        #expect(signIn.asker.unseen.count == 1)
+    }
+
+    @Test func messageBeforeARefusalIsTold() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        try await signIn.challenge([("Welcome.\nPassword: ", visible: false)])
+        #expect(signIn.asker.unseen.all == ["Welcome."], "the saved password answered, so no window shows it")
+        try await signIn.challenge("The account is locked.", [])
+        #expect(try await signIn.request([.keyboardInteractive]).all == [.failed])
+        #expect(signIn.asker.unseen.all.last == "Welcome.\nThe account is locked.")
+    }
+
+    @Test func messageAWindowShowsIsNotUnseen() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        try await signIn.challenge("Notice", [])
+        let answers = try await signIn.challenge("Enter the code", Self.code)
+        #expect(signIn.asker.unseen.all == ["Notice", ""])
+        try await signIn.asker.answer(["1"])
+        try await eventually { answers.count == 1 }
+        #expect(signIn.asker.unseen.count == 2)
+    }
+
+    @Test func successLeavesNothingUnseen() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        try await signIn.challenge("Your password will expire in 5 days.", [])
+        try await signIn.signedIn()
+        #expect(signIn.asker.unseen.all == ["Your password will expire in 5 days.", ""])
+        #expect(signIn.asker.waiting.all == [true, false])
+    }
+
     // MARK: The saved password as the last resort
 
     @Test func savedPasswordAfterQuestionsAboutSomethingElse() async throws {
@@ -538,7 +583,7 @@ struct SignInDelegateTests {
         signIn = SignIn()
         try await signIn.startQuestions()
         #expect(try await signIn.challenge(Array(repeating: Self.password[0], count: 17)).all == [.failed])
-        #expect(signIn.attempt.failure == .answerRefused)
+        #expect(signIn.attempt.failure == .signInRefused)
         #expect(signIn.asker.asked.count == 0)
     }
 
@@ -585,7 +630,7 @@ struct SignInDelegateTests {
             #expect(try await signIn.request([.keyboardInteractive], partialSuccess: true).all == [.questions])
         }
         #expect(try await signIn.challenge([]).all == [.failed])
-        #expect(signIn.attempt.failure == .answerRefused)
+        #expect(signIn.attempt.failure == .signInRefused, "nobody was asked anything")
     }
 
     @Test func roundsWithoutQuestionsStartAnewAfterAnAcceptedAnswer() async throws {

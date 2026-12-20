@@ -76,7 +76,7 @@ import Testing
 
     // MARK: Stored passwords
 
-    @Test(arguments: [RemoteError.answerRefused, .answerTimedOut, .signInNeedsAnswer])
+    @Test(arguments: [RemoteError.answerRefused, .signInRefused, .answerTimedOut, .signInNeedsAnswer])
     func wrongCodeKeepsTheStoredPassword(_ error: RemoteError) async throws {
         let stand = try Stand()
         stand.factory.script(.fail(error))
@@ -113,7 +113,7 @@ import Testing
         #expect(stand.passwords == ["typed", "typed", "typed"])
     }
 
-    @Test(arguments: [RemoteError.answerRefused, .answerTimedOut, .signInNeedsAnswer])
+    @Test(arguments: [RemoteError.answerRefused, .signInRefused, .answerTimedOut, .signInNeedsAnswer])
     func aTypedPasswordIsNotSavedWhenTheAnswerFails(_ error: RemoteError) async throws {
         let stand = try Stand(saved: nil, answers: [("typed", true)])
         stand.factory.script(.fail(error))
@@ -123,9 +123,10 @@ import Testing
 
     // MARK: A refused answer puts the password in doubt
 
-    @Test func passwordIsAskedAfterARefusedAnswer() async throws {
+    @Test(arguments: [RemoteError.answerRefused, .signInRefused])
+    func passwordIsAskedAfterARefusedAnswer(_ refusal: RemoteError) async throws {
         let stand = try Stand(answers: [("typed", true), ("unused", false)])
-        stand.factory.script(.fail(.answerRefused))
+        stand.factory.script(.fail(refusal))
         let first = try await stand.connect()
         #expect(stand.secrets.requests.isEmpty)
 
@@ -713,6 +714,122 @@ import Testing
         #expect(!session.isAwaitingConfirmation)
         #expect(await eventually { ended })  // cancelled, not waited out
         #expect(!session.isAwaitingConfirmation)
+    }
+
+    // MARK: What the server says without a question
+
+    private let locked = "The account is locked."
+
+    @Test func messageIsShownWhileWaiting() async throws {
+        let (jump, target) = jumpPair()
+        let stand = try Stand(target)
+        try stand.store.setSecret("jump-pw", for: key(jump))
+        useChain([jump, target], on: stand.manager)
+        let step = Mutex(0)
+        stand.factory.signIn = { links throws(RemoteError) in
+            for (index, link) in links.enumerated() {
+                link.credentials.questions?.unseenMessage("Enter 4\(index)")
+                link.credentials.questions?.waiting(true)
+                while step.withLock({ $0 }) < 2 * index + 1 { try? await Task.sleep(for: .milliseconds(1)) }
+                link.credentials.questions?.waiting(false)
+                link.credentials.questions?.unseenMessage("")
+                while step.withLock({ $0 }) < 2 * index + 2 { try? await Task.sleep(for: .milliseconds(1)) }
+            }
+        }
+        let connecting = Task { try await stand.connect() }
+        #expect(await eventually { stand.manager.sessions.first?.isAwaitingConfirmation == true })
+        let session = try #require(stand.manager.sessions.first)
+        // Whose it is: the tab itself only names the target.
+        #expect(session.serverMessage == ServerMessage(text: "Enter 40", jumpServer: "bastion"))
+        step.withLock { $0 = 1 }
+        #expect(await eventually { session.serverMessage == nil })
+        step.withLock { $0 = 2 }
+        #expect(await eventually { session.isAwaitingConfirmation })
+        #expect(session.serverMessage == ServerMessage(text: "Enter 41", jumpServer: nil))
+        step.withLock { $0 = 4 }
+        _ = try await connecting.value
+        #expect(session.state == .connected)
+        #expect(session.serverMessage == nil)
+    }
+
+    /// The last word may come right before the end, and is there together with the error.
+    @Test func messageStaysWithTheError() async throws {
+        let stand = try Stand(answers: [nil, ("typed", false)])
+        stand.factory.script(.fail(.signInRefused))
+        stand.factory.signIn = { [locked] links throws(RemoteError) in
+            links[0].credentials.questions?.unseenMessage("earlier")
+            links[0].credentials.questions?.waiting(true)
+            links[0].credentials.questions?.unseenMessage(locked)
+            links[0].credentials.questions?.waiting(false)
+        }
+        let session = try await stand.connect()
+        #expect(session.state == .failed(.signInRefused))
+        #expect(session.serverMessage?.text == locked)
+        #expect(!session.isAwaitingConfirmation)
+
+        // Too late to change anything.
+        stand.factory.receivedCredentials.last?.questions?.unseenMessage("late")
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(session.serverMessage?.text == locked)
+
+        // Gone with the next attempt, also while it runs.
+        var duringPrompt: [ServerMessage?] = []
+        stand.secrets.onAsk = { _ in duringPrompt.append(session.serverMessage) }
+        stand.factory.signIn = nil
+        stand.factory.script(.fail(.timeout))
+        await session.reconnect()
+        // Cancelled: the old error is back, and its reason with it.
+        #expect(session.state == .failed(.signInRefused))
+        #expect(session.serverMessage?.text == locked)
+        await session.reconnect()
+        #expect(duringPrompt == [nil, nil])
+        #expect(session.state == .failed(.timeout))
+        #expect(session.serverMessage == nil)
+    }
+
+    /// A success and a cancelled attempt leave nothing, whatever the server last said.
+    @Test(arguments: [FakeConnectResult.succeed, .fail(.cancelled)])
+    func messageEndsWithTheAttempt(_ result: FakeConnectResult) async throws {
+        let stand = try Stand()
+        let session = try await stand.connect()
+        session.allowsAutoReconnect = false
+        await drop(session, stand.factory)
+        stand.factory.script(result)
+        stand.factory.signIn = { [locked] links throws(RemoteError) in
+            links[0].credentials.questions?.unseenMessage(locked)
+            links[0].credentials.questions?.waiting(true)
+        }
+        await session.reconnect()
+        #expect(session.state != .connecting)
+        #expect(session.serverMessage == nil)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(session.serverMessage == nil)
+    }
+
+    /// The password is asked for again and a second connection made: it says nothing.
+    @Test func aRetryDoesNotInheritTheMessage() async throws {
+        let stand = try Stand(answers: [("new", false)])
+        stand.factory.script(.fail(.authFailed), .fail(.timeout))
+        stand.factory.signIn = { [locked] links throws(RemoteError) in
+            if links[0].credentials.password == "saved" { links[0].credentials.questions?.unseenMessage(locked) }
+        }
+        let session = try await stand.connect()
+        #expect(session.state == .failed(.timeout))
+        #expect(session.serverMessage == nil)
+    }
+
+    @Test func closingTheTabEndsTheMessage() async throws {
+        let stand = try Stand()
+        stand.factory.signIn = { [locked] links throws(RemoteError) in
+            links[0].credentials.questions?.unseenMessage(locked)
+            links[0].credentials.questions?.waiting(true)
+            try await fakeDelay(.seconds(3600))
+        }
+        Task { await stand.manager.connect(stand.server, forceNew: true) }
+        #expect(await eventually { stand.manager.sessions.first?.serverMessage != nil })
+        let session = try #require(stand.manager.sessions.first)
+        await stand.manager.close(session.id)
+        #expect(session.serverMessage == nil)
     }
 
     // MARK: Reconnecting

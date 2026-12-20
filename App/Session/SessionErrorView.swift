@@ -1,7 +1,8 @@
 import HostdeckCore
 import SwiftUI
 
-/// A connection attempt failed: the reason and "Retry" / "Edit Server…".
+/// A connection attempt failed: the reason, what the server last said about it, and "Retry" /
+/// "Edit Server…".
 struct SessionErrorView: View {
     let session: Session
     let error: RemoteError
@@ -11,8 +12,13 @@ struct SessionErrorView: View {
         ContentUnavailableView {
             Label("Could not connect", systemImage: "exclamationmark.triangle")
         } description: {
-            Text(error.userMessage)
-                .textSelection(.enabled)
+            VStack(spacing: 16) {
+                Text(error.userMessage)
+                    .textSelection(.enabled)
+                if let message = session.serverMessage {
+                    ServerMessageView(message: message)
+                }
+            }
         } actions: {
             HStack {
                 Button("Edit Server…") { model.editServer(from: session) }

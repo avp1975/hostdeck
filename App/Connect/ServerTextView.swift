@@ -1,4 +1,46 @@
+import HostdeckCore
 import SwiftUI
+
+/// What a server said while signing in that no question window shows (`Session.serverMessage`),
+/// under a line that tells whose words these are. Bounded in height; a longer text scrolls, and
+/// the bounds cut a line in half, which shows that there is more.
+struct ServerMessageView: View {
+    let message: ServerMessage
+    /// In the banner over the files: no box and about three lines.
+    var isCompact = false
+
+    private var title: String {
+        if let name = message.jumpServer {
+            String(localized: "Message from the jump server “\(name)”")
+        } else {
+            String(localized: "Message from the server")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: isCompact ? 2 : 6) {
+            Text(title)
+                .foregroundStyle(.secondary)
+            if isCompact {
+                text.frame(maxHeight: 56)
+            } else {
+                GroupBox {
+                    text
+                        .frame(maxHeight: 120)
+                        .padding(4)
+                }
+                .frame(maxWidth: 440)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var text: some View {
+        ServerTextView(text: message.text, label: title)
+            .foregroundStyle(.primary)
+    }
+}
 
 /// Text a server sent, as plain selectable text: no links, no markup. As tall as the text while
 /// that fits, else it scrolls. Only then it is a Tab stop and takes the arrow keys, Page Up,

@@ -49,6 +49,10 @@ public final class Session: Identifiable {
     /// The running connection attempt sent an answer and a server of the chain has not reacted
     /// yet: it may wait for a confirmation on the person's phone. Always false without an attempt.
     public private(set) var isAwaitingConfirmation = false
+    /// What a server of the chain said while signing in and no question window has shown: while
+    /// the attempt runs, and then with the error it ended in, since it may be the reason. Gone
+    /// with the next attempt (back with the error if that one is cancelled) and with a success.
+    public private(set) var serverMessage: ServerMessage?
     /// With `.disconnected`: the tab stays down until «Reconnect», because signing in needs the
     /// person's answer and automatic attempts ask nobody. Set together with the state. A manual
     /// attempt keeps it while it runs and when it is cancelled, and clears it when it connects or
@@ -523,13 +527,15 @@ public final class Session: Identifiable {
         let current = attempt
         let previous = state
         state = .connecting
-        setAwaitingConfirmation(false)
+        let previousMessage = serverMessage
+        setSignInProgress(isAwaiting: false, message: nil)
         // After a drop the terminal says what is going on; it goes back to the drop's notice
         // unless a new shell replaces it.
         if shell == nil, terminalNotice == Self.connectionLostNotice {
             terminalNotice = Self.reconnectingNotice
         }
-        let task = Task { await self.establish(attempt: current, previous: previous, interactive: interactive) }
+        let task = Task { await self.establish(
+            attempt: current, previous: previous, previousMessage: previousMessage, interactive: interactive) }
         connectTask = task
         let outcome = await withTaskCancellationHandler {
             await task.value
@@ -547,8 +553,9 @@ public final class Session: Identifiable {
         if terminalNotice == Self.reconnectingNotice { terminalNotice = Self.connectionLostNotice }
     }
 
-    private func setAwaitingConfirmation(_ waiting: Bool) {
-        if isAwaitingConfirmation != waiting { isAwaitingConfirmation = waiting }
+    private func setSignInProgress(isAwaiting: Bool, message: ServerMessage?) {
+        if isAwaitingConfirmation != isAwaiting { isAwaitingConfirmation = isAwaiting }
+        if serverMessage != message { serverMessage = message }
     }
 
     /// The attempt failed. An error shown in the tab takes the place of the note that signing in
@@ -567,13 +574,14 @@ public final class Session: Identifiable {
         endReconnectingNotice()
     }
 
-    private func establish(attempt current: Int, previous: State, interactive: Bool) async -> ConnectOutcome {
+    private func establish(attempt current: Int, previous: State, previousMessage: ServerMessage?,
+                           interactive: Bool) async -> ConnectOutcome {
         guard let manager, !isClosed else { return .superseded }
         let opened = await manager.openConnection(
             server: server, memorySecrets: rememberedSecrets, rejected: rejectedSecrets, interactive: interactive,
-            awaitingConfirmation: { [weak self] waiting in
+            signInProgress: { [weak self] isAwaiting, message in
                 guard let self, current == self.attempt, !self.isClosed else { return }
-                self.setAwaitingConfirmation(waiting)
+                self.setSignInProgress(isAwaiting: isAwaiting, message: message)
             })
         guard current == attempt, !isClosed else {
             if case .opened(let connection, _) = opened { await connection.close() }
@@ -583,6 +591,7 @@ public final class Session: Identifiable {
         let connection: RemoteConnection
         switch opened {
         case .cancelled:
+            serverMessage = previousMessage
             state = previous
             endReconnectingNotice()
             return .cancelled
@@ -592,6 +601,7 @@ public final class Session: Identifiable {
             attemptFailed(error, interactive: interactive)
             return .failed(error)
         case .opened(let c, let secrets):
+            serverMessage = nil
             connection = c
             rememberedSecrets = secrets
             rejectedSecrets = []
@@ -870,7 +880,7 @@ public final class Session: Identifiable {
         autoReconnectTask = nil
         connectTask?.cancel()
         connectTask = nil
-        setAwaitingConfirmation(false)
+        setSignInProgress(isAwaiting: false, message: nil)
         stopLoading()
         // A copy's upload that is running ends first (never cut off), on the open connection.
         await closeEditors()

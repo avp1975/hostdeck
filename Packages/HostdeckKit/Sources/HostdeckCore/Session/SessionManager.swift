@@ -293,8 +293,9 @@ public final class SessionManager {
     ///
     /// A server may also ask questions of its own while signing in: `askServerQuestion` answers
     /// them, for each server of the chain by itself; non-interactive they stay unanswered and the
-    /// attempt fails with `.signInNeedsAnswer`. `awaitingConfirmation` hears whether a server has
-    /// yet to react to an answer, the last time with false, before this returns. When the answer
+    /// attempt fails with `.signInNeedsAnswer`. `signInProgress` hears whether a server has yet to
+    /// react to an answer, and what a server said that no window has shown; the last time, before
+    /// this returns, with false and the last message left. When the answer
     /// is refused, comes too late or is missing, no secret is deleted: the password may be right.
     /// After a refusal it is in doubt, though: an interactive attempt that would use this very
     /// password asks for that server's password first, not calling it wrong (`retry: false`). The
@@ -304,7 +305,8 @@ public final class SessionManager {
     /// Keychain and neither saved nor returned.
     func openConnection(server: Server, memorySecrets: [CredentialKey: String], rejected previouslyRejected: Set<UUID>,
                         interactive: Bool,
-                        awaitingConfirmation: @escaping @MainActor (Bool) -> Void = { _ in }) async -> OpenOutcome {
+                        signInProgress: @escaping @MainActor (Bool, ServerMessage?) -> Void = { _, _ in }
+    ) async -> OpenOutcome {
         let jumps: [Server]
         do {
             jumps = try jumpServers(server)
@@ -349,11 +351,11 @@ public final class SessionManager {
             }
             if Task.isCancelled { return .cancelled }
 
-            let confirmation = ConfirmationWatch(report: awaitingConfirmation)
-            defer { confirmation.end() }
+            let watch = SignInWatch(target: server.id, report: signInProgress)
+            defer { watch.end() }
             let credentials = links.map { link in
                 link.credentials(agentSocketPath: agentSocket,
-                                 questions: interactive ? questions(of: link.server, watch: confirmation) : nil)
+                                 questions: interactive ? questions(of: link.server, watch: watch) : nil)
             }
             let hops = zip(links, credentials).dropLast().map { link, credentials in
                 ConnectionHop(server: link.server, credentials: credentials, decide: decideHostKey)
@@ -402,7 +404,7 @@ public final class SessionManager {
                     links[index].remember = false
                     links[index].lastError = reason
                     links[index].mustAsk = true
-                case (.answerRefused, let kind):
+                case (.answerRefused, let kind), (.signInRefused, let kind):
                     rejected.remove(links[index].server.id)  // its secret may be right
                     if kind == .password, let secret = links[index].secret, let key = links[index].key {
                         doubtfulPasswords[key, default: []].insert(secret)
@@ -462,12 +464,13 @@ public final class SessionManager {
     }
 
     /// The questions of one server of the chain, asked in that server's name.
-    private func questions(of server: Server, watch: ConfirmationWatch) -> ServerQuestions {
+    private func questions(of server: Server, watch: SignInWatch) -> ServerQuestions {
         let ask = askServerQuestion
         return ServerQuestions(
             // Called in the asking task itself, so whoever answers sees its cancellation.
             ask: { question in await ask(server, question) },
-            waiting: { waiting in watch.note(waiting, by: server.id) })
+            waiting: { waiting in watch.note(waiting, by: server) },
+            unseenMessage: { text in watch.note(unseen: text, by: server) })
     }
 
     // MARK: Port forwards across tabs
@@ -513,38 +516,67 @@ public final class SessionManager {
     }
 }
 
-/// Which servers of one connect call have yet to react to an answer (`ServerQuestions.waiting`),
-/// reported on the main actor.
+/// Which servers of one connect call have yet to react to an answer (`ServerQuestions.waiting`)
+/// and what they said that no window has shown (`unseenMessage`), reported on the main actor.
 ///
 /// The servers call from other threads. Each change is made in place, in the order of the calls,
 /// and the main actor then reads what holds by then: its turns may run in any order and the last
 /// one still reports the latest state.
 @MainActor
-private final class ConfirmationWatch {
-    private let report: @MainActor (Bool) -> Void
-    private var ended = false
-    private nonisolated let waiting = Mutex<Set<UUID>>([])
+private final class SignInWatch {
+    private struct Progress {
+        var waiting: Set<UUID> = []
+        /// One for all: the servers of a chain sign in one after the other, and a server that
+        /// accepted the sign-in takes its message back.
+        var message: ServerMessage?
+        var speaker: UUID?
+    }
 
-    init(report: @escaping @MainActor (Bool) -> Void) {
+    private let target: UUID
+    private let report: @MainActor (Bool, ServerMessage?) -> Void
+    private var ended = false
+    private nonisolated let progress = Mutex(Progress())
+
+    /// `target`: the server of the tab; the others are jump servers.
+    init(target: UUID, report: @escaping @MainActor (Bool, ServerMessage?) -> Void) {
+        self.target = target
         self.report = report
     }
 
-    nonisolated func note(_ isWaiting: Bool, by serverID: UUID) {
-        waiting.withLock { waiting in
-            if isWaiting { waiting.insert(serverID) } else { waiting.remove(serverID) }
+    nonisolated func note(_ isWaiting: Bool, by server: Server) {
+        change { progress in
+            if isWaiting { progress.waiting.insert(server.id) } else { progress.waiting.remove(server.id) }
         }
+    }
+
+    nonisolated func note(unseen text: String, by server: Server) {
+        change { progress in
+            if !text.isEmpty {
+                progress.message = ServerMessage(
+                    text: text, jumpServer: server.id == target ? nil : server.displayName)
+                progress.speaker = server.id
+            } else if progress.speaker == server.id {
+                progress.message = nil
+                progress.speaker = nil
+            }
+        }
+    }
+
+    private nonisolated func change(_ body: (inout sending Progress) -> Void) {
+        progress.withLock { body(&$0) }
         Task { @MainActor in self.publish() }
     }
 
     /// The connect call returned: nothing is waited for, and whatever is still said is ignored.
     func end() {
         ended = true
-        report(false)
+        report(false, progress.withLock { $0.message })
     }
 
     private func publish() {
         guard !ended else { return }
-        report(waiting.withLock { !$0.isEmpty })
+        let now = progress.withLock { $0 }
+        report(!now.waiting.isEmpty, now.message)
     }
 }
 

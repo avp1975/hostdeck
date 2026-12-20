@@ -167,7 +167,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         setWaiting(false)
         guard isRunning else { return responsePromise.fail(ConnectAborted()) }
         guard challenge.prompts.count <= ServerQuestion.maxPrompts else {
-            return fail(.answerRefused, responsePromise)
+            return fail(state.withLock { $0.plan.refusal }, responsePromise)
         }
         var message = Self.message([challenge.name, challenge.instruction])
         guard !challenge.prompts.isEmpty else { return acknowledge(message, responsePromise) }
@@ -221,11 +221,11 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// Also answered with nobody there: most messages are mere notices. A server that then waits
     /// wants somebody, and the attempt ends.
     private func acknowledge(_ message: String, _ responsePromise: EventLoopPromise<[String]>) {
-        let rounds = state.withLock { state in
+        let (rounds, refusal) = state.withLock { state in
             state.roundsWithoutQuestions += 1
-            return state.roundsWithoutQuestions
+            return (state.roundsWithoutQuestions, state.plan.refusal)
         }
-        guard rounds <= Self.maxRoundsWithoutQuestions else { return fail(.answerRefused, responsePromise) }
+        guard rounds <= Self.maxRoundsWithoutQuestions else { return fail(refusal, responsePromise) }
         if !message.isEmpty {
             keep(message)
             state.withLock { $0.plan.noteMessage() }
@@ -257,10 +257,23 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         timer?.cancel()
     }
 
-    /// For the next window, if there is one.
+    /// For the next window, if there is one; until then the tab shows it.
     private func keep(_ message: String) {
         guard !message.isEmpty else { return }
-        state.withLock { $0.message = Self.message(message, after: $0.message) }
+        let unseen = state.withLock { state in
+            state.message = Self.message(message, after: state.message)
+            return state.message
+        }
+        questions?.unseenMessage(unseen)
+    }
+
+    /// A window shows the message, or it no longer matters.
+    private func forgetMessage() {
+        let hadMessage = state.withLock { state in
+            defer { state.message = "" }
+            return !state.message.isEmpty
+        }
+        if hadMessage { questions?.unseenMessage("") }
     }
 
     /// The server's texts as one message, safe to show; empty ones are left out.
@@ -296,13 +309,13 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         let (id, question) = state.withLock { state in
             let question = ServerQuestion(message: Self.message(message, after: state.message), prompts: prompts,
                                           isRetry: state.plan.isRetry && !state.askedPerson)
-            state.message = ""
             state.askedPerson = true
             state.questionCount += 1
             state.question = OpenQuestion(id: state.questionCount, promptCount: prompts.count,
                                           passwordPrompts: passwordPrompts, complete: complete)
             return (state.questionCount, question)
         }
+        forgetMessage()
         let task = Task { [self] in
             let answers = await questions.ask(question)
             eventLoop.execute { self.answered(id, answers) }
@@ -342,6 +355,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// The server accepted the sign-in; possibly without waiting for an answer.
     func signedIn() {
         state.withLock { $0.plan.noteSignedIn() }
+        forgetMessage()
         end()?.withdraw()
     }
 
