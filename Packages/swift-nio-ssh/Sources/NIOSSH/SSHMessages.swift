@@ -224,11 +224,16 @@ extension SSHMessage {
 
     /// SSH_MSG_USERAUTH_INFO_RESPONSE, sent by the client during RFC 4256 `keyboard-interactive`
     /// authentication.
-    struct UserAuthInfoResponseMessage: Equatable {
+    struct UserAuthInfoResponseMessage: Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
         // SSH_MSG_USERAUTH_INFO_RESPONSE
         static let id: UInt8 = 61
 
         var responses: [String]
+
+        // Messages end up in the text of protocol errors; passwords and codes must not.
+        var description: String { "UserAuthInfoResponseMessage(\(self.responses.count) responses)" }
+        var debugDescription: String { self.description }
+        var customMirror: Mirror { Mirror(self, children: ["count": self.responses.count]) }
     }
 
     struct GlobalRequestMessage: Equatable {
@@ -846,6 +851,12 @@ extension ByteBuffer {
         }
     }
 
+    /// Whether the unread bytes have room for `count` items. The count comes from the peer, so it
+    /// must pass this before it sizes an allocation.
+    func canHold(_ count: UInt32, itemsOfAtLeast size: Int) -> Bool {
+        Int(count) <= self.readableBytes / size
+    }
+
     mutating func readUserAuthInfoRequestMessage() -> SSHMessage.UserAuthInfoRequestMessage? {
         self.rewindReaderOnNil { `self` in
             guard
@@ -853,9 +864,8 @@ extension ByteBuffer {
                 let instruction = self.readSSHStringAsString(),
                 let languageTag = self.readSSHStringAsString(),
                 let numPrompts = self.readInteger(as: UInt32.self),
-                // The count comes from the peer. A prompt takes at least five bytes, so a larger
-                // count than fits in the message is malformed and must not size an allocation.
-                Int(numPrompts) <= self.readableBytes / 5
+                // A prompt is at least an empty string and a boolean.
+                self.canHold(numPrompts, itemsOfAtLeast: 5)
             else {
                 return nil
             }
@@ -884,7 +894,7 @@ extension ByteBuffer {
     mutating func readUserAuthInfoResponseMessage() -> SSHMessage.UserAuthInfoResponseMessage? {
         self.rewindReaderOnNil { `self` in
             guard let numResponses = self.readInteger(as: UInt32.self),
-                  Int(numResponses) <= self.readableBytes / 4 else {
+                  self.canHold(numResponses, itemsOfAtLeast: 4) else {
                 return nil
             }
 

@@ -254,7 +254,9 @@ extension UserAuthenticationStateMachine {
             // We remain in `.awaitingResponses` throughout: the server will eventually send a
             // success or failure to conclude the attempt.
             precondition(responseCount == 1, "We don't support parallel authentication attempts yet!")
-            guard self.outstandingChallenge == nil else {
+            if let unanswered = self.outstandingChallenge {
+                // The answer must not follow if the connection outlives this error.
+                unanswered.isOutdated = true
                 throw NIOSSHError.protocolViolation(
                     protocolName: Self.protocolName,
                     violation: "server sent a second keyboard-interactive info request before the first was answered"
@@ -538,6 +540,11 @@ private extension UserAuthenticationStateMachine {
                 )
             }
             return SSHMessage.UserAuthInfoResponseMessage(responses: responses)
+        }.flatMapErrorThrowing { error in
+            // Withdrawing a question the server has already moved on from must not end a connection
+            // that is trying the next method, or is signed in.
+            guard outstanding.isOutdated else { throw error }
+            return nil
         }
     }
 }

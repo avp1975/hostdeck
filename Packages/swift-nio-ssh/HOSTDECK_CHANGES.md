@@ -21,11 +21,15 @@ its tests; the example programs, benchmarks and documentation plugin of the orig
   `Offer` enum: Citadel switches over that enum exhaustively and would stop compiling.
 - An offer can carry a `followUpDelegate` that takes over the rest of the sign-in. Citadel forwards
   only the first request to a custom delegate.
-- An answer that comes after the server gave up on the question is dropped. Sending it stopped the
-  process.
+- An answer, or a failed answer promise, that comes after the server moved on from the question is
+  dropped. Sending it stopped the process; passing the failure on closed a live connection.
 - A second question before the first was answered is a protocol violation.
 - The number of prompts and responses in a message is checked against the message's size before
   anything is allocated for them.
+- The text of an error never holds the answers, only their number.
+
+SwiftPM warns about a "conflicting identity for swift-nio-ssh": Citadel names the origin's address,
+and this folder takes its place. The warning is expected.
 
 ## Taking in a fix from the origin or upstream
 

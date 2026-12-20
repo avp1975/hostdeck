@@ -112,12 +112,13 @@ final class KeyboardInteractiveRobustnessTests: XCTestCase {
     func testSecondQuestionBeforeTheAnswerIsAProtocolViolation() throws {
         let delegate = SlowDelegate()
         var machine = try self.startedMachine(delegate)
-        _ = try machine.receiveUserAuthInfoRequest(self.question)
+        let first = try machine.receiveUserAuthInfoRequest(self.question)!
         XCTAssertThrowsError(try machine.receiveUserAuthInfoRequest(self.question)) { error in
             XCTAssertEqual((error as? NIOSSHError)?.type, .protocolViolation)
         }
         delegate.pending[0].succeed(["code"])
         self.loop.run()
+        XCTAssertNil(try first.wait())
     }
 
     func testFollowUpDelegateTakesOver() throws {
@@ -138,6 +139,24 @@ final class KeyboardInteractiveRobustnessTests: XCTestCase {
         slow.pending[0].succeed(["123456"])
         self.loop.run()
         XCTAssertEqual(try answer.wait(), .init(responses: ["123456"]))
+    }
+
+    func testCountLargerThanTheMessageIsRefusedBeforeReading() {
+        let tenBytes = ByteBuffer(repeating: 0, count: 10)
+        XCTAssertTrue(tenBytes.canHold(0, itemsOfAtLeast: 5))
+        XCTAssertTrue(tenBytes.canHold(2, itemsOfAtLeast: 5))
+        XCTAssertFalse(tenBytes.canHold(3, itemsOfAtLeast: 5))
+        XCTAssertFalse(tenBytes.canHold(.max, itemsOfAtLeast: 4))
+    }
+
+    func testAnswersAreNotPartOfAnyDescription() {
+        let message = SSHMessage.userAuthInfoResponse(.init(responses: ["hunter2", "123456"]))
+        var dumped = ""
+        dump(message, to: &dumped)
+        for text in ["\(message)", String(reflecting: message), dumped] {
+            XCTAssertFalse(text.contains("hunter2"), "an answer is in the description")
+            XCTAssertFalse(text.contains("123456"), "an answer is in the description")
+        }
     }
 
     func testHugePromptCountIsRejected() throws {

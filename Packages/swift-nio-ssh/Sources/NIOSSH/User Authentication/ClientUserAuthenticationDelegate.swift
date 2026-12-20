@@ -50,6 +50,10 @@ public protocol NIOSSHClientUserAuthenticationDelegate {
     /// The delegate must complete `responsePromise` with exactly one response per prompt, in order.
     /// One attempt may involve several challenges. A challenge without prompts needs an empty array.
     ///
+    /// The server may refuse or accept the attempt before the answer is there. The promise must be
+    /// completed then too, with any result: it is ignored. Failing it while the question still
+    /// stands ends the connection.
+    ///
     /// - Important: Implementations must not log the responses.
     func respondToKeyboardInteractiveChallenge(_ challenge: NIOSSHKeyboardInteractiveChallenge, responsePromise: EventLoopPromise<[String]>)
 }
