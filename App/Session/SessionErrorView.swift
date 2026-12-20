@@ -20,6 +20,8 @@ struct SessionErrorView: View {
                 Button("Retry") { model.reconnect(session) }
                     .keyboardShortcut(.defaultAction)
             }
+            // Otherwise the buttons get equal widths and the longer title is cut.
+            .fixedSize()
         }
     }
 }

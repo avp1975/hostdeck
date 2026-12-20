@@ -23,8 +23,10 @@ struct SessionView: View {
             case .failed(let error):
                 SessionErrorView(session: session, error: error)
             case .connecting where session.path.isEmpty:
-                ProgressView("Connecting to \(session.server.address)…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView {
+                    SignInProgressText(session: session, usual: Text("Connecting to \(session.server.address)…"))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .connecting, .connected, .disconnected:
                 if session.state != .connected {
                     DisconnectedBanner(session: session)

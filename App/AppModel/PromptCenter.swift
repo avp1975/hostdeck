@@ -2,9 +2,9 @@ import Foundation
 import HostdeckCore
 import Observation
 
-/// Queues the password/passphrase, host-key, certificate and file-conflict questions, and those
-/// about files open in other apps (a server change, edits not uploaded yet), and shows them one
-/// at a time.
+/// Queues the password/passphrase questions, those a server asks while signing in, the host-key,
+/// certificate and file-conflict ones, and those about files open in other apps (a server change,
+/// edits not uploaded yet), and shows them one at a time.
 ///
 /// Every question suspends its caller until the sheet answers it. If the caller's task is
 /// cancelled (the tab was closed), the question is withdrawn: its sheet disappears and the
@@ -15,6 +15,8 @@ import Observation
 final class PromptCenter {
     enum Kind {
         case secret(SecretRequest, canRemember: Bool)
+        /// What `server` itself asks while signing in: a one-time code, a password, a confirmation.
+        case question(ServerQuestion, server: Server)
         case hostKey(server: Server, check: HostKeyCheck, key: HostKey)
         /// "Trust the server's certificate?" for an FTPS server's certificate the system does not trust.
         case certificate(server: Server, check: CertificateCheck, certificate: ServerCertificate)
@@ -34,6 +36,8 @@ final class PromptCenter {
 
     enum Answer {
         case secret(value: String, remember: Bool)
+        /// One per prompt of the question, in their order.
+        case answers([String])
         case trust
         case conflict(ConflictDecision, applyToAll: Bool)
         case overwrite
@@ -60,6 +64,12 @@ final class PromptCenter {
         case .secret(let value, let remember): (value, remember)
         default: nil
         }
+    }
+
+    /// nil = "Cancel" (or the question was withdrawn: the tab closed or the server gave up).
+    func askQuestion(_ question: ServerQuestion, server: Server) async -> [String]? {
+        if case .answers(let answers) = await present(.question(question, server: server)) { return answers }
+        return nil
     }
 
     func decideHostKey(for server: Server, check: HostKeyCheck, key: HostKey) async -> Bool {
@@ -135,6 +145,7 @@ extension PromptCenter.Prompt {
     var server: Server {
         switch kind {
         case .secret(let request, _): request.server
+        case .question(_, let server): server
         case .hostKey(let server, _, _): server
         case .certificate(let server, _, _): server
         case .conflict(_, let server): server

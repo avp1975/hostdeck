@@ -2,7 +2,8 @@ import HostdeckCore
 import SwiftUI
 
 /// Above the files while the connection is down: "Connection lost" + "Reconnect",
-/// or a spinner while a reconnect (automatic or manual) is running.
+/// or a spinner while a reconnect (automatic or manual) is running. When signing in needs the
+/// person's answer, nothing reconnects by itself, and the banner says why.
 struct DisconnectedBanner: View {
     let session: Session
     @Environment(AppModel.self) private var model
@@ -12,14 +13,22 @@ struct DisconnectedBanner: View {
             if session.state == .connecting {
                 ProgressView()
                     .controlSize(.small)
-                Text("Reconnecting…")
+                SignInProgressText(session: session, usual: Text("Reconnecting…"))
                 Spacer()
             } else {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
-                Text("Connection lost")
+                Group {
+                    if session.reconnectNeedsAnswer {
+                        Text("Connection lost. Signing in needs your answer.")
+                    } else {
+                        Text("Connection lost")
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Reconnect") { model.reconnect(session) }
+                    .fixedSize()
             }
         }
         .padding(.horizontal, 12)

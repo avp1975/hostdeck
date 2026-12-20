@@ -1251,6 +1251,16 @@
         }
       }
     },
+    "Connection lost. Signing in needs your answer." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "З’єднання втрачено. Для входу потрібна ваша відповідь."
+          }
+        }
+      }
+    },
     "Connection restored" : {
       "localizations" : {
         "uk" : {
@@ -1277,6 +1287,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Під’єднатися…"
+          }
+        }
+      }
+    },
+    "Continue" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продовжити"
           }
         }
       }
@@ -2469,6 +2489,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Розгорнути термінал"
+          }
+        }
+      }
+    },
+    "Message from the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повідомлення від сервера"
           }
         }
       }
@@ -3829,6 +3859,16 @@
         }
       }
     },
+    "The answer is sent to the server and not saved." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відповідь буде надіслано на сервер і не збережено."
+          }
+        }
+      }
+    },
     "The cd command was copied — paste it into the terminal (⌘V)" : {
       "localizations" : {
         "uk" : {
@@ -4005,6 +4045,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Збережений пароль або парольну фразу також буде видалено зі Зв’язки ключів."
+          }
+        }
+      }
+    },
+    "The server did not accept the answer. Try again." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер не прийняв відповідь. Спробуйте ще раз."
           }
         }
       }
@@ -4519,12 +4569,32 @@
         }
       }
     },
+    "Verification for %@@%@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Підтвердження входу для %@@%@"
+          }
+        }
+      }
+    },
     "Version %@" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Версія %@"
+          }
+        }
+      }
+    },
+    "Waiting for the server to confirm the sign-in…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очікування, поки сервер підтвердить вхід…"
           }
         }
       }

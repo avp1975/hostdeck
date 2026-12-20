@@ -149,6 +149,9 @@ final class AppModel {
             guard let answer = await prompts.askSecret(request, canRemember: saved) else { return nil }
             return (answer.value, saved && answer.remember)
         }
+        manager.askServerQuestion = { server, question in
+            await prompts.askQuestion(question, server: server)
+        }
         // Looked up at each connection attempt, so edits to the jump servers apply to the next one.
         manager.jumpServers = { (server: Server) throws(RemoteError) -> [Server] in
             try JumpChain.resolve(server) { catalog?.tree.server($0) }
