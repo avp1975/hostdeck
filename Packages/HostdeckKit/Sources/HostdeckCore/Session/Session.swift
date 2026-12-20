@@ -60,7 +60,9 @@ public final class Session: Identifiable {
             if path != oldValue, !path.isEmpty { manager?.onFolderShown?(self) }
         }
     }
-    public private(set) var items: [RemoteItem] = []
+    public private(set) var items: [RemoteItem] = [] {
+        didSet { listing.invalidate() }
+    }
     public private(set) var history = NavigationHistory("")
     public private(set) var loadingPath: String?
     /// Bumped whenever `items` is replaced by a new listing (also a refresh with the same
@@ -72,8 +74,11 @@ public final class Session: Identifiable {
     public var nameFilter = "" {
         didSet { if nameFilter != oldValue { parsedNameFilter = FileNameFilter(nameFilter) } }
     }
-    /// `nameFilter` parsed once per change of the text, not once per file.
-    @ObservationIgnored private var parsedNameFilter = FileNameFilter("")
+    /// `nameFilter` parsed once per change of the text, not once per file. Observed, so that a
+    /// view reading only `visibleItems` updates while the text is typed.
+    private var parsedNameFilter = FileNameFilter("")
+    /// The listing sorted, and its names folded for the filter; a cache, not state anyone watches.
+    @ObservationIgnored private let listing = FilterListing()
     /// The login's home folder (absolute), known once connected; resolves `~` in typed paths.
     public private(set) var homePath: String?
     /// The server's «Start Folder» (or a folder asked for with `showFolder` before the tab
@@ -176,16 +181,18 @@ public final class Session: Identifiable {
     /// The tab's folder of copies and the disk it is on, once a copy was made.
     @ObservationIgnored private var editorFolder: (url: URL, local: LocalFileSystem)?
 
-    /// Hidden items dropped unless `showHidden`, then the name filter; folders first, then
-    /// Finder-like name order.
+    /// Folders first, then Finder-like name order; hidden items only while `showHidden`, and
+    /// only the names the filter lets through (it keeps the order, so it is applied to the
+    /// sorted listing).
     public var visibleItems: [RemoteItem] {
         let filter = parsedNameFilter
-        return items
-            .filter { (showHidden || !$0.isHidden) && (filter.isEmpty || filter.matches($0.name)) }
-            .sorted { a, b in
-                if a.opensAsFolder != b.opensAsFolder { return a.opensAsFolder }
-                return a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
+        let sorted = listing.sorted(items)
+        let folded = filter.isEmpty ? [] : listing.names(for: items)
+        var shown: [RemoteItem] = []
+        for (index, item) in sorted.enumerated() where showHidden || !item.isHidden {
+            if filter.isEmpty || filter.matches(folded[index]) { shown.append(item) }
+        }
+        return shown
     }
 
     /// How many items the folder would show without the name filter (hidden ones only while
@@ -405,8 +412,9 @@ public final class Session: Identifiable {
             }
         }
         // The filter belongs to the folder it was typed for; a refresh or a reconnect shows the
-        // same folder and keeps it.
-        if target != path { nameFilter = "" }
+        // same folder and keeps it, and so does the first listing of a tab (text typed while it
+        // connected).
+        if !path.isEmpty, target != path { nameFilter = "" }
         path = target
         items = listed
         listingGeneration += 1

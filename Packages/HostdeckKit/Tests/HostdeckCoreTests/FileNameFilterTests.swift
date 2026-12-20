@@ -36,6 +36,49 @@ import Testing
         #expect(matches("*sum\u{E9}", decomposed))
     }
 
+    @Test func koreanAndJapaneseMatchInBothNormalForms() {
+        let pairs = [
+            ("\u{D55C}", "\u{1112}\u{1161}\u{11AB}"), // Hangul syllable and its jamo
+            ("\u{AE00}", "\u{1100}\u{1173}\u{11AF}"),
+            ("\u{304C}", "\u{304B}\u{3099}"), // hiragana with a voiced mark
+            ("\u{30D1}", "\u{30CF}\u{309A}"), // katakana with a semi-voiced mark
+        ]
+        for (composed, decomposed) in pairs {
+            for (typed, name) in [(composed, decomposed), (decomposed, composed), (composed, composed), (decomposed, decomposed)] {
+                #expect(matches(typed, "a-\(name)-b.txt"))
+                #expect(matches("*\(typed)*", "a-\(name)-b.txt"))
+                #expect(matches("a-\(typed)-?.txt", "a-\(name)-b.txt"))
+                #expect(matches("?", name))
+            }
+        }
+    }
+
+    @Test func questionMarkNeverStartsInsideACharacter() {
+        #expect(!matches("s?", "\u{DF}"))
+        #expect(!matches("s*?", "\u{DF}"))
+        #expect(!matches("f?", "\u{FB01}"))
+        #expect(!matches("\u{1F468}?", "\u{1F468}\u{200D}\u{1F469}"))
+        #expect(matches("s*", "\u{DF}")) // a literal may still match part of the expansion
+        #expect(matches("?", "\u{DF}"))
+    }
+
+    @Test func foldedListingGivesTheSameAnswersAsMatches() {
+        let names = ["Report.txt", "r\u{E9}sum\u{E9}", "Re\u{301}sume\u{301}", "\u{DF}", "ss", "\u{FB01}le", "a*b", "a?b", "",
+                     "\u{41F}\u{440}\u{438}\u{432}\u{456}\u{442}.txt", "\u{43F}\u{440}\u{438}\u{432}\u{456}\u{442}",
+                     "\u{D55C}\u{AE00}", "\u{1112}\u{1161}\u{11AB}", "\u{304C}", "\u{304B}\u{3099}", "\u{1F468}\u{200D}\u{1F469}", "a\r\nb"]
+        let items = names.map { RemoteItem(path: "/\($0)", name: $0, kind: .file) }
+        let listing = FilterListing()
+        let sorted = listing.sorted(items).map(\.name)
+        let folded = listing.names(for: items)
+        for text in ["report", "*.txt", "?", "s?", "s*", "r?sum?", "resume", "\u{43F}\u{440}\u{438}\u{432}", "?\u{438}*", "\u{D55C}", "\u{304B}\u{3099}",
+                     "a?b", "a*b", "??", "*", "", " ", "\u{DF}", "ss", "?*le", "a?\r\n?"] {
+            let filter = FileNameFilter(text)
+            for (index, name) in sorted.enumerated() {
+                #expect(filter.matches(folded[index]) == filter.matches(name), "\(text) / \(name)")
+            }
+        }
+    }
+
     @Test func maskCoversTheWholeName() {
         #expect(matches("*.log", "a.log"))
         #expect(!matches("*.log", "a.log.gz"))

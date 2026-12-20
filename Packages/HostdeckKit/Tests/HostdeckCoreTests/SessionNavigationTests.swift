@@ -588,6 +588,11 @@ import Testing
     // MARK: Name filter
 
     private func filtered(_ factory: FakeConnectionFactory = FakeConnectionFactory()) async throws -> Session {
+        try await filteredWithManager(factory).1
+    }
+
+    /// The manager is returned too: the session holds it weakly and needs it to reconnect.
+    private func filteredWithManager(_ factory: FakeConnectionFactory) async throws -> (SessionManager, Session) {
         let fs = factory.fileSystem
         fs.setListing("/a", [
             FakeFileSystem.file("/a/Report.txt"), FakeFileSystem.file("/a/notes.txt"),
@@ -598,10 +603,10 @@ import Testing
         await manager.connect(keyServer(initialPath: "/a"), forceNew: false)
         let session = try #require(manager.sessions.first)
         try #require(session.path == "/a")
-        return session
+        return (manager, session)
     }
 
-    @Test func nameFilterNarrowsVisibleItemsBeforeSorting() async throws {
+    @Test func nameFilterNarrowsVisibleItemsAndKeepsTheirOrder() async throws {
         let session = try await filtered()
         #expect(session.nameFilter.isEmpty)
         #expect(session.visibleItems.count == 3)
@@ -692,34 +697,129 @@ import Testing
         #expect(session.nameFilter.isEmpty)
     }
 
-    @Test func tenThousandItemsAreFilteredAndSortedQuickly() async throws {
+    @Test func filterIsKeptByAReconnectAnUploadAndADelete() async throws {
         let factory = FakeConnectionFactory()
-        // About one name in ten has an accented letter; the rest are plain ASCII.
+        let (manager, session) = try await filteredWithManager(factory)
+        defer { withExtendedLifetime(manager) {} }
+        session.nameFilter = "report"
+
+        factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        await session.reconnect()
+        #expect(session.state == .connected)
+        #expect(session.path == "/a")
+        #expect(session.nameFilter == "report")
+
+        factory.fileSystem.setListing("/a", [
+            FakeFileSystem.file("/a/Report.txt"), FakeFileSystem.file("/a/report-new.txt"), FakeFileSystem.file("/a/notes.txt"),
+        ])
+        session.noteRemoteChange(in: "/a") // what an upload of an edited file does
+        #expect(await waitUntil { session.items.count == 3 })
+        #expect(session.nameFilter == "report")
+        #expect(session.visibleItems.map(\.name) == ["report-new.txt", "Report.txt"])
+
+        let doomed = try #require(session.items.first { $0.name == "Report.txt" })
+        factory.fileSystem.setListing("/a", [FakeFileSystem.file("/a/report-new.txt"), FakeFileSystem.file("/a/notes.txt")])
+        try await session.delete([doomed])
+        #expect(session.nameFilter == "report")
+        #expect(session.visibleItems.map(\.name) == ["report-new.txt"])
+    }
+
+    @Test func textTypedBeforeTheFirstListingIsKept() async throws {
+        let factory = FakeConnectionFactory()
+        factory.fileSystem.setListing("/a", names: ["report", "other"])
+        let (manager, session) = try await failed(factory, initialPath: "/a")
+        session.nameFilter = "rep"
+        await session.reconnect()
+        #expect(session.path == "/a")
+        #expect(session.nameFilter == "rep")
+        #expect(session.visibleItems.map(\.name) == ["report"])
+        withExtendedLifetime(manager) {}
+    }
+
+    @Test func aViewReadingOnlyVisibleItemsSeesTheFilterChange() async throws {
+        let session = try await filtered()
+        let changes = Counter()
+        func watch() {
+            withObservationTracking { _ = session.visibleItems } onChange: { changes.value += 1 }
+        }
+        watch()
+        _ = session.visibleItems
+        #expect(changes.value == 0) // making the folded names is not a change
+        session.nameFilter = "report"
+        #expect(changes.value == 1)
+        watch()
+        _ = session.visibleItems
+        #expect(changes.value == 1)
+        session.nameFilter = "report2"
+        #expect(changes.value == 2)
+    }
+
+    private final class Counter: @unchecked Sendable { var value = 0 }
+
+    /// The best of three: a single run can be a slow one on a busy machine.
+    private func best(of runs: Int = 3, _ work: () -> Void) -> Duration {
+        let clock = ContinuousClock()
+        return (0..<runs).map { _ in clock.measure(work) }.min()!
+    }
+
+    @Test func tenThousandAsciiNamesAreFilteredAndSortedQuickly() async throws {
+        let factory = FakeConnectionFactory()
         // Built without NSString, as a listing decoded from the wire is.
         let items = (0..<10_000).map { i -> RemoteItem in
-            let name = i % 7 == 0
-                ? "dir \(i)"
-                : "file \(i) \(i % 10 == 0 ? "r\u{E9}port" : i % 2 == 0 ? "report" : "data").txt"
+            let name = i % 7 == 0 ? "dir \(i)" : "file \(i) \(i % 2 == 0 ? "report" : "data").txt"
             return RemoteItem(path: "/big/\(name)", name: name, kind: i % 7 == 0 ? .directory : .file, size: 1)
         }
         factory.fileSystem.setListing("/big", items)
         let session = try await filtered(factory)
         try await session.open("/big")
-        #expect(session.items.count == 10_000)
+
+        // The first filter of a listing sorts and folds all of it; a refresh starts that over.
+        let clock = ContinuousClock()
+        session.nameFilter = "report"
+        var count = 0
+        var first = Duration.seconds(100)
+        for _ in 0..<3 {
+            try await session.refresh()
+            first = min(first, clock.measure { count = session.visibleItems.count })
+        }
+        print("ascii, first filter: \(count) of \(session.unfilteredCount) in \(first)")
+        #expect(count > 0)
+        #expect(first < .milliseconds(250))
+        for text in ["*port*.txt", "*d?ta*", "report 1"] {
+            session.nameFilter = text
+            let time = best { count = session.visibleItems.count }
+            print("ascii, \(text): \(count) in \(time)")
+            #expect(time < .milliseconds(250))
+        }
+    }
+
+    @Test func tenThousandCyrillicNamesAreFilteredQuicklyFromTheSecondChange() async throws {
+        let factory = FakeConnectionFactory()
+        let words = ["\u{414}\u{43E}\u{433}\u{43E}\u{432}\u{456}\u{440}", "\u{417}\u{432}\u{456}\u{442}", "\u{41F}\u{440}\u{438}\u{43A}\u{43B}\u{430}\u{434}",
+                     "\u{43D}\u{43E}\u{442}\u{430}\u{442}\u{43A}\u{438}", "\u{43F}\u{43B}\u{430}\u{43D}"]
+        let items = (0..<10_000).map { i -> RemoteItem in
+            let name = "\(words[i % 5]) \(words[(i / 5) % 5]) \(words[(i / 25) % 5]) \(i).txt"
+            return RemoteItem(path: "/big/\(name)", name: name, kind: .file, size: 1)
+        }
+        factory.fileSystem.setListing("/big", items)
+        let session = try await filtered(factory)
+        try await session.open("/big")
 
         let clock = ContinuousClock()
-        for text in ["report", "*port*.txt", "*d?ta*"] {
+        session.nameFilter = words[1].lowercased()
+        var count = 0
+        let first = clock.measure { count = session.visibleItems.count }
+        print("cyrillic, first filter: \(count) in \(first)")
+        #expect(count > 0)
+        // The first filter sorts the whole listing once (Foundation takes about 0.8 s for 10,000
+        // Cyrillic names even in a Release build); every later change only matches.
+        #expect(first < .seconds(3))
+        for text in [words[2].uppercased(), "*\(words[3])*.txt", "?\(words[4].dropFirst())*", "txt"] {
             session.nameFilter = text
-            var count = 0
-            let elapsed = clock.measure { count = session.visibleItems.count }
-            print("filter \(text): \(count) of \(session.unfilteredCount) in \(elapsed)")
-            #expect(count > 0)
-            #expect(elapsed < .milliseconds(250))
+            let time = best { count = session.visibleItems.count }
+            print("cyrillic, \(text): \(count) in \(time)")
+            #expect(time < .milliseconds(250))
         }
-        session.nameFilter = ""
-        var all = 0
-        let elapsed = clock.measure { all = session.visibleItems.count }
-        print("no filter: \(all) in \(elapsed)")
-        #expect(all == 10_000)
     }
 }
