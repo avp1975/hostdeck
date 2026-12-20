@@ -34,6 +34,8 @@ struct SignInPlan {
     /// What the server asked for since the last `next`.
     private struct Attempt {
         var usedSavedPassword = false
+        /// The person typed a password other than the saved one.
+        var typedOtherPassword = false
         var askedPerson = false
         var toldPerson = false
     }
@@ -43,6 +45,7 @@ struct SignInPlan {
     private var step: Step?
     private var attempt = Attempt()
     private var refusedAnswers = 0
+    private var refusedWithSavedPassword = false
     /// The login itself was accepted and the server wants more.
     private var passedFirstStep = false
 
@@ -51,6 +54,9 @@ struct SignInPlan {
     /// A person had to answer something, or was told something by the server that may be a
     /// request to confirm on another device.
     private(set) var neededAnswer = false
+    /// The server refused the saved password and then accepted another one the person typed. (A
+    /// refusal alone does not tell the password from the code asked with it.)
+    private(set) var savedPasswordRefused = false
 
     /// `canAsk`: somebody is there to answer the server's questions.
     init(login: Login, canAsk: Bool) {
@@ -59,21 +65,29 @@ struct SignInPlan {
     }
 
     /// The saved password may answer the running attempt's questions. After two refusals it may
-    /// be what is wrong, so the person is asked for it too.
-    var usesSavedPassword: Bool { login == .password && refusedAnswers < Self.maxAttempts - 1 }
+    /// be what is wrong, so the person is asked for it too; and as a first step that was accepted
+    /// it has done its part, whatever the next one calls its question.
+    var usesSavedPassword: Bool {
+        login == .password && !passedFirstStep && refusedAnswers < Self.maxAttempts - 1
+    }
 
     /// The next request. `available`: the methods the server lists with its refusal (before the
     /// first request it has said nothing, and they are simply all); `partialSuccess`: the
     /// previous request was accepted as one of several steps.
     mutating func next(available: NIOSSHAvailableUserAuthenticationMethods, partialSuccess: Bool) -> Step {
-        isRetry = false
+        if partialSuccess {
+            noteAccepted()
+        } else if attempt.usedSavedPassword {
+            refusedWithSavedPassword = true
+        }
         let next = following(step, available: available, partialSuccess: partialSuccess)
         step = next
         attempt = Attempt()
         return next
     }
 
-    /// The server asked and got its answers: from the person, or all of them from the saved password.
+    /// The server asked and got an answer: from the person, or from the saved password (a round
+    /// may have both).
     mutating func noteQuestion(answeredByPerson: Bool) {
         if answeredByPerson {
             attempt.askedPerson = true
@@ -81,6 +95,21 @@ struct SignInPlan {
         } else {
             attempt.usedSavedPassword = true
         }
+    }
+
+    /// One of the person's answers was to a question for the password. `isSaved`: it is the same
+    /// as the saved one, which is then as good as used.
+    mutating func noteTypedPassword(isSaved: Bool) {
+        if isSaved { attempt.usedSavedPassword = true } else { attempt.typedOtherPassword = true }
+    }
+
+    /// The server accepted the sign-in.
+    mutating func noteSignedIn() { noteAccepted() }
+
+    /// Only the first step is the saved password's.
+    private mutating func noteAccepted() {
+        guard !passedFirstStep else { return }
+        savedPasswordRefused = refusedWithSavedPassword && attempt.typedOtherPassword && !attempt.usedSavedPassword
     }
 
     /// The server told the person something without asking anything.
@@ -91,6 +120,8 @@ struct SignInPlan {
 
     private mutating func following(_ previous: Step?, available: NIOSSHAvailableUserAuthenticationMethods,
                                     partialSuccess: Bool) -> Step {
+        let wasRetry = isRetry
+        isRetry = false
         guard let previous else { return .askMethods }
         // An "accepted" `none` request changes nothing: the login itself is still to be used.
         if partialSuccess, previous != .askMethods {
@@ -114,6 +145,8 @@ struct SignInPlan {
             // and the password is not what was refused.
             if attempt.toldPerson { return .fail(.answerRefused) }
             if attempt.usedSavedPassword { return .fail(.authFailed) }
+            // The server has enough of the refused answers; the password is not to blame.
+            if wasRetry { return .fail(.answerRefused) }
             // Offered, yet refused without a question: nothing stands behind it on the server.
             guard available.contains(.password) else { return .fail(notOffered(available)) }
             return passedFirstStep ? asking(.password(typed: true)) : .password(typed: false)

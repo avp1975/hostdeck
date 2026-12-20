@@ -186,6 +186,86 @@ struct SignInPlanTests {
         #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
     }
 
+    /// The saved password was the first step and did its part.
+    @Test func savedPasswordIsNotUsedAfterTheFirstStep() {
+        var (plan, _) = started(.password, [.password])
+        #expect(plan.next(available: [.keyboardInteractive], partialSuccess: true) == .questions)
+        #expect(!plan.usesSavedPassword)
+        (plan, _) = started(.password, [.keyboardInteractive])
+        plan.noteQuestion(answeredByPerson: false)
+        #expect(plan.next(available: [.keyboardInteractive], partialSuccess: true) == .questions)
+        #expect(!plan.usesSavedPassword)
+    }
+
+    /// A refused answer is the reason, not the saved password, which is not sent by another way.
+    @Test func noPasswordMethodAfterARefusedAnswer() {
+        var (plan, _) = started(.password, [.password, .keyboardInteractive])
+        plan.noteQuestion(answeredByPerson: true)
+        #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .questions)
+        #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
+    }
+
+    // MARK: The saved password proved wrong
+
+    /// Two attempts refused with the saved password and a code; in the third the person types
+    /// the password.
+    private func thirdAttempt() -> SignInPlan {
+        var (plan, _) = started(.password, [.keyboardInteractive])
+        for _ in 1...2 {
+            plan.noteQuestion(answeredByPerson: false)
+            plan.noteQuestion(answeredByPerson: true)
+            _ = plan.next(available: [.keyboardInteractive], partialSuccess: false)
+        }
+        plan.noteQuestion(answeredByPerson: true)
+        return plan
+    }
+
+    @Test func anotherPasswordAccepted() {
+        var plan = thirdAttempt()
+        plan.noteTypedPassword(isSaved: false)
+        #expect(!plan.savedPasswordRefused, "not known before the server accepts the other one")
+        plan.noteSignedIn()
+        #expect(plan.savedPasswordRefused)
+        // Accepted as the first of several steps: the same.
+        plan = thirdAttempt()
+        plan.noteTypedPassword(isSaved: false)
+        _ = plan.next(available: [.keyboardInteractive], partialSuccess: true)
+        #expect(plan.savedPasswordRefused)
+        plan.noteSignedIn()
+        #expect(plan.savedPasswordRefused)
+    }
+
+    /// The codes were wrong, not the password.
+    @Test func sameOrNoPasswordTyped() {
+        var plan = thirdAttempt()
+        plan.noteTypedPassword(isSaved: true)
+        plan.noteSignedIn()
+        #expect(!plan.savedPasswordRefused)
+        plan = thirdAttempt()
+        plan.noteSignedIn()
+        #expect(!plan.savedPasswordRefused)
+    }
+
+    @Test func savedPasswordAcceptedInTheSecondAttempt() {
+        var (plan, _) = started(.password, [.keyboardInteractive])
+        plan.noteQuestion(answeredByPerson: false)
+        plan.noteQuestion(answeredByPerson: true)
+        _ = plan.next(available: [.keyboardInteractive], partialSuccess: false)
+        plan.noteQuestion(answeredByPerson: false)
+        plan.noteQuestion(answeredByPerson: true)
+        plan.noteSignedIn()
+        #expect(!plan.savedPasswordRefused)
+    }
+
+    /// Nothing was saved, or it was never tried.
+    @Test func typedPasswordWithoutARefusedSavedOne() {
+        var (plan, _) = started(.password, [.keyboardInteractive])
+        plan.noteQuestion(answeredByPerson: true)
+        plan.noteTypedPassword(isSaved: false)
+        plan.noteSignedIn()
+        #expect(!plan.savedPasswordRefused)
+    }
+
     // MARK: Nobody to ask
 
     @Test func nobodyToAskForTheSecondStep() {

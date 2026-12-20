@@ -5,10 +5,24 @@ public enum PasswordPrompt {
     /// True when the prompt asks for the account password and for nothing else, so a stored
     /// password may answer it. A one-time code, a new password or a confirmation must never get
     /// the stored password.
+    ///
+    /// Servers put their messages above the question in the same text, so only its last line
+    /// tells that the password is asked for ("Your password expires soon." above another
+    /// question does not), while a word against it counts in every line.
     public static func matches(_ text: String) -> Bool {
-        let words = words(of: text)
-        guard passwordWords.contains(where: { contains(words, $0) }) else { return false }
-        return !otherWords.contains { contains(words, $0) }
+        guard let question = lines(of: text).last else { return false }
+        let asked = words(of: question), all = words(of: text)
+        return passwordWords.contains { contains(asked, $0) } && !otherWords.contains { contains(all, $0) }
+    }
+
+    /// What the server says above the question itself, the last line of a prompt; "" for nothing.
+    public static func textAboveQuestion(_ text: String) -> String {
+        lines(of: text).dropLast().joined(separator: "\n")
+    }
+
+    /// Without the blank ones.
+    private static func lines(of text: String) -> [String] {
+        text.components(separatedBy: .newlines).filter { !$0.allSatisfy(\.isWhitespace) }
     }
 
     /// "mot de passe" is a phrase, so each entry is a list of words in a row. Folding keeps the

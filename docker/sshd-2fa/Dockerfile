@@ -7,12 +7,13 @@ RUN apt-get update \
         openssh-server libpam-google-authenticator \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /run/sshd /etc/ssh/authorized_keys /etc/stand \
-    # kbdpw, pwcode, keypass sign in with a password; keycode and notice have none (a locked
+    # kbdpw, pwcode, pwlate, keypass sign in with a password; keycode and notice have none (a locked
     # account would be refused by PAM's account check, a `*` password is merely never matched).
-    && for u in kbdpw pwcode keypass; do useradd -m -s /bin/bash "$u"; done \
+    && for u in kbdpw pwcode pwlate keypass; do useradd -m -s /bin/bash "$u"; done \
     && for u in keycode notice; do useradd -m -s /bin/bash -p '*' "$u"; done \
     && echo 'kbdpw:kbdpass' | chpasswd \
     && echo 'pwcode:pwcodepass' | chpasswd \
+    && echo 'pwlate:pwlatepass' | chpasswd \
     && echo 'keypass:keypasspass' | chpasswd
 # TOTP: SHA-1, 30 s, 6 digits. WINDOW_SIZE 3 accepts the previous, current and next code, so a
 # code computed just before a 30-second boundary still passes. No RATE_LIMIT and no

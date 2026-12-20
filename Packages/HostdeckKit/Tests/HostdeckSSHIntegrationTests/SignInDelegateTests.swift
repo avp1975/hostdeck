@@ -25,6 +25,8 @@ struct SignInDelegateTests {
         let attempt: ConnectAttempt
         let asker = QuestionAsker()
         let requests = Recorder<Bool>()
+        /// The errors answers failed with.
+        let errors = Recorder<String>()
         let delegate: SignInDelegate
 
         init(_ login: SignInPlan.Login = .password, password: String? = "stored", canAsk: Bool = true,
@@ -68,12 +70,17 @@ struct SignInDelegateTests {
         @discardableResult
         func challenge(name: String = "", _ instruction: String,
                        _ prompts: [(String, visible: Bool)]) async throws -> Recorder<Answer> {
-            let answers = Recorder<Answer>()
+            let answers = Recorder<Answer>(), errors = errors
             let prompts = prompts.map { NIOSSHKeyboardInteractivePrompt(prompt: $0.0, echo: $0.visible) }
             try await loop.executeInContext {
                 let promise = loop.makePromise(of: [String].self)
                 promise.futureResult.whenComplete { result in
-                    answers.append((try? result.get()).map { .sent($0) } ?? .failed)
+                    switch result {
+                    case .success(let sent): answers.append(.sent(sent))
+                    case .failure(let error):
+                        errors.append(String(describing: type(of: error)))
+                        answers.append(.failed)
+                    }
                 }
                 delegate.respondToKeyboardInteractiveChallenge(
                     .init(name: name, instruction: instruction, languageTag: "", prompts: prompts),
@@ -235,6 +242,81 @@ struct SignInDelegateTests {
         #expect(signIn.attempt.failure == .authFailed)
     }
 
+    /// The second step is the person's, even when it asks for "the password" again.
+    @Test func savedPasswordStaysOutOfTheSecondStep() async throws {
+        let signIn = SignIn()
+        try await signIn.request()
+        #expect(try await signIn.request([.password]).all == [.password("stored")])
+        #expect(try await signIn.request([.keyboardInteractive], partialSuccess: true).all == [.questions])
+        let answers = try await signIn.challenge(Self.password)
+        try await signIn.asker.answer(["second"])
+        try await eventually { answers.all == [.sent(["second"])] }
+        #expect(try await signIn.request([.keyboardInteractive]).all == [.questions])
+        #expect(signIn.attempt.failure == nil)
+    }
+
+    /// What the server said around the question the saved password answered.
+    @Test func textAroundTheSavedPasswordIsKept() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        let asked = "Your password expires in 3 days.\nSee the wiki.\nPassword: "
+        #expect(try await signIn.challenge(name: "PAM", "Hello", [(asked, visible: false)]).all == [.sent(["stored"])])
+        #expect(!signIn.delegate.neededAnswer)
+        #expect(signIn.asker.asked.count == 0)
+        let code = try await signIn.challenge(Self.code)
+        try await signIn.asker.answer(["1"])
+        try await eventually { code.count == 1 }
+        #expect(signIn.asker.asked.all.map(\.message) == ["PAM\nHello\nYour password expires in 3 days.\nSee the wiki."])
+    }
+
+    @Test func textAroundTheSavedPasswordInTheSameWindow() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        let answers = try await signIn.challenge("Hello", [("Expires soon.\nPassword: ", visible: false)] + Self.code)
+        try await signIn.asker.answer(["1"])
+        try await eventually { answers.all == [.sent(["stored", "1"])] }
+        #expect(signIn.asker.asked.all.map(\.message) == ["Hello\nExpires soon."])
+    }
+
+    @Test func textAroundTheSavedPasswordAsksNobody() async throws {
+        let signIn = SignIn(canAsk: false)
+        try await signIn.startQuestions()
+        #expect(try await signIn.challenge([("Expires soon.\nPassword: ", visible: false)]).all == [.sent(["stored"])])
+        try await signIn.signedIn()
+        #expect(!signIn.delegate.neededAnswer)
+    }
+
+    /// Refused with the code twice, then signed in with `typed` for the password.
+    private func signedInAtLast(typing typed: String, inOneRound: Bool) async throws -> SignIn {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        for round in 1...3 {
+            if inOneRound {
+                let answers = try await signIn.challenge(Self.password + Self.code)
+                try await signIn.asker.answer(round == 3 ? [typed, "1"] : ["1"])
+                try await eventually { answers.count == 1 }
+            } else {
+                let password = try await signIn.challenge(Self.password)
+                if round == 3 { try await signIn.asker.answer([typed]) }
+                try await eventually { password.count == 1 }
+                let code = try await signIn.challenge(Self.code)
+                try await signIn.asker.answer(["1"])
+                try await eventually { code.count == 1 }
+            }
+            #expect(!signIn.delegate.savedPasswordRefused)
+            if round < 3 { try await signIn.request([.keyboardInteractive]) }
+        }
+        try await signIn.signedIn()
+        return signIn
+    }
+
+    @Test(arguments: [true, false])
+    func anotherPasswordAccepted(inOneRound: Bool) async throws {
+        #expect(try await signedInAtLast(typing: "new", inOneRound: inOneRound).delegate.savedPasswordRefused)
+        // The codes were wrong, and the password is the same.
+        #expect(try await !signedInAtLast(typing: "stored", inOneRound: inOneRound).delegate.savedPasswordRefused)
+    }
+
     // MARK: Questions
 
     @Test func refusedCodeIsAskedThreeTimes() async throws {
@@ -340,7 +422,52 @@ struct SignInDelegateTests {
         #expect(signIn.attempt.failure == .signInNeedsAnswer)
     }
 
+    /// OpenSSH ends every PAM sign-in with an empty round: no waiting text flashes for it.
+    @Test func emptyRoundIsNotWaitedFor() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        let answers = try await signIn.challenge(Self.code)
+        try await signIn.asker.answer(["1"])
+        try await eventually { answers.count == 1 }
+        #expect(try await signIn.challenge([]).all == [.sent([])])
+        #expect(signIn.asker.waiting.all == [true, false])
+        #expect(try #require(signIn.attempt.remaining) > .seconds(50))
+    }
+
+    @Test(arguments: ["", "Look at your phone"])
+    func roundsWithoutQuestionsAreLimited(message: String) async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        for _ in 1...16 { #expect(try await signIn.challenge(message, []).all == [.sent([])]) }
+        // A new attempt has its own.
+        let code = try await signIn.challenge(Self.code)
+        try await signIn.asker.answer(["1"])
+        try await eventually { code.count == 1 }
+        try await signIn.request([.keyboardInteractive])
+        for _ in 1...16 { #expect(try await signIn.challenge(message, []).all == [.sent([])]) }
+        #expect(try await signIn.challenge(message, []).all == [.failed])
+        #expect(signIn.attempt.failure == .answerRefused)
+    }
+
     // MARK: Ends
+
+    /// Nonsense on the connection is not a server out of patience; the ordinary mapping gets
+    /// the error itself.
+    @Test func brokenWhileAsking() async throws {
+        struct Garbage: Error {}
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        let answers = try await signIn.challenge(Self.code)
+        try await eventually { signIn.asker.asked.count == 1 }
+        try await signIn.connectionEnds(Garbage())
+        #expect(signIn.attempt.failure == nil)
+        #expect(answers.all == [.failed])
+        #expect(signIn.errors.all == ["Garbage"])
+        try await eventually { signIn.asker.withdrawn.count == 1 }
+        try await signIn.asker.answer(["late"])
+        try await signIn.settle()
+        #expect(answers.count == 1)
+    }
 
     @Test func cancel() async throws {
         let signIn = SignIn()

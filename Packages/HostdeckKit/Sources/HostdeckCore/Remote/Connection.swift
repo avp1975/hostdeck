@@ -81,6 +81,10 @@ public protocol RemoteConnection: AnyObject, Sendable {
     /// The server asked something while signing in and the person answered it. Such a login is
     /// not repeated on its own: the stored password cannot answer a one-time code.
     var signInNeededAnswer: Bool { get }
+    /// The servers of this connection (its own and its jump servers, by `Server.id`) that did not
+    /// accept the password they were given, but a different one the person then typed into the
+    /// server's question. The given password should not be used for them again.
+    var savedPasswordsRefused: Set<UUID> { get }
     func setOnDisconnect(_ handler: @escaping @Sendable () -> Void)
     /// Listens on `127.0.0.1:localPort` (only there) and forwards each accepted connection to
     /// `host:port` as the server sees it (`direct-tcpip`). Throws `.portInUse` when the port is
@@ -91,6 +95,7 @@ public protocol RemoteConnection: AnyObject, Sendable {
 
 extension RemoteConnection {
     public var signInNeededAnswer: Bool { false }
+    public var savedPasswordsRefused: Set<UUID> { [] }
 
     /// SFTP opens a channel per file: nothing to queue behind.
     public func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem {

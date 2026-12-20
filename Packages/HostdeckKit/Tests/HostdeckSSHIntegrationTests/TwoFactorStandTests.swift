@@ -35,7 +35,8 @@ struct TOTPTests {
 /// Servers that ask questions while signing in, for real: the stand's OpenSSH with PAM
 /// (docker/sshd-2fa). Its users, and what each is asked:
 ///
-/// - `kbdpw`: the password; `pwcode`: the password, then a one-time code;
+/// - `kbdpw`: the password; `pwcode`: the password, then a one-time code; `pwlate`: the same, but
+///   a wrong password is refused only after the code;
 /// - `keycode`: the code after a key; `keypass`: the password after a key (not a question of
 ///   keyboard-interactive, a second `password` request);
 /// - `notice`: a PAM message that asks nothing, then the code.
@@ -164,6 +165,32 @@ final class TwoFactorStandTests {
         #expect(asked.map(\.isRetry) == [false, true, true, false])
         #expect(asked.map { $0.prompts[0].text.lowercased().contains("password") } == [false, false, true, false])
         expectNotWaiting()
+    }
+
+    /// A password changed on the server: the code is asked for all the same, so only the third
+    /// attempt, with the new password typed in the window, shows which of the two was wrong.
+    @Test func changedPasswordTypedInTheWindow() async throws {
+        let target = server("pwlate")
+        let opening = open(target, password: "old password")
+        try await asker.answer([code])
+        try await asker.answer([code])
+        try await asker.answer([stand.pwlatePassword])
+        try await asker.answer([code])
+        let connection = try await opening.value
+        #expect(connection.savedPasswordsRefused == [target.id])
+        #expect(asker.asked.all.map { $0.prompts[0].text.lowercased().contains("password") } == [false, false, true, false])
+        await connection.close()
+    }
+
+    @Test func samePasswordTypedAfterWrongCodes() async throws {
+        let opening = open(server("pwcode"), password: stand.pwcodePassword)
+        try await asker.answer([wrongCode])
+        try await asker.answer([wrongCode])
+        try await asker.answer([stand.pwcodePassword])
+        try await asker.answer([code])
+        let connection = try await opening.value
+        #expect(connection.savedPasswordsRefused.isEmpty, "the codes were wrong, not the password")
+        await connection.close()
     }
 
     // MARK: A key, then a code or a password

@@ -35,6 +35,8 @@ public final class SSHConnection: RemoteConnection {
     let jumps: [SSHConnection]
     /// This server's or a jump server's sign-in needed the person (see `SignInPlan.neededAnswer`).
     public let signInNeededAnswer: Bool
+    /// This server and the jump servers where it is so (see `SignInPlan.savedPasswordRefused`).
+    public let savedPasswordsRefused: Set<UUID>
 
     private struct State {
         var closedByUs = false
@@ -54,14 +56,17 @@ public final class SSHConnection: RemoteConnection {
     var eventLoop: EventLoop { channel.eventLoop }
 
     private init(server: Server, channel: Channel, client: SSHClient, activity: ServerActivity,
-                 dedicatedLoop: DedicatedEventLoop?, jumps: [SSHConnection], neededAnswer: Bool) {
+                 dedicatedLoop: DedicatedEventLoop?, jumps: [SSHConnection], signIn: SignInDelegate) {
         self.activity = activity
         self.server = server
         self.channel = channel
         self.clientBox = UncheckedSendable(client)
         self.dedicatedLoop = dedicatedLoop
         self.jumps = jumps
-        signInNeededAnswer = neededAnswer || jumps.contains { $0.signInNeededAnswer }
+        signInNeededAnswer = signIn.neededAnswer || jumps.contains { $0.signInNeededAnswer }
+        savedPasswordsRefused = jumps.reduce(into: signIn.savedPasswordRefused ? [server.id] : []) {
+            $0.formUnion($1.savedPasswordsRefused)
+        }
         channel.closeFuture.whenComplete { [weak self] _ in self?.channelClosed() }
         // A jump server's connection lost: this one is lost with it.
         for jump in jumps {
@@ -291,7 +296,7 @@ public final class SSHConnection: RemoteConnection {
         try await authenticated.futureResult.get()
         guard attempt.finish() else { throw ChannelError.alreadyClosed }  // e.g. timed out just now
         return SSHConnection(server: server, channel: channel, client: client, activity: activity,
-                             dedicatedLoop: attempt.dedicatedLoop, jumps: jumps, neededAnswer: signIn.neededAnswer)
+                             dedicatedLoop: attempt.dedicatedLoop, jumps: jumps, signIn: signIn)
     }
 
     /// For failures without a recorded reason (`ConnectAttempt.failure`): those of the host key
@@ -308,12 +313,12 @@ public final class SSHConnection: RemoteConnection {
         case let error as IOError where [ECONNREFUSED, EHOSTUNREACH, ENETUNREACH, EHOSTDOWN, ENETDOWN].contains(error.errnoCode):
             return .hostUnreachable(host)
         case let error as IOError where [ECONNRESET, EPIPE].contains(error.errnoCode):
-            return attempt.authRejected ? .authFailed : .connectionReset
+            return .connectionReset
         case is ConnectionClosedEarly, ChannelError.eof, ChannelError.ioOnClosedChannel, ChannelError.alreadyClosed,
              ChannelPipelineError.notFound:
             // The server hung up (FIN or RST) during the handshake — `notFound`: our handlers were
-            // already gone when we looked them up. After rejected credentials that means auth failed.
-            return attempt.authRejected ? .authFailed : .connectionReset
+            // already gone when we looked them up.
+            return .connectionReset
         case let error as NIOSSHError where error.type == .keyExchangeNegotiationFailure:
             return .other(loc("Could not agree on SSH encryption algorithms with the server."))
         case is NIOSSHError:
@@ -712,6 +717,11 @@ final class GreetingSniffer: ChannelInboundHandler, RemovableChannelHandler, Sen
 /// error before that, and closes the connection on any SSH-level error. The sign-in is told
 /// first, so that its questions are withdrawn and its reason is recorded by the time `open` sees
 /// the result.
+///
+/// It also closes the connection when the server ends its output. Over TCP that closes the
+/// channel by itself, but a channel of a jump server stays half open (Citadel allows that, and
+/// OpenSSH sends only the end of input when the target hangs up), which is of no use to SSH:
+/// nothing more would ever come. The event follows the data read before it.
 final class ConnectionObserver: ChannelInboundHandler, Sendable {
     typealias InboundIn = Any
 
@@ -729,6 +739,11 @@ final class ConnectionObserver: ChannelInboundHandler, Sendable {
             authenticated.succeed(())
         }
         context.fireUserInboundEventTriggered(event)
+        if case ChannelEvent.inputClosed? = event as? ChannelEvent {
+            signIn.connectionEnded(by: nil)
+            authenticated.fail(ConnectionClosedEarly())
+            context.close(promise: nil)
+        }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {

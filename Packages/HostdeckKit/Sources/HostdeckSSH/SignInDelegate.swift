@@ -23,18 +23,23 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// How long the server may take to react to an answer, which it may first have confirmed on
     /// the person's phone.
     static let reactionTime: Duration = .seconds(60)
+    /// How many rounds without questions are answered in one attempt: each gives the server
+    /// more time, and nobody sees a window to cancel.
+    static let maxRoundsWithoutQuestions = 16
 
     /// A question the person has not answered yet.
     private struct OpenQuestion {
         let id: Int
         let promptCount: Int
+        /// Which of the prompts ask for the password.
+        let passwordPrompts: [Int]
         /// Sends the answers, or fails the request that waits for them.
         let complete: @Sendable (Result<[String], Error>) -> Void
         var task: Task<Void, Never>?
 
-        func withdraw() {
+        func withdraw(_ error: Error = ConnectAborted()) {
             task?.cancel()
-            complete(.failure(ConnectAborted()))
+            complete(.failure(error))
         }
     }
 
@@ -44,11 +49,12 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         var savedPassword: String?
         var question: OpenQuestion?
         var questionCount = 0
-        /// What the server said without asking anything; shown with its next question.
+        /// What the server said without asking the person anything; shown with its next question.
         var message = ""
         // Of the running attempt.
         var savedPasswordSent = false
         var askedPerson = false
+        var roundsWithoutQuestions = 0
         /// An answer of the person was sent and not accepted so far.
         var answerPending = false
         /// The last thing `questions.waiting` was told.
@@ -81,6 +87,9 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// The person was needed (see `SignInPlan.neededAnswer`).
     var neededAnswer: Bool { state.withLock { $0.plan.neededAnswer } }
 
+    /// See `SignInPlan.savedPasswordRefused`.
+    var savedPasswordRefused: Bool { state.withLock { $0.plan.savedPasswordRefused } }
+
     // MARK: Requests
 
     func nextAuthenticationType(
@@ -108,6 +117,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         let (step, password) = state.withLock { state in
             state.savedPasswordSent = false
             state.askedPerson = false
+            state.roundsWithoutQuestions = 0
             if partialSuccess { state.answerPending = false }
             let step = state.plan.next(available: availableMethods, partialSuccess: partialSuccess)
             return (step, state.savedPassword ?? "")
@@ -129,11 +139,11 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
             nextChallengePromise.succeed(Self.passwordOffer(user, password))
         case .password(typed: true):
             let prompt = ServerQuestion.Prompt(text: loc("Password"), isVisible: false)
-            ask(message: "", prompts: [prompt], on: nextChallengePromise.futureResult.eventLoop) { [user] result in
+            ask(message: "", prompts: [prompt], passwordPrompts: [0],
+                on: nextChallengePromise.futureResult.eventLoop) { [user] result in
                 nextChallengePromise.completeWith(result.map { Self.passwordOffer(user, $0[0]) })
             }
         case .fail(let reason):
-            attempt.markAuthRejected()
             attempt.record(reason)
             nextChallengePromise.fail(ConnectAborted())
         }
@@ -152,7 +162,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         guard challenge.prompts.count <= ServerQuestion.maxPrompts else {
             return fail(.answerRefused, responsePromise)
         }
-        let message = Self.message([challenge.name, challenge.instruction])
+        var message = Self.message([challenge.name, challenge.instruction])
         guard !challenge.prompts.isEmpty else { return acknowledge(message, responsePromise) }
 
         // Recognised by the server's own text, never by the one shown in its place.
@@ -166,10 +176,16 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         var open = challenge.prompts
         if let savedIndex { open.remove(at: savedIndex) }
         if !open.isEmpty, questions == nil { return fail(.signInNeedsAnswer, responsePromise) }
-        if savedIndex != nil { state.withLock { $0.savedPasswordSent = true } }
-
+        if let savedIndex {
+            // This question is not shown, but what the server said with it is.
+            message = Self.message([message, PasswordPrompt.textAboveQuestion(challenge.prompts[savedIndex].prompt)])
+            state.withLock { state in
+                state.savedPasswordSent = true
+                state.plan.noteQuestion(answeredByPerson: false)
+            }
+        }
         if open.isEmpty {
-            state.withLock { $0.plan.noteQuestion(answeredByPerson: false) }
+            keep(message)
             attempt.allowAtLeast(Self.reactionTime)
             responsePromise.succeed([saved])
             return
@@ -179,7 +195,9 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
             return ServerQuestion.Prompt(text: !text.isEmpty ? text : prompt.echo ? loc("Answer") : loc("Password"),
                                          isVisible: prompt.echo)
         }
-        ask(message: message, prompts: prompts, on: responsePromise.futureResult.eventLoop) { result in
+        let passwordPrompts = open.indices.filter { !open[$0].echo && PasswordPrompt.matches(open[$0].prompt) }
+        ask(message: message, prompts: prompts, passwordPrompts: passwordPrompts,
+            on: responsePromise.futureResult.eventLoop) { result in
             responsePromise.completeWith(result.map { answers in
                 var answers = answers
                 if let savedIndex { answers.insert(saved, at: savedIndex) }
@@ -192,16 +210,25 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// sign-in with an empty one, which means nothing; with a text it is for the person, who may
     /// have to confirm on another device.
     private func acknowledge(_ message: String, _ responsePromise: EventLoopPromise<[String]>) {
+        let rounds = state.withLock { state in
+            state.roundsWithoutQuestions += 1
+            return state.roundsWithoutQuestions
+        }
+        guard rounds <= Self.maxRoundsWithoutQuestions else { return fail(.answerRefused, responsePromise) }
         if !message.isEmpty {
             guard questions != nil else { return fail(.signInNeedsAnswer, responsePromise) }
-            state.withLock { state in
-                state.message = Self.message([state.message, message])
-                state.plan.noteMessage()
-            }
+            keep(message)
+            state.withLock { $0.plan.noteMessage() }
+            setWaiting(true)
         }
         attempt.allowAtLeast(Self.reactionTime)
-        setWaiting(true)
         responsePromise.succeed([])
+    }
+
+    /// For the next window, if there is one.
+    private func keep(_ message: String) {
+        guard !message.isEmpty else { return }
+        state.withLock { $0.message = Self.message([$0.message, message]) }
     }
 
     /// The server's texts as one message, safe to show; empty ones are left out.
@@ -213,7 +240,8 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
 
     /// Shows the question and calls `complete` with the answers on `eventLoop`, the connection's
     /// own (which is also where this is called); with an error when there are none to send.
-    private func ask(message: String, prompts: [ServerQuestion.Prompt], on eventLoop: EventLoop,
+    private func ask(message: String, prompts: [ServerQuestion.Prompt], passwordPrompts: [Int],
+                     on eventLoop: EventLoop,
                      complete: @escaping @Sendable (Result<[String], Error>) -> Void) {
         guard let questions else {  // the plan and the caller have checked
             attempt.record(.signInNeedsAnswer)
@@ -226,7 +254,8 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
             state.message = ""
             state.askedPerson = true
             state.questionCount += 1
-            state.question = OpenQuestion(id: state.questionCount, promptCount: prompts.count, complete: complete)
+            state.question = OpenQuestion(id: state.questionCount, promptCount: prompts.count,
+                                          passwordPrompts: passwordPrompts, complete: complete)
             return (state.questionCount, question)
         }
         let task = Task { [self] in
@@ -252,6 +281,9 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         }
         state.withLock { state in
             state.plan.noteQuestion(answeredByPerson: true)
+            for index in question.passwordPrompts {
+                state.plan.noteTypedPassword(isSaved: answers[index] == state.savedPassword)
+            }
             state.answerPending = true
         }
         setWaiting(true)  // before sending: whatever follows from it says when the wait is over
@@ -262,22 +294,29 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
 
     /// The server accepted the sign-in; possibly without waiting for an answer.
     func signedIn() {
+        state.withLock { $0.plan.noteSignedIn() }
         end()?.withdraw()
     }
 
     /// The connection failed with `error`, or closed (nil), before or after the sign-in ended.
-    /// Records the reason if it lies in a question or an answer; called before the error is
-    /// passed on. A reason of our own (cancelled, timed out) was recorded earlier and stays.
+    /// Withdraws an open question, and records the reason if the server closed the connection
+    /// over it or over an answer; called before the error is passed on. A reason of our own
+    /// (cancelled, timed out) was recorded earlier and stays.
     func connectionEnded(by error: Error?) {
         let (ended, answerPending) = state.withLock { ($0.ended, $0.answerPending) }
         guard !ended else { return }
-        if let question = end() {
-            attempt.record(.answerTimedOut)
-            question.withdraw()
-        } else if answerPending, Self.isClosing(error) {
-            // Servers hang up right after a wrong answer when no more attempts are allowed.
-            attempt.record(.answerRefused)
+        let question = end()
+        if Self.isClosing(error) {
+            if question != nil {
+                attempt.record(.answerTimedOut)
+            } else if answerPending {
+                // Servers hang up right after a wrong answer when no more attempts are allowed.
+                attempt.record(.answerRefused)
+            }
         }
+        // With the same error: it comes back through the pipeline before the original is passed
+        // on, and is the one `open` sees.
+        question?.withdraw(error ?? ConnectAborted())
     }
 
     private static func isClosing(_ error: Error?) -> Bool {

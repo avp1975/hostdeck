@@ -3,9 +3,9 @@ import NIOPosix
 import NIOSSH
 import Synchronization
 
-/// An SSH server in the test process for the sign-in alone: every request gets the answer a
-/// closure gives, and nothing can be opened once signed in. NIOSSH's server side refuses
-/// keyboard-interactive by itself, so this one asks for passwords.
+/// An SSH server in the test process for the sign-in: every request gets the answer a closure
+/// gives. NIOSSH's server side refuses keyboard-interactive by itself, so this one asks for
+/// passwords. Once signed in it only forwards (`direct-tcpip`), so it can be a jump server.
 final class SignInServer: Sendable {
     enum Request: Equatable {
         case none, password(String), key
@@ -17,6 +17,7 @@ final class SignInServer: Sendable {
         /// Accepted as one step; a password is wanted next.
         case alsoPassword
         case hangUp
+        case refuseAndHangUp
         /// No answer at all.
         case silence
     }
@@ -42,7 +43,7 @@ final class SignInServer: Sendable {
                         hostKeys: [hostKey.value], userAuthDelegate: Authentication(channel: channel, reply: reply))
                     try channel.pipeline.syncOperations.addHandler(
                         NIOSSHHandler(role: .server(configuration), allocator: channel.allocator,
-                                      inboundChildChannelInitializer: nil))
+                                      inboundChildChannelInitializer: Tunnel.open))
                 }
             }
             .bind(host: "127.0.0.1", port: 0).get()
@@ -58,6 +59,52 @@ final class SignInServer: Sendable {
     func stop() async {
         hangUp()
         try? await listener.close()
+    }
+
+    /// One forwarded connection. Like OpenSSH, it sends only the end of input when the target
+    /// closes, and leaves the channel open.
+    private enum Tunnel {
+        struct NotForwarding: Error {}
+
+        static func open(_ channel: Channel, _ type: SSHChannelType) -> EventLoopFuture<Void> {
+            guard case .directTCPIP(let target) = type else { return channel.eventLoop.makeFailedFuture(NotForwarding()) }
+            return channel.setOption(ChannelOptions.allowRemoteHalfClosure, value: true).flatMap {
+                ClientBootstrap(group: channel.eventLoop)
+                    // Until the channel is open.
+                    .channelOption(ChannelOptions.autoRead, value: false)
+                    .channelInitializer { $0.pipeline.addHandler(FromTarget(channel: channel)) }
+                    .connect(host: target.targetHost, port: target.targetPort)
+            }.flatMap { socket in channel.pipeline.addHandler(ToTarget(socket: socket)) }
+        }
+
+        private final class FromTarget: ChannelInboundHandler, Sendable {
+            typealias InboundIn = ByteBuffer
+            private let channel: Channel
+            init(channel: Channel) { self.channel = channel }
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(unwrapInboundIn(data))), promise: nil)
+            }
+
+            func channelInactive(context: ChannelHandlerContext) { channel.close(mode: .output, promise: nil) }
+        }
+
+        private final class ToTarget: ChannelInboundHandler, Sendable {
+            typealias InboundIn = SSHChannelData
+            private let socket: Channel
+            init(socket: Channel) { self.socket = socket }
+
+            func channelActive(context: ChannelHandlerContext) {
+                socket.setOption(ChannelOptions.autoRead, value: true).whenSuccess { [socket] in socket.read() }
+            }
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                guard case .byteBuffer(let bytes) = unwrapInboundIn(data).data else { return }
+                socket.writeAndFlush(bytes, promise: nil)
+            }
+
+            func channelInactive(context: ChannelHandlerContext) { socket.close(promise: nil) }
+        }
     }
 
     private final class Connections: Sendable {
@@ -88,6 +135,9 @@ final class SignInServer: Sendable {
             case .hangUp:
                 channel.closeFuture.whenComplete { _ in responsePromise.succeed(.failure) }
                 channel.close(promise: nil)
+            case .refuseAndHangUp:
+                responsePromise.succeed(.failure)
+                channel.eventLoop.execute { self.channel.close(promise: nil) }
             case .silence:
                 channel.closeFuture.whenComplete { _ in responsePromise.succeed(.failure) }
             }

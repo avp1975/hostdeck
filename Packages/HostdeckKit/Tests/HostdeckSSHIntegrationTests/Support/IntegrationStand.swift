@@ -47,10 +47,14 @@ struct Stand {
     let twoFactorHost = itEnv["HOSTDECK_IT_2FA_HOST"] ?? "127.0.0.1"
     let twoFactorPort = Int(itEnv["HOSTDECK_IT_2FA_PORT"] ?? "2223") ?? 2223
     let twoFactorGracePort = Int(itEnv["HOSTDECK_IT_2FA_GRACE_PORT"] ?? "2224") ?? 2224
-    /// Its users: `kbdpw` (password), `pwcode` (password, then code), `keycode` (key, then code),
-    /// `keypass` (key, then password) and `notice` (a message, then code). Stand-only values.
+    /// The same, as seen from the stand's other containers (behind a jump server).
+    let twoFactorInnerHost = itEnv["HOSTDECK_IT_2FA_INNER_HOST"] ?? "hostdeck-it-sshd-2fa"
+    /// Its users: `kbdpw` (password), `pwcode` (password, then code), `pwlate` (the same, but a wrong
+    /// password is refused only after the code), `keycode` (key, then code), `keypass` (key, then
+    /// password) and `notice` (a message, then code). Stand-only values.
     let kbdpwPassword = "kbdpass"
     let pwcodePassword = "pwcodepass"
+    let pwlatePassword = "pwlatepass"
     let keypassPassword = "keypasspass"
     /// The base32 TOTP secret of the users that ask for a code; a fake that exists only here and
     /// in docker/sshd-2fa.

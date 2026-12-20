@@ -112,7 +112,6 @@ final class ConnectAttempt: Sendable {
         var pendingConnect: EventLoopPromise<Channel>?
         var decisionTask: Task<Void, Never>?
         var finished = false
-        var authRejected = false
         /// The first bytes the server sent (up to `greetingLimit`), until an SSH line was seen.
         var greeting: [UInt8] = []
         var sawSSHGreeting = false
@@ -136,8 +135,6 @@ final class ConnectAttempt: Sendable {
 
     /// The first recorded reason wins; recording also tears the connection attempt down.
     var failure: RemoteError? { state.withLock { $0.failure } }
-
-    var authRejected: Bool { state.withLock { $0.authRejected } }
 
     static let greetingLimit = 8 * 1024
 
@@ -173,8 +170,6 @@ final class ConnectAttempt: Sendable {
         }
         return false
     }
-
-    func markAuthRejected() { state.withLock { $0.authRejected = true } }
 
     /// Records a definitive reason and aborts: closes the channel and cancels a pending decision.
     func record(_ reason: RemoteError) {

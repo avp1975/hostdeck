@@ -1,10 +1,12 @@
 import Foundation
 import HostdeckCore
+import HostdeckTestSupport
 import Testing
 @testable import HostdeckSSH
 
 /// `SSHConnection.open` against a server that wants a second, typed password: the whole way from
-/// the first request through Citadel and NIOSSH to the result. Runs without the stand.
+/// the first request through Citadel and NIOSSH to the result, directly and through a jump
+/// server. Runs without the stand.
 @Suite("Sign-in in steps (no stand)", .english, .serialized)
 final class SignInConnectionTests {
     private let knownHosts = TempKnownHosts()
@@ -21,18 +23,24 @@ final class SignInConnectionTests {
         }
     }
 
-    private func open(_ server: SignInServer, canAsk: Bool = true, password: String = "stored",
-                      timeout: Duration = .seconds(15)) -> Task<SSHConnection, Error> {
+    private func open(_ server: SignInServer, via jump: SignInServer? = nil, canAsk: Bool = true,
+                      password: String = "stored", timeout: Duration = .seconds(15)) -> Task<SSHConnection, Error> {
         let questions = canAsk ? asker.questions : nil, store = knownHosts.store, port = server.port
+        let jumps = jump.map { jump in
+            [ConnectionHop(server: Server(host: "127.0.0.1", port: jump.port, user: "jump"),
+                           credentials: Credentials(password: "unused"), decide: { _, _ in true })]
+        } ?? []
         return Task {
             try await SSHConnection.open(
                 server: Server(host: "127.0.0.1", port: port, user: "u"),
-                credentials: Credentials(password: password, questions: questions), knownHosts: store,
+                credentials: Credentials(password: password, questions: questions), via: jumps, knownHosts: store,
                 decide: { _, _ in true }, timeout: timeout)
         }
     }
 
-    private func error(_ opening: Task<SSHConnection, Error>) async -> RemoteError? {
+    private func error(_ opening: Task<SSHConnection, Error>) async -> RemoteError? { await Self.error(opening) }
+
+    private static func error(_ opening: Task<SSHConnection, Error>) async -> RemoteError? {
         do {
             await (try opening.value).close()
             return nil
@@ -167,5 +175,109 @@ final class SignInConnectionTests {
         let server = try await SignInServer.start { $0 == .none ? .refuse : .silence }
         #expect(await error(open(server, timeout: .seconds(1))) == .timeout)
         await server.stop()
+    }
+
+    // MARK: Through a jump server
+
+    /// The error of an attempt that must end by itself soon.
+    private func promptError(_ opening: Task<SSHConnection, Error>) async throws -> RemoteError? {
+        let ended = Recorder<RemoteError?>()
+        Task { @Sendable in
+            let error = await Self.error(opening)
+            ended.append(error)
+        }
+        defer { opening.cancel() }
+        try await eventually { ended.count == 1 }
+        return ended.all[0]
+    }
+
+    @Test func targetHangsUpWhileAsking() async throws {
+        let target = try await SignInServer.start(Self.twoSteps), jump = try await SignInServer.start { _ in .accept }
+        let opening = open(target, via: jump)
+        try await eventually { asker.asked.count == 1 }
+        target.hangUp()
+        #expect(try await promptError(opening) == .answerTimedOut)
+        try await eventually { asker.withdrawn.count == 1 }
+        try await asker.answer(["typed"])
+        #expect(asker.waiting.count == 0)
+        await target.stop()
+        await jump.stop()
+    }
+
+    @Test func targetHangsUpAfterTheAnswer() async throws {
+        let target = try await SignInServer.start { $0 == .password("wrong") ? .hangUp : Self.twoSteps($0) }
+        let jump = try await SignInServer.start { _ in .accept }
+        let opening = open(target, via: jump)
+        try await asker.answer(["wrong"])
+        #expect(try await promptError(opening) == .answerRefused)
+        #expect(asker.waiting.all == [true, false])
+        await target.stop()
+        await jump.stop()
+    }
+
+    /// The refusal that was sent right before is still heard.
+    @Test func targetRefusesAndHangsUp() async throws {
+        let target = try await SignInServer.start { $0 == .none ? .refuse : .refuseAndHangUp }
+        let jump = try await SignInServer.start { _ in .accept }
+        #expect(try await promptError(open(target, via: jump)) == .authFailed)
+        await target.stop()
+        await jump.stop()
+    }
+
+    @Test func targetHangsUpWhileTheHostKeyIsDecided() async throws {
+        let target = try await SignInServer.start(Self.twoSteps), jump = try await SignInServer.start { _ in .accept }
+        let asked = Recorder<Bool>(), store = knownHosts.store, targetPort = target.port, jumpPort = jump.port
+        let opening = Task {
+            try await SSHConnection.open(
+                server: Server(host: "127.0.0.1", port: targetPort, user: "u"), credentials: Credentials(password: "stored"),
+                via: [ConnectionHop(server: Server(host: "127.0.0.1", port: jumpPort, user: "jump"),
+                                    credentials: Credentials(password: "unused"), decide: { _, _ in true })],
+                knownHosts: store,
+                decide: { _, _ in
+                    asked.append(true)
+                    try? await Task.sleep(for: .seconds(30))  // ends early when withdrawn
+                    return false
+                })
+        }
+        try await eventually { asked.count == 1 }
+        target.hangUp()
+        #expect(try await promptError(opening) == .connectionReset)
+        await target.stop()
+        await jump.stop()
+    }
+
+    /// The end may come before anything of ours listens on the channel; it must not get lost.
+    @Test(arguments: [("", RemoteError.connectionReset), ("HTTP/1.1 400 Bad Request\r\n\r\n", .notSSH)])
+    func targetHangsUpAtOnce(reply: String, expected: RemoteError) async throws {
+        let target = try await ScriptedTCPServer.start(reply: reply), jump = try await SignInServer.start { _ in .accept }
+        let store = knownHosts.store, targetPort = target.port, jumpPort = jump.port
+        for _ in 1...10 {
+            let opening = Task {
+                try await SSHConnection.open(
+                    server: Server(host: "127.0.0.1", port: targetPort, user: "u"), credentials: Credentials(password: "p"),
+                    via: [ConnectionHop(server: Server(host: "127.0.0.1", port: jumpPort, user: "jump"),
+                                        credentials: Credentials(password: "unused"), decide: { _, _ in true })],
+                    knownHosts: store, decide: { _, _ in true })
+            }
+            #expect(try await promptError(opening) == expected)
+        }
+        await target.stop()
+        await jump.stop()
+    }
+
+    @Test func targetGoesAwayAfterTheSignIn() async throws {
+        let target = try await SignInServer.start { $0 == .password("stored") ? .accept : .refuse }
+        let jump = try await SignInServer.start { _ in .accept }
+        let connection = try await open(target, via: jump).value
+        let disconnects = Recorder<Bool>()
+        connection.setOnDisconnect { disconnects.append(true) }
+        target.hangUp()
+        try await eventually { disconnects.count == 1 }
+        try await eventually { !connection.channel.isActive && !connection.jumps[0].channel.isActive }
+        await connection.close()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(disconnects.count == 1)
+        await target.stop()
+        await jump.stop()
     }
 }

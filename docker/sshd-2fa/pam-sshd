@@ -13,6 +13,12 @@ auth [success=ignore ignore=ignore default=2] pam_succeed_if.so quiet user = pwc
 auth requisite pam_unix.so
 auth [success=done default=die] pam_google_authenticator.so secret=/etc/stand/totp user=root
 
+# pwlate: the same, but a wrong password is told only after the code (`required`), as many real
+# servers do, so that the refusal does not say which of the two was wrong.
+auth [success=ignore ignore=ignore default=2] pam_succeed_if.so quiet user = pwlate
+auth required pam_unix.so
+auth [success=done default=die] pam_google_authenticator.so secret=/etc/stand/totp user=root
+
 # keycode: the code only (after a key).
 auth [success=ignore ignore=ignore default=1] pam_succeed_if.so quiet user = keycode
 auth [success=done default=die] pam_google_authenticator.so secret=/etc/stand/totp user=root

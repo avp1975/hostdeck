@@ -244,6 +244,48 @@ final class SSHJumpTests {
         #expect(error == .jumpFailed(name: "code-jump", serverID: jump.id, reason: .signInNeedsAnswer))
     }
 
+    /// The jump server's password changed: the connection says whose it was.
+    @Test func jumpServerTakesAnotherPassword() async throws {
+        let jump = Server(name: "late-jump", host: stand.twoFactorHost, port: stand.twoFactorPort, user: "pwlate")
+        let jumps = [hop(jump, Credentials(password: "old password", questions: asker.questions))]
+        let target = inner(), credentials = passwordCredentials, store = knownHosts.store, accept = self.accept
+        let opening = Task {
+            try await SSHConnection.open(server: target, credentials: credentials, via: jumps,
+                                         knownHosts: store, decide: accept)
+        }
+        let code = TOTP.code(base32Secret: stand.twoFactorSecret)
+        for answer in [code, code, stand.pwlatePassword, code] { try await asker.answer([answer]) }
+        let connection = try await opening.value
+        #expect(connection.savedPasswordsRefused == [jump.id])
+        await connection.close()
+    }
+
+    /// The target ends a sign-in after 5 seconds; behind a jump server only the end of its
+    /// output is heard.
+    @Test func targetGivesUpWhileAsking() async throws {
+        let target = Server(name: "impatient", host: stand.twoFactorInnerHost, port: stand.twoFactorGracePort, user: "pwcode")
+        let credentials = Credentials(password: stand.pwcodePassword, questions: asker.questions)
+        let jumps = [hop(bastion(), passwordCredentials)], store = knownHosts.store, accept = self.accept
+        let ended = Recorder<RemoteError?>()
+        let opening = Task {
+            do throws(RemoteError) {
+                let connection = try await SSHConnection.open(server: target, credentials: credentials, via: jumps,
+                                                              knownHosts: store, decide: accept)
+                await connection.close()
+                ended.append(nil)
+            } catch {
+                ended.append(error)
+            }
+        }
+        defer { opening.cancel() }
+        try await eventually { asker.asked.count == 1 }
+        // Within the five seconds and some more.
+        for _ in 0..<100 where ended.count == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(ended.all == [.answerTimedOut])
+        try await eventually { asker.withdrawn.count == 1 }
+        try await asker.answer(["too late"])
+    }
+
     // MARK: Lifetime
 
     @Test func closeClosesJump() async throws {

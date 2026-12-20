@@ -41,6 +41,28 @@ import Testing
         #expect(!PasswordPrompt.matches("One time password:"))
     }
 
+    /// Servers put their messages in front of the question, in the same text.
+    @Test func onlyTheLastLineAsks() {
+        #expect(PasswordPrompt.matches("Welcome.\nPassword: "))
+        #expect(PasswordPrompt.matches("Welcome.\r\n\r\nPassword: \r\n \n"))
+        #expect(!PasswordPrompt.matches("Your password will expire in 3 days.\nResponse: "))
+        #expect(!PasswordPrompt.matches("Enter your password\n\u{200B}"))
+        #expect(!PasswordPrompt.matches("\n \n"))
+    }
+
+    @Test func otherWordsCountInEveryLine() {
+        #expect(!PasswordPrompt.matches("A code was sent to your phone.\nPassword: "))
+        #expect(!PasswordPrompt.matches("You must choose a new one.\nPassword: "))
+        #expect(!PasswordPrompt.matches("Code and\npassword: "))
+    }
+
+    @Test func textAboveTheQuestion() {
+        #expect(PasswordPrompt.textAboveQuestion("Password: ") == "")
+        #expect(PasswordPrompt.textAboveQuestion("") == "")
+        #expect(PasswordPrompt.textAboveQuestion("Welcome.\nExpires soon.\nPassword: \n") == "Welcome.\nExpires soon.")
+        #expect(PasswordPrompt.textAboveQuestion("Welcome.\r\nPassword: ").hasPrefix("Welcome."))
+    }
+
     @Test func russianAndUkrainianPrompts() {
         let password = "\u{41F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}"  // parol
         #expect(PasswordPrompt.matches(password + ":"))
