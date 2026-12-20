@@ -11,6 +11,7 @@ import Testing
 final class SSHJumpTests {
     let stand = Stand()
     let knownHosts = TempKnownHosts()
+    let asker = QuestionAsker()
 
     deinit { knownHosts.remove() }
 
@@ -204,6 +205,43 @@ final class SSHJumpTests {
                 via: [self.hop(jump, self.passwordCredentials, decide: { _, _ in false })],
                 knownHosts: fresh.store, decide: self.accept)
         }
+    }
+
+    // MARK: A jump server that asks questions
+
+    /// The stand's sshd with one-time codes, as a jump server: its user asks for the password and a
+    /// code, and the saved password answers the first.
+    private func codeJump() -> Server {
+        Server(name: "code-jump", host: stand.twoFactorHost, port: stand.twoFactorPort, user: "pwcode")
+    }
+
+    @Test func jumpServerAsksForCode() async throws {
+        // The question is the jump link's own: the target's credentials cannot ask anything.
+        let jumpCredentials = Credentials(password: stand.pwcodePassword, questions: asker.questions)
+        let target = inner(), credentials = passwordCredentials, store = knownHosts.store
+        let jumps = [hop(codeJump(), jumpCredentials)], accept = self.accept
+        let opening = Task {
+            try await SSHConnection.open(server: target, credentials: credentials, via: jumps,
+                                         knownHosts: store, decide: accept)
+        }
+        try await eventually { asker.asked.count == 1 }
+        #expect(asker.asked.all[0].prompts[0].text.lowercased().contains("code"))
+        try await asker.answer([TOTP.code(base32Secret: stand.twoFactorSecret)])
+        let connection = try await opening.value
+        #expect(connection.signInNeededAnswer)
+        #expect(asker.asked.count == 1)
+        #expect(try await hostname(connection) == stand.innerHost)
+        #expect(asker.waiting.all.last != true)
+        await connection.close()
+    }
+
+    @Test func jumpServerAsksButNobodyCanAnswer() async throws {
+        let jump = codeJump()
+        let error = await #expect(throws: RemoteError.self) {
+            try await self.open(self.inner(), self.passwordCredentials,
+                                via: [self.hop(jump, Credentials(password: self.stand.pwcodePassword))])
+        }
+        #expect(error == .jumpFailed(name: "code-jump", serverID: jump.id, reason: .signInNeedsAnswer))
     }
 
     // MARK: Lifetime

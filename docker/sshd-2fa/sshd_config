@@ -1,0 +1,25 @@
+# Both daemons (2223, and 2224 with a short LoginGraceTime, see entrypoint.sh) read this file.
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+UsePAM yes
+PermitRootLogin no
+# Where each user's keys are put by entrypoint.sh.
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+Subsystem sftp internal-sftp
+LogLevel VERBOSE
+# OpenSSH counts every refused attempt, and Hostdeck gives up after three itself; a limit this
+# high keeps the server from ending the connection first, so the tests see Hostdeck's own limit.
+MaxAuthTries 10
+
+# Everything asks questions; passwords go through PAM's keyboard-interactive.
+PasswordAuthentication no
+KbdInteractiveAuthentication yes
+AuthenticationMethods keyboard-interactive
+
+Match User keycode
+    AuthenticationMethods publickey,keyboard-interactive
+
+Match User keypass
+    PasswordAuthentication yes
+    KbdInteractiveAuthentication no
+    AuthenticationMethods publickey,password

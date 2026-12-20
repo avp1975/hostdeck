@@ -1,0 +1,28 @@
+# One PAM stack for every stand user; what each is asked is picked by name. A failed line ends the
+# stack at once (`die`), a finished one ends it with success (`done`).
+# sshd also runs the stack to set credentials after signing in; there pam_succeed_if answers
+# "ignore", which must read as "this line applies" (`ignore=ignore`), or the stack falls through
+# to pam_deny and sshd logs a failure to set credentials.
+
+# kbdpw, keypass: the password only.
+auth [success=ignore ignore=ignore default=1] pam_succeed_if.so quiet user in kbdpw:keypass
+auth [success=done default=die] pam_unix.so
+
+# pwcode: the password, then the code (`requisite`: a wrong password never gets to the code).
+auth [success=ignore ignore=ignore default=2] pam_succeed_if.so quiet user = pwcode
+auth requisite pam_unix.so
+auth [success=done default=die] pam_google_authenticator.so secret=/etc/stand/totp user=root
+
+# keycode: the code only (after a key).
+auth [success=ignore ignore=ignore default=1] pam_succeed_if.so quiet user = keycode
+auth [success=done default=die] pam_google_authenticator.so secret=/etc/stand/totp user=root
+
+# notice: a message that asks nothing, then the code.
+auth [success=ignore ignore=ignore default=2] pam_succeed_if.so quiet user = notice
+auth optional pam_echo.so file=/etc/stand/notice
+auth [success=done default=die] pam_google_authenticator.so secret=/etc/stand/totp user=root
+
+auth requisite pam_deny.so
+
+account required pam_permit.so
+session required pam_permit.so

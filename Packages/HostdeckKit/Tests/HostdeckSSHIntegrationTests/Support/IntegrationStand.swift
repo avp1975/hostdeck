@@ -42,6 +42,22 @@ struct Stand {
     let innerHost = itEnv["HOSTDECK_IT_INNER_HOST"] ?? "hostdeck-it-sshd-inner"
     let innerPort = Int(itEnv["HOSTDECK_IT_INNER_PORT"] ?? "2222") ?? 2222
 
+    /// The sshd with PAM and one-time codes (docker/sshd-2fa): signs in with questions. Port 2224 is
+    /// the same server with a login grace time of 5 seconds.
+    let twoFactorHost = itEnv["HOSTDECK_IT_2FA_HOST"] ?? "127.0.0.1"
+    let twoFactorPort = Int(itEnv["HOSTDECK_IT_2FA_PORT"] ?? "2223") ?? 2223
+    let twoFactorGracePort = Int(itEnv["HOSTDECK_IT_2FA_GRACE_PORT"] ?? "2224") ?? 2224
+    /// Its users: `kbdpw` (password), `pwcode` (password, then code), `keycode` (key, then code),
+    /// `keypass` (key, then password) and `notice` (a message, then code). Stand-only values.
+    let kbdpwPassword = "kbdpass"
+    let pwcodePassword = "pwcodepass"
+    let keypassPassword = "keypasspass"
+    /// The base32 TOTP secret of the users that ask for a code; a fake that exists only here and
+    /// in docker/sshd-2fa.
+    let twoFactorSecret = "HOSTDECKSTANDONLYFAKESECRETVALUE"
+    /// A key none of the stand's servers lists.
+    let unlistedKeyPath = itEnv["HOSTDECK_IT_UNLISTED_KEY"] ?? "docker/sshd/keys/id_ed25519_unlisted"
+
     func keyData(_ path: String) throws -> Data { try Data(contentsOf: resolvePath(path)) }
 
     func server(auth: AuthKind = .password, port: Int? = nil) -> Server {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Brings up the integration-test stand (sshd, a second sshd reachable only through the first,
-# vsftpd, Pure-FTPd) and (re)creates fixtures. Idempotent.
+# vsftpd, Pure-FTPd, an sshd with PAM and one-time codes) and (re)creates fixtures. Idempotent.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 KEYS=docker/sshd/keys
@@ -12,6 +12,8 @@ mkdir -p "$KEYS"
 [ -f "$KEYS/id_ecdsa" ]       || ssh-keygen -q -t ecdsa -b 256 -N '' -f "$KEYS/id_ecdsa"
 [ -f "$KEYS/id_ecdsa384" ]    || ssh-keygen -q -t ecdsa -b 384 -N '' -f "$KEYS/id_ecdsa384"
 [ -f "$KEYS/id_ecdsa521" ]    || ssh-keygen -q -t ecdsa -b 521 -N '' -f "$KEYS/id_ecdsa521"
+# A key no server of the stand lists: signing in with it is refused.
+[ -f "$KEYS/id_ed25519_unlisted" ] || ssh-keygen -q -t ed25519 -N '' -f "$KEYS/id_ed25519_unlisted"
 cat "$KEYS/id_ed25519.pub" "$KEYS/id_rsa.pub" "$KEYS/id_ed25519_enc.pub" \
     "$KEYS/id_ecdsa.pub" "$KEYS/id_ecdsa384.pub" "$KEYS/id_ecdsa521.pub" > "$KEYS/authorized_keys.pub"
 
@@ -123,4 +125,4 @@ chmod 755 /config/ftp /config/ftp/cp1251
 chown tester /config/ftp/rw
 chmod 755 /config/ftp/rw
 EOS
-echo "sshd ready on 127.0.0.1:2222 (jump target inside: hostdeck-it-sshd-inner:2222), vsftpd on 127.0.0.1:2121, Pure-FTPd on 127.0.0.1:2122"
+echo "sshd ready on 127.0.0.1:2222 (jump target inside: hostdeck-it-sshd-inner:2222), vsftpd on 127.0.0.1:2121, Pure-FTPd on 127.0.0.1:2122, sshd with one-time codes on 127.0.0.1:2223 (2224: 5 s login grace)"

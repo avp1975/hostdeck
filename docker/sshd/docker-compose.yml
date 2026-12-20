@@ -51,6 +51,26 @@ services:
       retries: 30
       start_period: 5s
 
+  # OpenSSH with PAM and one-time codes: servers that ask questions while signing in, and ones
+  # that want a second step after a key. 2224 is the same server with a LoginGraceTime of 5 s.
+  sshd-2fa:
+    build: ../sshd-2fa
+    image: hostdeck-it-sshd-2fa:local
+    container_name: hostdeck-it-sshd-2fa
+    hostname: hostdeck-it-sshd-2fa
+    ports:
+      - "127.0.0.1:2223:2223"
+      - "127.0.0.1:2224:2224"
+    volumes:
+      - ./keys:/keys:ro
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/2223 && </dev/tcp/127.0.0.1/2224'"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 3s
+
   ftpd:
     build: ../ftpd
     image: hostdeck-it-ftpd:local
