@@ -97,25 +97,65 @@ struct VerificationPrompt: View {
         editor.isAutomaticTextReplacementEnabled = false
     }
 
-    /// Everything the server sent, at most as tall as keeps the window about 420 pt high. A long
-    /// message scrolls in its box, so the fields stay in sight. When that is still too tall, the
-    /// message and the prompts scroll together and the box does not: never one inside the other.
+    /// Everything the server sent, at most as tall as keeps the window about 540 pt high.
+    @ViewBuilder
     private var serverPart: some View {
+        if question.prompts.count == 1 {
+            onePrompt
+        } else {
+            severalPrompts
+        }
+    }
+
+    private static let maxServerPartHeight: CGFloat = 360
+
+    /// One prompt: everything above the question itself goes into the box, so it is plain whose
+    /// words they are. The box gives way when the window would get too tall, and nothing around it
+    /// scrolls: the field is always in sight.
+    private var onePrompt: some View {
+        let parts = PasswordPrompt.split(question.prompts[0].text)
+        let message = [question.message, parts.above].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        return VStack(alignment: .leading, spacing: 14) {
+            if !message.isEmpty {
+                messageBox {
+                    ServerTextView(text: message, label: Self.messageTitle)
+                        .frame(maxHeight: 220)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ServerTextView(text: parts.question, label: parts.question)
+                    .frame(maxHeight: 160)
+                    .fixedSize(horizontal: false, vertical: true)
+                    // The field's label says it.
+                    .accessibilityHidden(true)
+                field(0)
+            }
+        }
+        .frame(maxHeight: Self.maxServerPartHeight)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Several prompts: each has its whole text above its field. When they do not fit, the message
+    /// and the prompts scroll together, and the box then does not scroll: never one in the other.
+    private var severalPrompts: some View {
         ViewThatFits(in: .vertical) {
-            serverText(messageScrolls: true)
+            promptList {
+                ServerTextView(text: question.message, label: Self.messageTitle)
+                    .frame(maxHeight: 120)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
-                    serverText(messageScrolls: false)
+                    promptList { ServerText(text: question.message) }
                 }
                 .contentMargins(Self.focusRing, for: .scrollContent)
-                // Tab does not scroll by itself. At the bottom, so the prompt above is in sight too.
-                .onChange(of: focused) { previous, index in
-                    // The window opens at the top: what the server says comes first.
-                    if previous != nil, let index { proxy.scrollTo(index, anchor: .bottom) }
+                // Tab does not scroll by itself, nor does typing. This also brings the first field
+                // into sight when the window opens.
+                .onChange(of: focused) {
+                    if let focused { proxy.scrollTo(focused) }
                 }
-                // Nobody types into a field out of sight, as the first one is below a long message.
                 .onChange(of: answers) {
-                    if let focused { proxy.scrollTo(focused, anchor: .bottom) }
+                    if let focused { proxy.scrollTo(focused) }
                 }
             }
             .overlay(alignment: .top) { Divider() }
@@ -123,34 +163,16 @@ struct VerificationPrompt: View {
             .padding(-Self.focusRing)
             .scrollIndicatorsFlash(onAppear: true)
         }
-        .frame(maxHeight: 240)
+        .frame(maxHeight: Self.maxServerPartHeight)
         .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Room for the fields' focus ring, which a scroll view would cut off at its edges.
     private static let focusRing: CGFloat = 4
 
-    private func serverText(messageScrolls: Bool) -> some View {
+    private func promptList(@ViewBuilder message: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            if !question.message.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Message from the server")
-                        .foregroundStyle(.secondary)
-                    GroupBox {
-                        if messageScrolls {
-                            ViewThatFits(in: .vertical) {
-                                message
-                                ScrollView { message }
-                                    .scrollIndicatorsFlash(onAppear: true)
-                            }
-                            .frame(maxHeight: 120)
-                            .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            message
-                        }
-                    }
-                }
-            }
+            if !question.message.isEmpty { messageBox(content: message) }
             ForEach(question.prompts.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 6) {
                     promptText(question.prompts[index].text)
@@ -161,33 +183,32 @@ struct VerificationPrompt: View {
         }
     }
 
-    private var message: some View {
-        Text(verbatim: question.message)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(4)
+    private static let messageTitle = String(localized: "Message from the server")
+
+    private func messageBox(@ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(Self.messageTitle)
+                .foregroundStyle(.secondary)
+            GroupBox {
+                content()
+                    .padding(4)
+            }
+        }
     }
 
-    /// Servers put their notices above the question in the same text. VoiceOver reads those lines
-    /// here and the question itself as the field's label, so nothing is read twice.
-    @ViewBuilder
+    /// VoiceOver reads the lines above the question here and the question itself as the field's
+    /// label, so nothing is read twice.
     private func promptText(_ text: String) -> some View {
-        let above = PasswordPrompt.textAboveQuestion(text)
-        if !text.isEmpty {
-            Text(verbatim: text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityRepresentation {
-                    if !above.isEmpty { Text(verbatim: above) }
-                }
-        }
+        let above = PasswordPrompt.split(text).above
+        return ServerText(text: text)
+            .accessibilityRepresentation {
+                if !above.isEmpty { Text(verbatim: above) }
+            }
     }
 
     private func field(_ index: Int) -> some View {
         let prompt = question.prompts[index]
-        let lines = prompt.text.split(whereSeparator: \.isNewline)
-        let label = lines.last { !$0.allSatisfy(\.isWhitespace) }.map(String.init) ?? title
+        let label = PasswordPrompt.split(prompt.text).question
         // The prompt is right above, so the field shows no placeholder.
         return Group {
             if prompt.isVisible {

@@ -63,6 +63,21 @@ import Testing
         #expect(PasswordPrompt.textAboveQuestion("Welcome.\r\nPassword: ").hasPrefix("Welcome."))
     }
 
+    @Test func aPromptIsSplitIntoTheQuestionAndTheLinesAbove() {
+        func check(_ text: String, above: String, question: String) {
+            let parts = PasswordPrompt.split(text)
+            #expect(parts.above == above)
+            #expect(parts.question == question)
+        }
+        check("", above: "", question: "")
+        check(" \n\n", above: "", question: "")
+        check("Password: ", above: "", question: "Password:")
+        check("Notice.\nVerification code: \n \n", above: "Notice.", question: "Verification code:")
+        // Blank lines and indents inside the notice are kept, those around it are not.
+        check("\n\nDuo login\n\n 1. Push\n 2. Call\n\nPasscode or option (1-2): ",
+              above: "Duo login\n\n 1. Push\n 2. Call", question: "Passcode or option (1-2):")
+    }
+
     @Test func russianAndUkrainianPrompts() {
         let password = "\u{41F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}"  // parol
         #expect(PasswordPrompt.matches(password + ":"))

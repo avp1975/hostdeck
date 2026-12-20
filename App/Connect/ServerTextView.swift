@@ -1,0 +1,89 @@
+import SwiftUI
+
+/// Text a server sent, as plain selectable text: no links, no markup. As tall as the text while
+/// that fits, else it scrolls. Only then it is a Tab stop and takes the arrow keys, Page Up,
+/// Page Down, Home and End, so that all of it can be read without a mouse or trackpad.
+struct ServerTextView: View {
+    let text: String
+    /// What VoiceOver calls the scrolling text.
+    let label: String
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            ServerText(text: text)
+            ScrollingServerText(text: text, label: label)
+        }
+    }
+}
+
+struct ServerText: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ScrollingServerText: View {
+    let text: String
+    let label: String
+
+    @State private var position = ScrollPosition(edge: .top)
+    @State private var extent = Extent(offset: 0, visible: 0)
+    @FocusState private var isFocused: Bool
+
+    private struct Extent: Equatable {
+        var offset: CGFloat
+        var visible: CGFloat
+    }
+
+    private static let line: CGFloat = 16
+
+    var body: some View {
+        ScrollView {
+            ServerText(text: text)
+        }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Extent.self) { geometry in
+            Extent(offset: geometry.contentOffset.y, visible: geometry.containerSize.height)
+        } action: { _, new in
+            extent = new
+        }
+        .scrollIndicatorsFlash(onAppear: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: label))
+        // `.edit`: a Tab stop also without "Keyboard navigation" in System Settings, like any
+        // scrolling text.
+        .focusable(interactions: .edit)
+        .focused($isFocused)
+        // Drawn here, around the box the text is in rather than tight around the text.
+        .focusEffectDisabled()
+        .overlay {
+            if isFocused {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
+                    .padding(-8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onKeyPress(keys: [.upArrow, .downArrow, .pageUp, .pageDown, .home, .end], phases: [.down, .repeat]) { press in
+            switch press.key {
+            case .upArrow: scroll(by: -Self.line)
+            case .downArrow: scroll(by: Self.line)
+            // A line of the last page stays in sight, to read on from.
+            case .pageUp: scroll(by: Self.line - extent.visible)
+            case .pageDown: scroll(by: extent.visible - Self.line)
+            case .home: position.scrollTo(edge: .top)
+            default: position.scrollTo(edge: .bottom)
+            }
+            return .handled
+        }
+    }
+
+    private func scroll(by distance: CGFloat) {
+        position.scrollTo(y: max(0, extent.offset + distance))
+    }
+}

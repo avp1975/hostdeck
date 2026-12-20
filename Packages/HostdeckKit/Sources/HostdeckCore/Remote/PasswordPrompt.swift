@@ -10,19 +10,27 @@ public enum PasswordPrompt {
     /// tells that the password is asked for ("Your password expires soon." above another
     /// question does not), while a word against it counts in every line.
     public static func matches(_ text: String) -> Bool {
-        guard let question = lines(of: text).last else { return false }
-        let asked = words(of: question), all = words(of: text)
+        let asked = words(of: split(text).question), all = words(of: text)
         return passwordWords.contains { contains(asked, $0) } && !otherWords.contains { contains(all, $0) }
     }
 
-    /// What the server says above the question itself, the last line of a prompt; "" for nothing.
-    public static func textAboveQuestion(_ text: String) -> String {
-        lines(of: text).dropLast().joined(separator: "\n")
+    /// The question itself, the last line of a prompt that is not blank, and the lines the server put
+    /// above it; "" for a part that is missing. Blank lines between those above are kept, since they
+    /// separate paragraphs, but not the ones at the ends.
+    public static func split(_ text: String) -> (above: String, question: String) {
+        func isBlank(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
+        let lines = text.components(separatedBy: .newlines)
+        guard let last = lines.lastIndex(where: { !isBlank($0) }) else { return ("", "") }
+        let above = lines[..<last]
+        let question = lines[last].trimmingCharacters(in: .whitespaces)
+        guard let first = above.firstIndex(where: { !isBlank($0) }),
+              let end = above.lastIndex(where: { !isBlank($0) }) else { return ("", question) }
+        return (above[first...end].joined(separator: "\n"), question)
     }
 
-    /// Without the blank ones.
-    private static func lines(of text: String) -> [String] {
-        text.components(separatedBy: .newlines).filter { !$0.allSatisfy(\.isWhitespace) }
+    /// What the server says above the question, without blank lines; "" for nothing.
+    public static func textAboveQuestion(_ text: String) -> String {
+        split(text).above.split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n")
     }
 
     /// "mot de passe" is a phrase, so each entry is a list of words in a row. Folding keeps the

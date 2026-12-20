@@ -20,7 +20,10 @@ struct SignInProgressText: View {
         }
         .task(id: waiting) {
             isLong = false
-            guard waiting, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+            guard waiting else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            // Also when the wait ended in the very moment the half second did.
+            guard !Task.isCancelled else { return }
             isLong = true
         }
     }
