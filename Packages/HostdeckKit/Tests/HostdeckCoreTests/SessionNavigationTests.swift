@@ -619,6 +619,19 @@ import Testing
         #expect(session.visibleItems.map(\.name) == ["notes.txt", "Report.txt"])
     }
 
+    @Test func isFilteringIgnoresSpacesAndIsObserved() async throws {
+        let session = try await filtered()
+        for (text, isFiltering) in [("", false), ("  ", false), ("report", true), ("*", true), ("nothing", true)] {
+            session.nameFilter = text
+            #expect(session.isFiltering == isFiltering)
+        }
+        session.nameFilter = ""
+        let changes = Counter()
+        withObservationTracking { _ = session.isFiltering } onChange: { changes.value += 1 }
+        session.nameFilter = "report"
+        #expect(changes.value == 1)
+    }
+
     @Test func hiddenFilesAreFoundOnlyWhileShown() async throws {
         let session = try await filtered()
         session.nameFilter = "report"

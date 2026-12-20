@@ -9,12 +9,14 @@ struct FileListToken: Equatable {
     var path: String
     var generation: Int
     var showHidden: Bool
+    var nameFilter: String
     var reloadRequest: Int
 
     @MainActor init(_ browser: FileBrowserController) {
         path = browser.session.path
         generation = browser.session.listingGeneration
         showHidden = browser.session.showHidden
+        nameFilter = browser.session.nameFilter
         reloadRequest = browser.reloadRequest
     }
 }
@@ -25,6 +27,7 @@ struct FileListToken: Equatable {
 /// always `session.path`'s items.
 struct FileTableView: NSViewRepresentable {
     let browser: FileBrowserController
+    /// These only make SwiftUI update the table when one of them changes.
     let token: FileListToken
     let selection: Set<String>
     let pendingEdit: String?
@@ -36,7 +39,10 @@ struct FileTableView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSScrollView, context: Context) {
-        context.coordinator.update(token: token, selection: selection, pendingEdit: pendingEdit)
+        // What the panel holds now, not this view's values: SwiftUI may call with the ones of an
+        // earlier pass, and a row selected since then would be deselected.
+        context.coordinator.update(
+            token: FileListToken(browser), selection: browser.selectedIDs, pendingEdit: browser.pendingEdit)
     }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: Coordinator) {
@@ -217,6 +223,9 @@ extension FileTableView {
         override func keyDown(with event: NSEvent) {
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if (event.keyCode == 36 || event.keyCode == 76), flags.isEmpty {
+                // ↩ in the filter field brings the keyboard here: held a moment too long, it must
+                // not open the first file as well.
+                guard !event.isARepeat else { return }
                 coordinator?.activateSelection()
                 return
             }
@@ -370,12 +379,18 @@ extension FileTableView {
 
         private func reload(_ token: FileListToken, keeping selection: Set<String>) {
             let folderChanged = token.path != shown?.path
+            let filterChanged = token.nameFilter != shown?.nameFilter
             shown = token
             base = browser.session.visibleItems
             rows = Self.arrange(base, by: browser.sort)
             table?.reloadData()
             select(selection)
-            if folderChanged { table?.scrollRowToVisible(0) }
+            if folderChanged {
+                table?.scrollRowToVisible(0)
+            } else if filterChanged, !rows.isEmpty {
+                // The old scroll position means nothing in the new rows.
+                table?.scrollRowToVisible(table?.selectedRowIndexes.first ?? 0)
+            }
         }
 
         /// Shows `ids` as the table's selection (those still present) and tells the browser.
@@ -395,7 +410,19 @@ extension FileTableView {
             guard let table, let folder = shown?.path else { return }
             let items = table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
             appliedSelection = Set(items.map(\.id))
-            browser.setSelection(items, in: folder)
+            browser.setSelection(items, in: folder, filter: shown?.nameFilter)
+        }
+
+        /// The filter field hands the keyboard over: the first row is selected. With no rows
+        /// nothing happens.
+        func focusFirstRow() {
+            // Text typed just before, whose rows SwiftUI has not asked for yet.
+            let current = FileListToken(browser)
+            if current != shown, editing == nil { reload(current, keeping: browser.selectedIDs) }
+            guard let table, let first = rows.first else { return }
+            table.window?.makeFirstResponder(table)
+            select([first.id])
+            table.scrollRowToVisible(0)
         }
 
         // MARK: Sorting

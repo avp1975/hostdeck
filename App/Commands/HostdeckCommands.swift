@@ -59,11 +59,17 @@ struct HostdeckCommands: Commands {
             Button("Check for Updates…") { updates.checkNow() }
         }
 
-        // Edit ▸ Find for the editor windows (the text view's find bar). Only while one has the
-        // keyboard: elsewhere ⌘F, ⌘G and ⌘E stay with the terminal and the table.
+        // "Filter Files" loses its shortcut whenever it is off: a disabled item would still
+        // swallow ⌘F, which is the terminal's, or Find's in an editor window.
+        //
+        // Find for the editor windows (the text view's find bar). Only while one has the
+        // keyboard: elsewhere ⌘G and ⌘E stay with the terminal and the table.
         CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("Filter Files") { model.filterFiles() }
+                .keyboardShortcut(model.canFilterFiles ? KeyboardShortcut("f") : nil)
+                .disabled(!model.canFilterFiles)
             if let editor = model.quickLooks.keyController {
-                Divider()
                 Menu("Find") {
                     Button("Find…") { find(.showFindInterface) }
                         .keyboardShortcut("f")

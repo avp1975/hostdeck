@@ -1963,6 +1963,36 @@
         }
       }
     },
+    "Filter" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фільтр"
+          }
+        }
+      }
+    },
+    "Filter Files" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фільтрувати файли"
+          }
+        }
+      }
+    },
+    "Filter files by name" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фільтрувати файли за назвою"
+          }
+        }
+      }
+    },
     "Filter or user@host" : {
       "localizations" : {
         "uk" : {
@@ -2739,6 +2769,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Без групи"
+          }
+        }
+      }
+    },
+    "No matching files" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає відповідних файлів"
           }
         }
       }
@@ -3589,6 +3629,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показати у файлах"
+          }
+        }
+      }
+    },
+    "Show only names with this text; * and ? work as a mask (⌘F)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показувати лише назви з цим текстом; * і ? працюють як маска (⌘F)"
           }
         }
       }

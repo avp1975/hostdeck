@@ -267,6 +267,20 @@ final class AppModel {
     /// The Connections menu's "Port Forwarding…": SFTP tabs only.
     var canShowForwards: Bool { showsFileToolbar && shownSession?.server.proto.supportsTerminal == true }
 
+    /// Edit ▸ "Filter Files": the shown tab has its files on screen and ⌘F is not somebody else's
+    /// (an editor window's Find, the terminal's, the palette's field).
+    var canFilterFiles: Bool {
+        showsFileToolbar && !isPaletteShown && quickLooks.keyController == nil
+            && shownBrowser?.terminalOwnsKeyboard == false
+    }
+
+    func filterFiles() {
+        guard canFilterFiles else { return }
+        // Chosen while the settings window is in front, say: the cursor goes where it is seen.
+        if let mainWindow, !mainWindow.isKeyWindow { mainWindow.makeKeyAndOrderFront(nil) }
+        shownBrowser?.focusFilter()
+    }
+
     /// Each tab's file panel state, kept while the tab is open so its selection and sort
     /// survive switching tabs.
     func browser(for session: Session) -> FileBrowserController {

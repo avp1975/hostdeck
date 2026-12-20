@@ -84,16 +84,23 @@ enum MainMenuReader {
 
     // MARK: Performing
 
-    /// Each menu on the way is brought up to date before its items are looked at.
+    /// Each menu on the way is brought up to date before its items are looked at: by its delegate
+    /// too, as before the menu opens. An item that was off only because the palette was shown
+    /// ("Filter Files") is on by now, and SwiftUI may not have told the menu yet.
     private static func locate(_ indexPath: [Int]) -> (menu: NSMenu, index: Int)? {
         guard var menu = NSApp.mainMenu, let last = indexPath.last else { return nil }
-        menu.update()
+        refresh(menu)
         for index in indexPath.dropLast() {
             guard menu.items.indices.contains(index), let submenu = menu.items[index].submenu else { return nil }
             menu = submenu
-            menu.update()
+            refresh(menu)
         }
         guard menu.items.indices.contains(last) else { return nil }
         return (menu, last)
+    }
+
+    private static func refresh(_ menu: NSMenu) {
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
     }
 }

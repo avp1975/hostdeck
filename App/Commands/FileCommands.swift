@@ -11,6 +11,9 @@ import SwiftUI
 /// reaches the terminal and the files are never touched. The same holds while a quick-look
 /// window has the keyboard: ⌘⌫, ⌘R … are the editor's there, never the file table's.
 ///
+/// While the cursor is in the filter field only the shortcuts are off: ⌘⌫, ⌘↑ … edit the text
+/// there. The items stay on, since the files are in sight and a click in the menu is meant for them.
+///
 /// Quick look itself has no shortcut in the menu: Space belongs to whatever has the focus, and
 /// only the file table turns it into quick look (`FileTableView.FileTable`).
 struct FileCommands: Commands {
@@ -22,10 +25,10 @@ struct FileCommands: Commands {
     }
     private var browser: FileBrowserController? { keyboardElsewhere ? nil : shown }
 
-    /// `key` with `modifiers`, or no shortcut while the terminal or an editor window has the
-    /// keyboard.
+    /// `key` with `modifiers`, or no shortcut while the terminal, an editor window or the filter
+    /// field has the keyboard.
     private func shortcut(_ key: KeyEquivalent, _ modifiers: EventModifiers = .command) -> KeyboardShortcut? {
-        keyboardElsewhere ? nil : KeyboardShortcut(key, modifiers: modifiers)
+        keyboardElsewhere || shown?.filterHasKeyboard == true ? nil : KeyboardShortcut(key, modifiers: modifiers)
     }
 
     /// "Open With": the default app (⌥⌘↓), other apps for the selected file's type, "Other…".

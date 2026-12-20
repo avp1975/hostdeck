@@ -16,6 +16,10 @@ struct SearchField: NSViewRepresentable {
     var onCancel: (() -> Void)?
     /// The field lost the keyboard focus (called with the field).
     var onEndEditing: ((NSSearchField) -> Void)?
+    /// Whether the cursor is in the field of the key window, told each time that changes. It ends
+    /// in every way a field can lose the keyboard, so whoever acts on it is never left with a
+    /// stale "yes": another view takes it, another window becomes key, the field is taken away.
+    var onFocusChange: ((Bool) -> Void)?
     /// Tab and Shift-Tab do nothing: the keyboard stays in the field.
     var keepsFocusOnTab = false
     /// Applied to every edit before it reaches `text`; when it changes the text, the field shows
@@ -36,6 +40,7 @@ struct SearchField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSSearchField {
         let field = AutoFocusSearchField()
         field.focusesOnAppear = focusesOnAppear
+        field.onFocusChange = onFocusChange
         field.placeholderString = placeholder
         field.controlSize = controlSize
         field.font = .systemFont(ofSize: isProminent ? 17 : NSFont.systemFontSize(for: controlSize))
@@ -47,12 +52,19 @@ struct SearchField: NSViewRepresentable {
 
     func updateNSView(_ field: NSSearchField, context: Context) {
         context.coordinator.parent = self
-        (field as? AutoFocusSearchField)?.focusesOnAppear = focusesOnAppear
+        if let field = field as? AutoFocusSearchField {
+            field.focusesOnAppear = focusesOnAppear
+            field.onFocusChange = onFocusChange
+        }
         if field.stringValue != text { field.stringValue = text }
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
             Task { @MainActor in field.window?.makeFirstResponder(field) }
         }
+    }
+
+    static func dismantleNSView(_ field: NSSearchField, coordinator: Coordinator) {
+        (field as? AutoFocusSearchField)?.stopReportingFocus()
     }
 
     @MainActor
@@ -102,16 +114,60 @@ struct SearchField: NSViewRepresentable {
     }
 }
 
-/// Takes the keyboard focus when it appears in a window (unless `focusesOnAppear` says no).
+/// Takes the keyboard focus when it appears in a window (unless `focusesOnAppear` says no), and
+/// tells `onFocusChange` when the cursor comes and goes.
 private final class AutoFocusSearchField: NSSearchField {
     var focusesOnAppear: () -> Bool = { true }
+    var onFocusChange: ((Bool) -> Void)?
+    private var reportedFocus = false
+    private var firstResponder: NSKeyValueObservation?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        observeFocus()
         guard let window else { return }
         Task { @MainActor [weak self] in
             guard let self, self.window === window, self.focusesOnAppear() else { return }
             window.makeFirstResponder(self)
         }
+    }
+
+    /// Follows the window instead of the field's own callbacks: a field taken out of its window,
+    /// or whose window stops being key, gets none.
+    private func observeFocus() {
+        firstResponder = nil
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        guard onFocusChange != nil, let window else {
+            report(false)
+            return
+        }
+        firstResponder = window.observe(\.firstResponder) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.reportFocus() }
+        }
+        center.addObserver(self, selector: #selector(windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: window)
+        center.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: window)
+        reportFocus()
+    }
+
+    func stopReportingFocus() {
+        report(false)
+        onFocusChange = nil
+        observeFocus()
+    }
+
+    @objc private func windowBecameKey(_ notification: Notification) { reportFocus() }
+    @objc private func windowResignedKey(_ notification: Notification) { report(false) }
+
+    private func reportFocus() {
+        guard let window, window.isKeyWindow, let editor = currentEditor() else { return report(false) }
+        report(window.firstResponder === editor)
+    }
+
+    private func report(_ focused: Bool) {
+        guard focused != reportedFocus else { return }
+        reportedFocus = focused
+        onFocusChange?(focused)
     }
 }

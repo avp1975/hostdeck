@@ -195,6 +195,9 @@ public final class Session: Identifiable {
         return shown
     }
 
+    /// A name filter is on. Text of spaces only is none.
+    public var isFiltering: Bool { !parsedNameFilter.isEmpty }
+
     /// How many items the folder would show without the name filter (hidden ones only while
     /// they are shown).
     public var unfilteredCount: Int {

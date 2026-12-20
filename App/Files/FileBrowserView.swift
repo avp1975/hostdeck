@@ -1,18 +1,20 @@
 import HostdeckCore
 import SwiftUI
 
-/// One tab's file panel: the remote folder as a table, path crumbs and navigation in the
-/// toolbar, and the delete confirmation. Everything it shows belongs to `session.path`;
-/// a folder still loading only appears greyed in the crumbs, next to a spinner.
+/// One tab's file panel: the remote folder as a table, path crumbs with the name filter beside
+/// them, navigation in the toolbar, and the delete confirmation. Everything it shows belongs to
+/// `session.path`; a folder still loading only appears greyed in the crumbs, next to a spinner.
 struct FileBrowserView: View {
     let session: Session
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let browser = model.browser(for: session)
+        let shown = session.visibleItems
         VStack(spacing: 0) {
             PathBar(
-                serverName: session.server.displayName, path: session.path, loadingPath: session.loadingPath
+                serverName: session.server.displayName, path: session.path, loadingPath: session.loadingPath,
+                filter: FileFilterField(browser: browser)
             ) { path in
                 browser.open(path)
             }
@@ -23,25 +25,33 @@ struct FileBrowserView: View {
                 selection: browser.selectedIDs,
                 pendingEdit: browser.pendingEdit)
                 .overlay {
-                    if isEmpty {
-                        Text("Folder is empty")
-                            .foregroundStyle(.secondary)
-                            .allowsHitTesting(false)
+                    if shown.isEmpty, !session.path.isEmpty {
+                        Group {
+                            if session.isFiltering, session.unfilteredCount > 0 {
+                                Text("No matching files")
+                            } else {
+                                Text("Folder is empty")
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
                     }
                 }
             Divider()
-            statusLine(browser)
+            statusLine(browser, shown: shown)
         }
             .toolbar { toolbar(browser) }
             .background(DeleteConfirmation(browser: browser, isPending: browser.pendingDelete != nil))
     }
 
-    /// "12 items", or "2 of 12 selected · 3 MB"; " · hidden files shown" while they are shown.
-    private func statusLine(_ browser: FileBrowserController) -> some View {
+    /// "12 items", "3 of 48 items" while a filter is on, or "2 of 12 selected · 3 MB";
+    /// " · hidden files shown" while they are shown.
+    private func statusLine(_ browser: FileBrowserController, shown: [RemoteItem]) -> some View {
         let summary = FolderSummary(
-            visible: session.items.filter { session.showHidden || !$0.isHidden },
+            visible: shown,
             selected: browser.selectedItems,
-            showHidden: session.showHidden)
+            showHidden: session.showHidden,
+            total: session.isFiltering ? session.unfilteredCount : nil)
         return Text(summary.text { FileTableView.Style.sizeText($0) })
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -49,11 +59,6 @@ struct FileBrowserView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-    }
-
-    /// Cheap: stops at the first visible item.
-    private var isEmpty: Bool {
-        !session.path.isEmpty && !session.items.contains { session.showHidden || !$0.isHidden }
     }
 
     @ToolbarContentBuilder

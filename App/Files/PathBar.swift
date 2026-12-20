@@ -4,10 +4,12 @@ import SwiftUI
 /// The line over the file list: the shown folder as clickable crumbs, the server (the root folder)
 /// first. While another folder loads, its crumb is grey: an ancestor of the shown folder is greyed
 /// in place, a subfolder is appended in grey, and any other folder is appended as "→ name".
+/// The name filter stands at its right end.
 struct PathBar: View {
     let serverName: String
     let path: String
     let loadingPath: String?
+    let filter: FileFilterField
     let open: (String) -> Void
 
     static let height: CGFloat = 28
@@ -23,19 +25,25 @@ struct PathBar: View {
 
     var body: some View {
         let crumbs = self.crumbs
-        // As many crumbs as fit: the middle ones go into a "…" menu first, then the names are cut.
-        ViewThatFits(in: .horizontal) {
-            ForEach(Array((3...max(3, min(crumbs.count, Self.limit))).reversed()), id: \.self) { limit in
-                row(crumbs, limit: limit)
-                    .fixedSize()
+        PathLineLayout {
+            // As many crumbs as fit: the middle ones go into a "…" menu first, then the names are cut.
+            ViewThatFits(in: .horizontal) {
+                ForEach(Array((3...max(3, min(crumbs.count, Self.limit))).reversed()), id: \.self) { limit in
+                    row(crumbs, limit: limit)
+                        .fixedSize()
+                }
+                row(crumbs, limit: 3)
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Path"))
+            filter
+            // Never seen: tells the layout how wide the shortest path is with its names whole.
             row(crumbs, limit: 3)
+                .fixedSize()
+                .hidden()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .frame(height: Self.height)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Path"))
     }
 
     private func row(_ crumbs: [Crumb], limit: Int) -> some View {
@@ -131,5 +139,69 @@ struct PathBar: View {
 
     private func isDescendant(_ child: String, of parent: String) -> Bool {
         child != parent && child.hasPrefix(parent == "/" ? "/" : parent + "/")
+    }
+}
+
+/// The path on the left, the filter field on the right. In a narrow window the path folds its
+/// middle into "…" first; then the field gives way, down to its least width; only then are the
+/// names cut. (With stacks the field would keep its width and leave no letter of the names.)
+private struct PathLineLayout: Layout {
+    private static let spacing: CGFloat = 12
+    private static let fieldWidth: ClosedRange<CGFloat> = 110...180
+
+    /// The widths of the path and the field in a line of `width`.
+    private func widths(in width: CGFloat, _ subviews: Subviews) -> (path: CGFloat, field: CGFloat) {
+        let wholeNames = subviews[2].sizeThatFits(.unspecified).width
+        let room = width - Self.spacing
+        let field = min(max(room - wholeNames, Self.fieldWidth.lowerBound), Self.fieldWidth.upperBound)
+        return (max(room - field, 0), field)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        // Never less than the line can be squeezed to: the window's columns are sized by it.
+        let least = subviews[0].sizeThatFits(.zero).width + Self.spacing + Self.fieldWidth.lowerBound
+        let width = proposal.width.map { max($0, least) }
+            ?? subviews[0].sizeThatFits(.unspecified).width + Self.spacing + Self.fieldWidth.upperBound
+        let widths = widths(in: width, subviews)
+        let height = max(
+            subviews[0].sizeThatFits(ProposedViewSize(width: widths.path, height: nil)).height,
+            subviews[1].sizeThatFits(ProposedViewSize(width: widths.field, height: nil)).height)
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let widths = widths(in: bounds.width, subviews)
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+            proposal: ProposedViewSize(width: widths.path, height: bounds.height))
+        subviews[1].place(
+            at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+            proposal: ProposedViewSize(width: widths.field, height: nil))
+        subviews[2].place(at: bounds.origin, proposal: .unspecified)
+    }
+}
+
+/// The field at the right end of the path line that narrows the list to the names with its text.
+/// The text is the session's own (`Session.nameFilter`), so each tab has one. ↓ and ↩ go to the
+/// first row; Esc clears the text, and in the empty field goes back to the table.
+struct FileFilterField: View {
+    let browser: FileBrowserController
+
+    var body: some View {
+        @Bindable var session = browser.session
+        SearchField(
+            text: $session.nameFilter,
+            placeholder: String(localized: "Filter"),
+            focusRequest: browser.filterFocusRequest,
+            focusesOnAppear: { false },
+            onMove: { if $0 > 0 { browser.focusFirstRow() } },
+            onSubmit: { _ in browser.focusFirstRow() },
+            onCancel: { browser.focusTable() },
+            onFocusChange: { browser.filterHasKeyboard = $0 },
+            controlSize: .small)
+            // SwiftUI gives the AppKit control the size of its own environment.
+            .controlSize(.small)
+            .help("Show only names with this text; * and ? work as a mask (⌘F)")
+            .accessibilityLabel(Text("Filter files by name"))
     }
 }
