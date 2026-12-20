@@ -3,13 +3,19 @@
 # connection that has not finished signing in (an unanswered question) quickly.
 set -eu
 
+# Without the stand's keys (mounted read-only) keycode and keypass could never sign in: say so
+# rather than come up healthy.
+if [ ! -s /keys/authorized_keys.pub ]; then
+    echo "sshd-2fa: /keys/authorized_keys.pub is missing or empty; run scripts/it-up.sh, which creates the stand's keys" >&2
+    exit 1
+fi
+
 ssh-keygen -A
-# The stand's public keys (mounted read-only) for the users that sign in with a key.
 for u in keycode keypass; do
-    if [ -f /keys/authorized_keys.pub ]; then
-        install -m 644 -o root -g root /keys/authorized_keys.pub "/etc/ssh/authorized_keys/$u"
-    fi
+    install -m 644 -o root -g root /keys/authorized_keys.pub "/etc/ssh/authorized_keys/$u"
 done
 
+# The second sshd runs unsupervised: nothing restarts it, and the healthcheck (both ports) turns
+# the container unhealthy when it dies.
 /usr/sbin/sshd -D -e -p 2224 -o LoginGraceTime=5 &
 exec /usr/sbin/sshd -D -e -p 2223

@@ -84,9 +84,10 @@ final class TwoFactorStandTests {
     private var code: String { TOTP.code(base32Secret: stand.twoFactorSecret) }
 
     /// A code the server does not take: from a time far from now, and different from the ones the
-    /// server accepts around it (the previous, current and next step).
+    /// server accepts around it (`Stand.twoFactorCodeWindow` steps, centred on the current one).
     private var wrongCode: String {
-        let accepted = (-1...1).map { TOTP.code(base32Secret: stand.twoFactorSecret, stepOffset: $0) }
+        let reach = stand.twoFactorCodeWindow / 2
+        let accepted = (-reach...reach).map { TOTP.code(base32Secret: stand.twoFactorSecret, stepOffset: $0) }
         for offset in 100... {
             let candidate = TOTP.code(base32Secret: stand.twoFactorSecret, stepOffset: offset)
             if !accepted.contains(candidate) { return candidate }
@@ -94,10 +95,15 @@ final class TwoFactorStandTests {
         fatalError()
     }
 
-    /// The window shows "waiting" only between an answer and the server's reaction: no test ends
-    /// with it still on.
+    /// Nothing was answered: the window was never told to wait, or is not waiting any more.
     private func expectNotWaiting() {
         #expect(asker.waiting.all.last != true)
+    }
+
+    /// A person's answer was sent: the window waited for the server, and the wait is over.
+    private func expectAnsweredAndDone() {
+        #expect(asker.waiting.all.contains(true))
+        #expect(asker.waiting.all.last == false)
     }
 
     // MARK: Password only
@@ -133,8 +139,7 @@ final class TwoFactorStandTests {
         #expect(connection.signInNeededAnswer)
         #expect(asker.asked.count == 1, "the saved password answered its own question")
         #expect(try await whoami(connection) == "pwcode")
-        #expect(asker.waiting.all.contains(true))
-        expectNotWaiting()
+        expectAnsweredAndDone()
         await connection.close()
     }
 
@@ -146,7 +151,7 @@ final class TwoFactorStandTests {
         #expect(asker.asked.all.map(\.isRetry) == [false, true])
         #expect(asker.asked.all.map { $0.prompts.count } == [1, 1])
         #expect(connection.signInNeededAnswer)
-        expectNotWaiting()
+        expectAnsweredAndDone()
         await connection.close()
     }
 
@@ -164,7 +169,7 @@ final class TwoFactorStandTests {
         #expect(asked.count == 4)
         #expect(asked.map(\.isRetry) == [false, true, true, false])
         #expect(asked.map { $0.prompts[0].text.lowercased().contains("password") } == [false, false, true, false])
-        expectNotWaiting()
+        expectAnsweredAndDone()
     }
 
     /// A password changed on the server: the code is asked for all the same, so only the third
@@ -203,7 +208,7 @@ final class TwoFactorStandTests {
         let connection = try await opening.value
         #expect(connection.signInNeededAnswer)
         #expect(try await whoami(connection) == "keycode")
-        expectNotWaiting()
+        expectAnsweredAndDone()
         await connection.close()
     }
 
@@ -218,7 +223,7 @@ final class TwoFactorStandTests {
         let connection = try await opening.value
         #expect(connection.signInNeededAnswer)
         #expect(try await whoami(connection) == "keypass")
-        expectNotWaiting()
+        expectAnsweredAndDone()
         await connection.close()
     }
 
@@ -247,7 +252,7 @@ final class TwoFactorStandTests {
         let connection = try await opening.value
         #expect(connection.signInNeededAnswer)
         #expect(try await whoami(connection) == "notice")
-        expectNotWaiting()
+        expectAnsweredAndDone()
         await connection.close()
     }
 

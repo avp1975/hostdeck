@@ -216,9 +216,12 @@ final class SSHJumpTests {
     }
 
     @Test func jumpServerAsksForCode() async throws {
-        // The question is the jump link's own: the target's credentials cannot ask anything.
+        // The question is the jump link's own: the target's credentials have an asker of their own,
+        // and it must stay unasked.
+        let targetAsker = QuestionAsker()
         let jumpCredentials = Credentials(password: stand.pwcodePassword, questions: asker.questions)
-        let target = inner(), credentials = passwordCredentials, store = knownHosts.store
+        let target = inner(), store = knownHosts.store
+        let credentials = Credentials(password: stand.password, questions: targetAsker.questions)
         let jumps = [hop(codeJump(), jumpCredentials)], accept = self.accept
         let opening = Task {
             try await SSHConnection.open(server: target, credentials: credentials, via: jumps,
@@ -230,8 +233,11 @@ final class SSHJumpTests {
         let connection = try await opening.value
         #expect(connection.signInNeededAnswer)
         #expect(asker.asked.count == 1)
+        #expect(targetAsker.asked.count == 0)
+        #expect(targetAsker.waiting.count == 0)
         #expect(try await hostname(connection) == stand.innerHost)
-        #expect(asker.waiting.all.last != true)
+        #expect(asker.waiting.all.contains(true))
+        #expect(asker.waiting.all.last == false)
         await connection.close()
     }
 

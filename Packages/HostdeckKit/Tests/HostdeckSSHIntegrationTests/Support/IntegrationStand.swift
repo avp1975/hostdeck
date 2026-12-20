@@ -59,6 +59,10 @@ struct Stand {
     /// The base32 TOTP secret of the users that ask for a code; a fake that exists only here and
     /// in docker/sshd-2fa.
     let twoFactorSecret = "HOSTDECKSTANDONLYFAKESECRETVALUE"
+    /// How many consecutive codes the server accepts (WINDOW_SIZE in docker/sshd-2fa/Dockerfile),
+    /// centred on the current one: wide, so a container clock that drifts from this machine's
+    /// does not break the tests.
+    let twoFactorCodeWindow = 17
     /// A key none of the stand's servers lists.
     let unlistedKeyPath = itEnv["HOSTDECK_IT_UNLISTED_KEY"] ?? "docker/sshd/keys/id_ed25519_unlisted"
 
