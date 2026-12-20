@@ -81,6 +81,9 @@ struct VerificationPrompt: View {
         // Not in `onAppear`: when the next question takes over the sheet of the one before it, the
         // old field still holds the focus then and takes it away again as it goes.
         .task { focused = 0 }
+        // Before that, as the window opens: otherwise a message that scrolls, the first thing Tab
+        // reaches, would have the keyboard until then, and the first keys typed would be lost.
+        .defaultFocus($focused, 0)
         .onReceive(NotificationCenter.default.publisher(for: NSControl.textDidBeginEditingNotification)) {
             Self.sendAsTyped($0)
         }
@@ -123,11 +126,9 @@ struct VerificationPrompt: View {
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
-                ServerTextView(text: parts.question, label: parts.question)
+                ServerTextView(text: parts.question, label: Self.messageTitle, isFieldLabel: true)
                     .frame(maxHeight: 160)
                     .fixedSize(horizontal: false, vertical: true)
-                    // The field's label says it.
-                    .accessibilityHidden(true)
                 field(0)
             }
         }

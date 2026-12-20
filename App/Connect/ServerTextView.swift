@@ -7,10 +7,14 @@ struct ServerTextView: View {
     let text: String
     /// What VoiceOver calls the scrolling text.
     let label: String
+    /// A field's accessibility label says the same text, so VoiceOver skips it here. Not while it
+    /// scrolls: it is a Tab stop then, and one that says nothing would leave a person lost.
+    var isFieldLabel = false
 
     var body: some View {
         ViewThatFits(in: .vertical) {
             ServerText(text: text)
+                .accessibilityHidden(isFieldLabel)
             ScrollingServerText(text: text, label: label)
         }
     }
