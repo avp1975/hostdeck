@@ -38,8 +38,9 @@ public struct ServerQuestion: Equatable, Sendable {
     /// Makes a server's text safe to show: drops control characters (terminal escape sequences
     /// lose their ESC), line breaks other than line feeds, bidirectional overrides and isolates
     /// and zero-width characters (they reorder or hide text), turns a tab into a space, trims
-    /// blank ends and cuts the result to at most `limit` characters, the last one being "…".
-    /// Counts characters, so a letter with its accent or a flag is never split.
+    /// blank ends and cuts the result to at most `limit` characters (and four times as many
+    /// scalars), the last one being "…" when anything was cut. Counts characters, so a letter
+    /// with its accent or a flag is never split.
     public static func clean(_ text: String, limit: Int) -> String {
         var kept = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
@@ -55,9 +56,23 @@ public struct ServerQuestion: Equatable, Sendable {
             }
         }
         let trimmed = String(kept).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > limit else { return trimmed }
         guard limit > 0 else { return "" }
-        return String(trimmed.prefix(limit - 1)) + "\u{2026}"
+        // One character can carry any number of combining marks, so the scalars are bounded too.
+        let (product, overflow) = limit.multipliedReportingOverflow(by: 4)
+        let maxScalars = overflow ? Int.max : product
+        guard trimmed.count > limit || trimmed.unicodeScalars.count > maxScalars else { return trimmed }
+        // Whole characters only: a cluster that does not fit is left out, never cut in the middle.
+        var result = ""
+        var characters = 0
+        var scalars = 1  // the ellipsis
+        for character in trimmed {
+            let size = character.unicodeScalars.count
+            guard characters < limit - 1, size <= maxScalars - scalars else { break }
+            result.append(character)
+            characters += 1
+            scalars += size
+        }
+        return result + "\u{2026}"
     }
 }
 

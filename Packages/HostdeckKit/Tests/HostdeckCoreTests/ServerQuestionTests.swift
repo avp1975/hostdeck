@@ -51,6 +51,37 @@ import Testing
         #expect(cutAccent == accented + accented + "\u{2026}")
     }
 
+    @Test func combiningMarksDoNotOutgrowTheBound() {
+        let text = "a" + String(repeating: "\u{301}", count: 10_000)
+        let cut = ServerQuestion.clean(text, limit: 500)
+        #expect(cut.unicodeScalars.count <= 2000)
+        #expect(cut.hasSuffix("\u{2026}"))
+        // A cluster that does not fit is left out whole: no mark starts the result.
+        #expect(cut.unicodeScalars.first?.properties.generalCategory != .nonspacingMark)
+        let many = String(repeating: "a\u{301}\u{302}\u{303}\u{304}\u{305}", count: 600)
+        let cutMany = ServerQuestion.clean(many, limit: 500)
+        #expect(cutMany.unicodeScalars.count <= 2000)
+        #expect(cutMany.hasSuffix("\u{2026}"))
+    }
+
+    @Test func hugeLimitDoesNotOverflow() {
+        #expect(ServerQuestion.clean("abc", limit: Int.max) == "abc")
+    }
+
+    @Test func tinyLimits() {
+        #expect(ServerQuestion.clean("abc", limit: 1) == "\u{2026}")
+        #expect(ServerQuestion.clean("a", limit: 1) == "a")
+        #expect(ServerQuestion.clean("abc", limit: 0) == "")
+        #expect(ServerQuestion.clean("abc", limit: -5) == "")
+        #expect(ServerQuestion.clean("", limit: -1) == "")
+    }
+
+    @Test func messageIsCutAtItsLimit() {
+        let cut = ServerQuestion.clean(String(repeating: "m", count: 2001), limit: ServerQuestion.maxMessageLength)
+        #expect(cut.count == 2000)
+        #expect(cut.hasSuffix("\u{2026}"))
+    }
+
     @Test func limits() {
         #expect(ServerQuestion.maxPrompts == 16)
         #expect(ServerQuestion.maxPromptLength == 500)

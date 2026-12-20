@@ -18,9 +18,37 @@ public enum PasswordPrompt {
         ["haslo"], ["has\u{142}o"], ["heslo"], ["wachtwoord"], ["\u{43F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}"],
     ].map { $0.map(fold) }
 
+    /// Words that make a prompt something other than the plain password: a new password, a code,
+    /// a confirmation, a repeat. They are listed for every language of `passwordWords`, since a
+    /// prompt in one language must not be mistaken by another's list. A phrase is a list of
+    /// words in a row; everything is compared folded (so "\u{439}" is "\u{438}" and "\u{457}" is
+    /// "\u{456}"), whole words only.
     private static let otherWords: [[String]] = [
+        // English
         ["code"], ["otp"], ["token"], ["passcode"], ["pin"], ["new"], ["verification"],
         ["one", "time"], ["again"], ["retype"], ["confirm"],
+        // German: neu, Code, bestaetigen, wiederholen, erneut, nochmal
+        ["neu"], ["neue"], ["neues"], ["neuen"], ["neuem"], ["neuer"], ["bestatigen"], ["bestatigung"],
+        ["wiederholen"], ["wiederholung"], ["erneut"], ["nochmal"],
+        // French: nouveau, nouvelle, confirmer, repetez, encore
+        ["nouveau"], ["nouvelle"], ["confirmer"], ["confirmez"], ["confirmation"],
+        ["repeter"], ["repetez"], ["encore"],
+        // Spanish and Portuguese: nueva, nova, codigo, confirmar, repita, novamente
+        ["nuevo"], ["nueva"], ["novo"], ["nova"], ["codigo"], ["confirmar"], ["confirme"], ["confirmacion"],
+        ["confirmacao"], ["repita"], ["repetir"], ["novamente"],
+        // Italian: nuova, codice, conferma, ripeti, ancora
+        ["nuovo"], ["nuova"], ["codice"], ["conferma"], ["confermare"], ["ripeti"], ["ripetere"], ["ancora"],
+        // Polish: nowe, kod, potwierdz, powtorz, ponownie
+        ["nowy"], ["nowa"], ["nowe"], ["nowego"], ["nowym"], ["kod"], ["potwierdz"], ["potwierdzenie"],
+        ["powtorz"], ["ponownie"],
+        // Czech: nove, kod, potvrdte, zopakujte, znovu
+        ["novy"], ["nova"], ["nove"], ["noveho"], ["potvrdte"], ["potvrzeni"], ["zopakujte"], ["opakujte"], ["znovu"],
+        // Dutch: nieuw, code, bevestig, herhaal, opnieuw
+        ["nieuw"], ["nieuwe"], ["bevestig"], ["bevestigen"], ["bevestiging"], ["herhaal"], ["opnieuw"], ["nogmaals"],
+        // Russian: novyj, kod, podtverdite, povtorite, snova, eshche
+        ["\u{43D}\u{43E}\u{432}\u{44B}\u{439}"], ["\u{43D}\u{43E}\u{432}\u{430}\u{44F}"], ["\u{43D}\u{43E}\u{432}\u{43E}\u{435}"], ["\u{43D}\u{43E}\u{432}\u{44B}\u{435}"], ["\u{43D}\u{43E}\u{432}\u{43E}\u{433}\u{43E}"], ["\u{43D}\u{43E}\u{432}\u{43E}\u{43C}\u{443}"], ["\u{43D}\u{43E}\u{432}\u{44B}\u{43C}"], ["\u{43D}\u{43E}\u{432}\u{43E}\u{43C}"], ["\u{43D}\u{43E}\u{432}\u{443}\u{44E}"], ["\u{43D}\u{43E}\u{432}\u{43E}\u{439}"], ["\u{43A}\u{43E}\u{434}"], ["\u{43F}\u{43E}\u{434}\u{442}\u{432}\u{435}\u{440}\u{434}\u{438}\u{442}\u{435}"], ["\u{43F}\u{43E}\u{434}\u{442}\u{432}\u{435}\u{440}\u{434}\u{438}\u{442}\u{44C}"], ["\u{43F}\u{43E}\u{434}\u{442}\u{432}\u{435}\u{440}\u{436}\u{434}\u{435}\u{43D}\u{438}\u{435}"], ["\u{43F}\u{43E}\u{432}\u{442}\u{43E}\u{440}\u{438}\u{442}\u{435}"], ["\u{43F}\u{43E}\u{432}\u{442}\u{43E}\u{440}\u{438}\u{442}\u{44C}"], ["\u{43F}\u{43E}\u{432}\u{442}\u{43E}\u{440}"], ["\u{441}\u{43D}\u{43E}\u{432}\u{430}"], ["\u{435}\u{449}\u{451}"],
+        // Ukrainian: novyj, kod, pidtverdit, povtorit, znovu, shche
+        ["\u{43D}\u{43E}\u{432}\u{438}\u{439}"], ["\u{43D}\u{43E}\u{432}\u{430}"], ["\u{43D}\u{43E}\u{432}\u{435}"], ["\u{43D}\u{43E}\u{432}\u{456}"], ["\u{43D}\u{43E}\u{432}\u{43E}\u{433}\u{43E}"], ["\u{43D}\u{43E}\u{432}\u{43E}\u{43C}\u{443}"], ["\u{43D}\u{43E}\u{432}\u{438}\u{43C}"], ["\u{43D}\u{43E}\u{432}\u{456}\u{43C}"], ["\u{43D}\u{43E}\u{432}\u{456}\u{439}"], ["\u{43D}\u{43E}\u{432}\u{43E}\u{44E}"], ["\u{43D}\u{43E}\u{432}\u{443}"], ["\u{43A}\u{43E}\u{434}"], ["\u{43F}\u{456}\u{434}\u{442}\u{432}\u{435}\u{440}\u{434}\u{456}\u{442}\u{44C}"], ["\u{43F}\u{456}\u{434}\u{442}\u{432}\u{435}\u{440}\u{434}\u{438}\u{442}\u{438}"], ["\u{43F}\u{456}\u{434}\u{442}\u{432}\u{435}\u{440}\u{434}\u{436}\u{435}\u{43D}\u{43D}\u{44F}"], ["\u{43F}\u{43E}\u{432}\u{442}\u{43E}\u{440}\u{456}\u{442}\u{44C}"], ["\u{43F}\u{43E}\u{432}\u{442}\u{43E}\u{440}\u{438}\u{442}\u{438}"], ["\u{43F}\u{43E}\u{432}\u{442}\u{43E}\u{440}"], ["\u{437}\u{43D}\u{43E}\u{432}\u{443}"], ["\u{449}\u{435}"],
     ].map { $0.map(fold) }
 
     private static func fold(_ text: String) -> String {

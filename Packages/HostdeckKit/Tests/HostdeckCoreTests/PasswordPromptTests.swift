@@ -40,4 +40,45 @@ import Testing
         #expect(!PasswordPrompt.matches("Passwordless login"))
         #expect(!PasswordPrompt.matches("One time password:"))
     }
+
+    @Test func russianAndUkrainianPrompts() {
+        let password = "\u{41F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}"  // parol
+        #expect(PasswordPrompt.matches(password + ":"))
+        #expect(PasswordPrompt.matches(password.lowercased() + ": "))
+        // Russian: "Novyj parol", "Parol i kod", "Povtorite parol"
+        #expect(!PasswordPrompt.matches("\u{41D}\u{43E}\u{432}\u{44B}\u{439} \u{43F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}:"))
+        #expect(!PasswordPrompt.matches(password + " \u{438} \u{43A}\u{43E}\u{434}:"))
+        #expect(!PasswordPrompt.matches("\u{41F}\u{43E}\u{432}\u{442}\u{43E}\u{440}\u{438}\u{442}\u{435} \u{43F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}:"))
+        // Ukrainian: "Novyj parol", "Parol i kod", "Povtorit parol", "Pidtverdit parol"
+        #expect(!PasswordPrompt.matches("\u{41D}\u{43E}\u{432}\u{438}\u{439} \u{43F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}:"))
+        #expect(!PasswordPrompt.matches(password + " \u{456} \u{43A}\u{43E}\u{434}:"))
+        #expect(!PasswordPrompt.matches("\u{41F}\u{43E}\u{432}\u{442}\u{43E}\u{440}\u{456}\u{442}\u{44C} \u{43F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}:"))
+        #expect(!PasswordPrompt.matches("\u{41F}\u{456}\u{434}\u{442}\u{432}\u{435}\u{440}\u{434}\u{456}\u{442}\u{44C} \u{43F}\u{430}\u{440}\u{43E}\u{43B}\u{44C}:"))
+    }
+
+    @Test func otherLanguagesExcludeNewCodeAndConfirmation() {
+        #expect(!PasswordPrompt.matches("Neues Passwort:"))
+        #expect(!PasswordPrompt.matches("Passwort wiederholen:"))
+        #expect(!PasswordPrompt.matches("Nouveau mot de passe :"))
+        #expect(!PasswordPrompt.matches("Confirmez le mot de passe :"))
+        #expect(!PasswordPrompt.matches("Nueva contrase\u{F1}a:"))
+        #expect(!PasswordPrompt.matches("Nova senha:"))
+        #expect(!PasswordPrompt.matches("Senha e c\u{F3}digo:"))
+        #expect(!PasswordPrompt.matches("Nuova password:"))
+        #expect(!PasswordPrompt.matches("Conferma password:"))
+        #expect(!PasswordPrompt.matches("Nowe has\u{142}o:"))
+        #expect(!PasswordPrompt.matches("Powt\u{F3}rz has\u{142}o:"))
+        #expect(!PasswordPrompt.matches("Nov\u{E9} heslo:"))
+        #expect(!PasswordPrompt.matches("Potvr\u{10F}te heslo:"))
+        #expect(!PasswordPrompt.matches("Nieuw wachtwoord:"))
+        #expect(!PasswordPrompt.matches("Herhaal wachtwoord:"))
+        #expect(PasswordPrompt.matches("Passwort:"))
+        #expect(PasswordPrompt.matches("Mot de passe :"))
+        #expect(PasswordPrompt.matches("Contrase\u{F1}a:"))
+        #expect(PasswordPrompt.matches("Senha:"))
+        #expect(PasswordPrompt.matches("Password:"))
+        #expect(PasswordPrompt.matches("Has\u{142}o:"))
+        #expect(PasswordPrompt.matches("Heslo:"))
+        #expect(PasswordPrompt.matches("Wachtwoord:"))
+    }
 }
