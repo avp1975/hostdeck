@@ -5,11 +5,17 @@ public struct Credentials: Sendable {
     public var passphrase: String?
     /// The SSH agent's socket, for servers that sign in with the agent; nil = none known.
     public var agentSocketPath: String?
+    /// Who answers the questions of servers that ask them while signing in (one-time codes,
+    /// confirmations); nil = nobody may be asked, and such a server fails with
+    /// `.signInNeedsAnswer`. Never part of a description: answers and questions stay out of it.
+    public var questions: ServerQuestions?
 
-    public init(password: String? = nil, passphrase: String? = nil, agentSocketPath: String? = nil) {
+    public init(password: String? = nil, passphrase: String? = nil, agentSocketPath: String? = nil,
+                questions: ServerQuestions? = nil) {
         self.password = password
         self.passphrase = passphrase
         self.agentSocketPath = agentSocketPath
+        self.questions = questions
     }
 }
 
@@ -72,6 +78,9 @@ public protocol RemoteConnection: AnyObject, Sendable {
     /// A keepalive that timed out while the server was still sending is not a sign of death:
     /// the link is busy (e.g. an upload fills the SSH window ahead of the keepalive's answer).
     var lastActivity: ContinuousClock.Instant? { get }
+    /// The server asked something while signing in and the person answered it. Such a login is
+    /// not repeated on its own: the stored password cannot answer a one-time code.
+    var signInNeededAnswer: Bool { get }
     func setOnDisconnect(_ handler: @escaping @Sendable () -> Void)
     /// Listens on `127.0.0.1:localPort` (only there) and forwards each accepted connection to
     /// `host:port` as the server sees it (`direct-tcpip`). Throws `.portInUse` when the port is
@@ -81,6 +90,8 @@ public protocol RemoteConnection: AnyObject, Sendable {
 }
 
 extension RemoteConnection {
+    public var signInNeededAnswer: Bool { false }
+
     /// SFTP opens a channel per file: nothing to queue behind.
     public func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem {
         try await transferFileSystem()

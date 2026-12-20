@@ -65,6 +65,12 @@ struct RemoteErrorTests {
             == "The server refused to write to /a/b: 550 Permission denied")
     }
 
+    @Test func signInQuestionMessages() {
+        #expect(RemoteError.answerRefused.userMessage == "The server did not accept the answer.")
+        #expect(RemoteError.answerTimedOut.userMessage == "The server closed the connection while waiting for the answer.")
+        #expect(RemoteError.signInNeedsAnswer.userMessage == "Signing in needs your answer.")
+    }
+
     @Test func itemBasics() {
         let item = RemoteItem(path: "/a/.env", name: ".env", kind: .file)
         #expect(item.isHidden)

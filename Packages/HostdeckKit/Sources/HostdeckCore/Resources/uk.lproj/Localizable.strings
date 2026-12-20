@@ -133,6 +133,9 @@
 "No answer for «%@»." = "Немає відповіді для «%@».";
 "Port %@ is in use." = "Порт %@ зайнятий.";
 "The server does not allow port forwarding (AllowTcpForwarding)." = "Сервер не дозволяє переадресацію портів (AllowTcpForwarding).";
+"The server did not accept the answer." = "Сервер не прийняв відповідь.";
+"The server closed the connection while waiting for the answer." = "Сервер закрив з’єднання, чекаючи на відповідь.";
+"Signing in needs your answer." = "Для входу потрібна ваша відповідь.";
 
 /* Search palette */
 "Quick Connect" = "Швидке під’єднання";

@@ -133,6 +133,9 @@
 "No answer for «%@»." = "No answer for «%@».";
 "Port %@ is in use." = "Port %@ is in use.";
 "The server does not allow port forwarding (AllowTcpForwarding)." = "The server does not allow port forwarding (AllowTcpForwarding).";
+"The server did not accept the answer." = "The server did not accept the answer.";
+"The server closed the connection while waiting for the answer." = "The server closed the connection while waiting for the answer.";
+"Signing in needs your answer." = "Signing in needs your answer.";
 
 /* Search palette */
 "Quick Connect" = "Quick Connect";
