@@ -37,6 +37,20 @@ struct UkrainianLocalizationTests {
         }
     }
 
+    /// "3 of 48 items": after "of" the noun is in the genitive, so one and other take the singular
+    /// form and few and many the plural one.
+    @Test func ukrainianFilteredItemCount() throws {
+        let of = "\u{0437}"
+        let genitiveOne = "\u{0435}\u{043B}\u{0435}\u{043C}\u{0435}\u{043D}\u{0442}\u{0430}"
+        let genitivePlural = "\u{0435}\u{043B}\u{0435}\u{043C}\u{0435}\u{043D}\u{0442}\u{0456}\u{0432}"
+        for total in [1, 21, 101] {
+            #expect(try ukrainian("\(1) of \(total) items") == "1 \(of) \(total) \(genitiveOne)")
+        }
+        for total in [2, 4, 22, 5, 11, 12, 25, 48] {
+            #expect(try ukrainian("\(3) of \(total) items") == "3 \(of) \(total) \(genitivePlural)")
+        }
+    }
+
     @Test func ukrainianCoreText() throws {
         let english = RemoteError.tlsRequired.userMessage
         let text = try ukrainian("The server requires encryption — choose FTPS.")

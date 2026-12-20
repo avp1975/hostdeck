@@ -67,6 +67,13 @@ public final class Session: Identifiable {
     /// names), so a view can tell "new list" from "same list" without comparing items.
     public private(set) var listingGeneration = 0
     public var showHidden = false
+    /// What the person typed to narrow the listing by name; empty: no filter. It works on the
+    /// names already loaded and never asks the server. Reset when another folder is shown.
+    public var nameFilter = "" {
+        didSet { if nameFilter != oldValue { parsedNameFilter = FileNameFilter(nameFilter) } }
+    }
+    /// `nameFilter` parsed once per change of the text, not once per file.
+    @ObservationIgnored private var parsedNameFilter = FileNameFilter("")
     /// The login's home folder (absolute), known once connected; resolves `~` in typed paths.
     public private(set) var homePath: String?
     /// The server's «Start Folder» (or a folder asked for with `showFolder` before the tab
@@ -169,14 +176,28 @@ public final class Session: Identifiable {
     /// The tab's folder of copies and the disk it is on, once a copy was made.
     @ObservationIgnored private var editorFolder: (url: URL, local: LocalFileSystem)?
 
-    /// Hidden items filtered by `showHidden`; folders first, then Finder-like name order.
+    /// Hidden items dropped unless `showHidden`, then the name filter; folders first, then
+    /// Finder-like name order.
     public var visibleItems: [RemoteItem] {
-        items
-            .filter { showHidden || !$0.isHidden }
+        let filter = parsedNameFilter
+        return items
+            .filter { (showHidden || !$0.isHidden) && (filter.isEmpty || filter.matches($0.name)) }
             .sorted { a, b in
                 if a.opensAsFolder != b.opensAsFolder { return a.opensAsFolder }
                 return a.name.localizedStandardCompare(b.name) == .orderedAscending
             }
+    }
+
+    /// How many items the folder would show without the name filter (hidden ones only while
+    /// they are shown).
+    public var unfilteredCount: Int {
+        showHidden ? items.count : items.count { !$0.isHidden }
+    }
+
+    /// Clears the filter when it is set and does not match `name`: a file just made or
+    /// renamed must not vanish from the list.
+    public func clearFilter(ifItHides name: String) {
+        if !parsedNameFilter.isEmpty, !parsedNameFilter.matches(name) { nameFilter = "" }
     }
 
     // MARK: Internal state
@@ -383,6 +404,9 @@ public final class Session: Identifiable {
             case .refresh: break
             }
         }
+        // The filter belongs to the folder it was typed for; a refresh or a reconnect shows the
+        // same folder and keeps it.
+        if target != path { nameFilter = "" }
         path = target
         items = listed
         listingGeneration += 1

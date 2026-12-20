@@ -62,5 +62,25 @@
 			<string>%lld елемента</string>
 		</dict>
 	</dict>
+	<key>%lld of %lld items</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%lld з %#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld елемента</string>
+			<key>few</key>
+			<string>%lld елементів</string>
+			<key>many</key>
+			<string>%lld елементів</string>
+			<key>other</key>
+			<string>%lld елемента</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

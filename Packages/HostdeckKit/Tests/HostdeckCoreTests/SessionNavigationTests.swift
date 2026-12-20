@@ -584,4 +584,142 @@ import Testing
         await #expect(throws: RemoteError.self) { try await session.open("/noaccess") }
         #expect(session.listingGeneration == first + 1)
     }
+
+    // MARK: Name filter
+
+    private func filtered(_ factory: FakeConnectionFactory = FakeConnectionFactory()) async throws -> Session {
+        let fs = factory.fileSystem
+        fs.setListing("/a", [
+            FakeFileSystem.file("/a/Report.txt"), FakeFileSystem.file("/a/notes.txt"),
+            FakeFileSystem.dir("/a/reports"), FakeFileSystem.file("/a/.report-hidden"),
+        ])
+        fs.setListing("/a/reports", names: ["x", "report-2"])
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(initialPath: "/a"), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        try #require(session.path == "/a")
+        return session
+    }
+
+    @Test func nameFilterNarrowsVisibleItemsBeforeSorting() async throws {
+        let session = try await filtered()
+        #expect(session.nameFilter.isEmpty)
+        #expect(session.visibleItems.count == 3)
+        session.nameFilter = "REPORT"
+        #expect(session.visibleItems.map(\.name) == ["reports", "Report.txt"])
+        #expect(session.unfilteredCount == 3)
+        session.nameFilter = " "
+        #expect(session.visibleItems.count == 3)
+        session.nameFilter = "*.txt"
+        #expect(session.visibleItems.map(\.name) == ["notes.txt", "Report.txt"])
+    }
+
+    @Test func hiddenFilesAreFoundOnlyWhileShown() async throws {
+        let session = try await filtered()
+        session.nameFilter = "report"
+        #expect(session.visibleItems.map(\.name) == ["reports", "Report.txt"])
+        #expect(session.unfilteredCount == 3)
+        session.showHidden = true
+        #expect(session.visibleItems.map(\.name) == ["reports", ".report-hidden", "Report.txt"])
+        #expect(session.unfilteredCount == 4)
+    }
+
+    @Test func refreshAndAnOpenOfTheSameFolderKeepTheFilter() async throws {
+        let session = try await filtered()
+        session.nameFilter = "report"
+        try await session.refresh()
+        #expect(session.nameFilter == "report")
+        try await session.open("/a")
+        #expect(session.nameFilter == "report")
+    }
+
+    @Test func anotherFolderResetsTheFilter() async throws {
+        let session = try await filtered()
+        session.nameFilter = "report"
+        try await session.open("/a/reports")
+        #expect(session.nameFilter.isEmpty)
+
+        session.nameFilter = "x"
+        try await session.up()
+        #expect(session.path == "/a")
+        #expect(session.nameFilter.isEmpty)
+
+        try await session.open("/a/reports")
+        session.nameFilter = "x"
+        try await session.back()
+        #expect(session.path == "/a")
+        #expect(session.nameFilter.isEmpty)
+
+        session.nameFilter = "x"
+        try await session.forward()
+        #expect(session.nameFilter.isEmpty)
+    }
+
+    @Test func aFolderThatFailsToLoadKeepsTheFilterAndTheList() async throws {
+        let factory = FakeConnectionFactory()
+        let denied = RemoteError.permissionDenied(action: .list, path: "/noaccess", user: "tester")
+        factory.fileSystem.setError(.list, "/noaccess", denied)
+        let session = try await filtered(factory)
+        session.nameFilter = "report"
+        await #expect(throws: denied) { try await session.open("/noaccess") }
+        #expect(session.nameFilter == "report")
+        #expect(session.visibleItems.map(\.name) == ["reports", "Report.txt"])
+    }
+
+    @Test func theFilterStaysWhileAnotherFolderLoads() async throws {
+        let factory = FakeConnectionFactory()
+        let session = try await filtered(factory)
+        factory.fileSystem.setDelay(.list, "/a/reports", .milliseconds(300))
+        session.nameFilter = "report"
+        let opening = Task { try? await session.open("/a/reports") }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(session.loadingPath == "/a/reports")
+        #expect(session.nameFilter == "report")
+        await opening.value
+        #expect(session.nameFilter.isEmpty)
+    }
+
+    @Test func clearFilterOnlyWhenTheNameIsHidden() async throws {
+        let session = try await filtered()
+        session.clearFilter(ifItHides: "anything")
+        #expect(session.nameFilter.isEmpty)
+
+        session.nameFilter = "report"
+        session.clearFilter(ifItHides: "Report-final.txt")
+        #expect(session.nameFilter == "report")
+
+        session.clearFilter(ifItHides: "new folder")
+        #expect(session.nameFilter.isEmpty)
+    }
+
+    @Test func tenThousandItemsAreFilteredAndSortedQuickly() async throws {
+        let factory = FakeConnectionFactory()
+        // About one name in ten has an accented letter; the rest are plain ASCII.
+        // Built without NSString, as a listing decoded from the wire is.
+        let items = (0..<10_000).map { i -> RemoteItem in
+            let name = i % 7 == 0
+                ? "dir \(i)"
+                : "file \(i) \(i % 10 == 0 ? "r\u{E9}port" : i % 2 == 0 ? "report" : "data").txt"
+            return RemoteItem(path: "/big/\(name)", name: name, kind: i % 7 == 0 ? .directory : .file, size: 1)
+        }
+        factory.fileSystem.setListing("/big", items)
+        let session = try await filtered(factory)
+        try await session.open("/big")
+        #expect(session.items.count == 10_000)
+
+        let clock = ContinuousClock()
+        for text in ["report", "*port*.txt", "*d?ta*"] {
+            session.nameFilter = text
+            var count = 0
+            let elapsed = clock.measure { count = session.visibleItems.count }
+            print("filter \(text): \(count) of \(session.unfilteredCount) in \(elapsed)")
+            #expect(count > 0)
+            #expect(elapsed < .milliseconds(250))
+        }
+        session.nameFilter = ""
+        var all = 0
+        let elapsed = clock.measure { all = session.visibleItems.count }
+        print("no filter: \(all) in \(elapsed)")
+        #expect(all == 10_000)
+    }
 }
