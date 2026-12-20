@@ -284,6 +284,8 @@ import Testing
     @Test(arguments: [
         RemoteError.authMethodNotOffered(method: .password, offered: ["publickey"]),
         RemoteError.authMethodNotOffered(method: .password, offered: []),
+        // The password was even accepted.
+        RemoteError.nextStepNotSupported(offered: ["publickey"]),
         // A plain-FTP card on a server that takes logins only over TLS: the password is not the problem.
         RemoteError.tlsRequired,
     ])
@@ -313,6 +315,7 @@ import Testing
     @Test(arguments: [
         RemoteError.keyRejected(path: "/keys/id_ed25519", user: "u"),
         RemoteError.authMethodNotOffered(method: .publicKey, offered: ["password"]),
+        RemoteError.nextStepNotSupported(offered: ["publickey"]),
     ])
     func keyRefusedKeepsSavedPassphraseAndDoesNotAsk(_ error: RemoteError) async throws {
         let factory = FakeConnectionFactory()

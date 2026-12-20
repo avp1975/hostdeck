@@ -27,6 +27,8 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// after it as long as the person is not asked anything: each gives the server more time, and
     /// nobody sees a window to cancel.
     static let maxRoundsWithoutQuestions = 16
+    /// A server that goes on within this time after a message did not wait for the person.
+    static let noticeTime: TimeAmount = .seconds(2)
 
     /// A question the person has not answered yet.
     private struct OpenQuestion {
@@ -52,6 +54,8 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         var questionCount = 0
         /// What the server said without asking the person anything; shown with its next question.
         var message = ""
+        /// Runs from a message until the server goes on (see `noticeTime`).
+        var noticeTimer: Scheduled<Void>?
         /// See `maxRoundsWithoutQuestions`.
         var roundsWithoutQuestions = 0
         // Of the running attempt.
@@ -107,6 +111,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
         setWaiting(false)
+        stopNoticeTimer()
         if let question = takeQuestion() {
             // The server gave up on the question before it was answered (its own time limit);
             // asking again would put a new window in place of the one being filled in.
@@ -166,6 +171,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         }
         var message = Self.message([challenge.name, challenge.instruction])
         guard !challenge.prompts.isEmpty else { return acknowledge(message, responsePromise) }
+        stopNoticeTimer()
 
         // Recognised by the server's own text, never by the one shown in its place.
         let (saved, savedIndex) = state.withLock { state -> (String, Int?) in
@@ -211,6 +217,9 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// Answers a round without questions, which only carries `message`. OpenSSH ends every PAM
     /// sign-in with an empty one, which means nothing; with a text it is for the person, who may
     /// have to confirm on another device.
+    ///
+    /// Also answered with nobody there: most messages are mere notices. A server that then waits
+    /// wants somebody, and the attempt ends.
     private func acknowledge(_ message: String, _ responsePromise: EventLoopPromise<[String]>) {
         let rounds = state.withLock { state in
             state.roundsWithoutQuestions += 1
@@ -218,13 +227,34 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
         }
         guard rounds <= Self.maxRoundsWithoutQuestions else { return fail(.answerRefused, responsePromise) }
         if !message.isEmpty {
-            guard questions != nil else { return fail(.signInNeedsAnswer, responsePromise) }
             keep(message)
             state.withLock { $0.plan.noteMessage() }
             setWaiting(true)
+            startNoticeTimer(on: responsePromise.futureResult.eventLoop)
         }
         attempt.allowAtLeast(Self.reactionTime)
         responsePromise.succeed([])
+    }
+
+    private func startNoticeTimer(on eventLoop: EventLoop) {
+        stopNoticeTimer()
+        let timer = eventLoop.scheduleTask(in: Self.noticeTime) { [self] in
+            guard isRunning else { return }
+            if questions == nil {
+                attempt.record(.signInNeedsAnswer)
+            } else {
+                state.withLock { $0.plan.noteLongWait() }
+            }
+        }
+        state.withLock { $0.noticeTimer = timer }
+    }
+
+    private func stopNoticeTimer() {
+        let timer = state.withLock { state in
+            defer { state.noticeTimer = nil }
+            return state.noticeTimer
+        }
+        timer?.cancel()
     }
 
     /// For the next window, if there is one.
@@ -347,6 +377,7 @@ final class SignInDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     /// Nothing is sent or asked from now on. Returns the question to withdraw.
     private func end() -> OpenQuestion? {
         setWaiting(false)
+        stopNoticeTimer()
         return state.withLock { state in
             state.ended = true
             state.savedPassword = nil

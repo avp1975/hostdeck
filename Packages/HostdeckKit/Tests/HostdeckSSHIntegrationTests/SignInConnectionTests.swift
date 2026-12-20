@@ -96,6 +96,40 @@ final class SignInConnectionTests {
         await server.stop()
     }
 
+    /// The server lists keyboard-interactive with nothing behind it.
+    @Test func questionsRefusedUnasked() async throws {
+        let requests = Recorder<SignInServer.Request>()
+        let server = try await SignInServer.start(refusingQuestions: true) {
+            requests.append($0)
+            return $0 == .password("stored") ? .accept : .refuse
+        }
+        let connection = try await open(server).value
+        #expect(!connection.signInNeededAnswer)
+        await connection.close()
+        #expect(await error(open(server, password: "wrong")) == .authFailed)
+        #expect(requests.all == [.none, .password("stored"), .none, .password("wrong")])
+        #expect(asker.asked.count == 0)
+        await server.stop()
+    }
+
+    /// The password by itself, and its refusal says nothing: the server may want a code too.
+    @Test func plainPasswordWithNobodyToAsk() async throws {
+        let server = try await SignInServer.start(refusingQuestions: true) {
+            $0 == .password("stored") ? .accept : .refuse
+        }
+        let connection = try await open(server, canAsk: false).value
+        #expect(!connection.signInNeededAnswer)
+        await connection.close()
+        #expect(await error(open(server, canAsk: false, password: "wrong")) == .signInNeedsAnswer)
+        await server.stop()
+    }
+
+    @Test func nextStepNotSupported() async throws {
+        let server = try await SignInServer.start { $0 == .password("stored") ? .alsoKey : .refuse }
+        #expect(await error(open(server)) == .nextStepNotSupported(offered: ["publickey"]))
+        await server.stop()
+    }
+
     @Test func threeRefusals() async throws {
         let server = try await SignInServer.start(Self.twoSteps)
         let opening = open(server)

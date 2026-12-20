@@ -16,6 +16,8 @@ final class SignInServer: Sendable {
         case refuse
         /// Accepted as one step; a password is wanted next.
         case alsoPassword
+        /// The same with a key.
+        case alsoKey
         case hangUp
         case refuseAndHangUp
         /// No answer at all.
@@ -32,7 +34,9 @@ final class SignInServer: Sendable {
         self.connections = connections
     }
 
-    static func start(_ reply: @escaping @Sendable (Request) -> Reply) async throws -> SignInServer {
+    /// `refusingQuestions`: keyboard-interactive is on the list too, though nothing stands behind it.
+    static func start(refusingQuestions: Bool = false,
+                      _ reply: @escaping @Sendable (Request) -> Reply) async throws -> SignInServer {
         let hostKey = UncheckedBox(NIOSSHPrivateKey(ed25519Key: .init()))
         let connections = Connections()
         let listener = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -40,7 +44,9 @@ final class SignInServer: Sendable {
                 connections.channels.withLock { $0.append(channel) }
                 return channel.eventLoop.makeCompletedFuture {
                     let configuration = SSHServerConfiguration(
-                        hostKeys: [hostKey.value], userAuthDelegate: Authentication(channel: channel, reply: reply))
+                        hostKeys: [hostKey.value], userAuthDelegate: Authentication(
+                            channel: channel, methods: refusingQuestions ? [.password, .publicKey, .keyboardInteractive]
+                                : [.password, .publicKey], reply: reply))
                     try channel.pipeline.syncOperations.addHandler(
                         NIOSSHHandler(role: .server(configuration), allocator: channel.allocator,
                                       inboundChildChannelInitializer: Tunnel.open))
@@ -112,11 +118,13 @@ final class SignInServer: Sendable {
     }
 
     private final class Authentication: NIOSSHServerUserAuthenticationDelegate {
-        let supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods = [.password, .publicKey]
+        let supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods
         private let channel: Channel
         private let reply: @Sendable (Request) -> Reply
 
-        init(channel: Channel, reply: @escaping @Sendable (Request) -> Reply) {
+        init(channel: Channel, methods: NIOSSHAvailableUserAuthenticationMethods,
+             reply: @escaping @Sendable (Request) -> Reply) {
+            supportedAuthenticationMethods = methods
             self.channel = channel
             self.reply = reply
         }
@@ -132,6 +140,7 @@ final class SignInServer: Sendable {
             case .accept: responsePromise.succeed(.success)
             case .refuse: responsePromise.succeed(.failure)
             case .alsoPassword: responsePromise.succeed(.partialSuccess(remainingMethods: .password))
+            case .alsoKey: responsePromise.succeed(.partialSuccess(remainingMethods: .publicKey))
             case .hangUp:
                 channel.closeFuture.whenComplete { _ in responsePromise.succeed(.failure) }
                 channel.close(promise: nil)

@@ -34,6 +34,9 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     /// lists that the SSH library knows (`publickey`, `password`, `hostbased`,
     /// `keyboard-interactive`; empty when it offers only others, such as GSSAPI).
     case authMethodNotOffered(method: LoginMethod, offered: [String])
+    /// The server accepted our login as one of several steps and wants one we do not have.
+    /// `offered`: as above.
+    case nextStepNotSupported(offered: [String])
     /// The server offers publickey but did not accept this key for this user.
     case keyRejected(path: String, user: String)
     /// No SSH agent answers at the socket `path` (`SSHAgentChoice.systemSocketName` when the
@@ -104,6 +107,9 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
         case .authFailed: loc("Incorrect user name or password.")
         case let .authMethodNotOffered(method, offered):
             Self.authMethodMessage(method, offered: offered)
+        case let .nextStepNotSupported(offered):
+            offered.isEmpty ? loc("The server wants one more sign-in step that Hostdeck does not support.")
+                : loc("The server wants one more sign-in step that Hostdeck does not support (\(offered.joined(separator: ", "))).")
         case let .keyRejected(path, user): loc("The server did not accept the key \(path) for user \(user).")
         case let .agentUnavailable(path): loc("The SSH agent is not running at \(path). Choose the agent in Settings → SSH.")
         case .agentPathNotSet: loc("No socket path is set for the SSH agent. Enter it in Settings → SSH.")

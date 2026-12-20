@@ -35,7 +35,19 @@ struct SignInPlanTests {
         #expect(started(.password, [.publicKey, .password, .keyboardInteractive]).1 == .questions)
         #expect(started(.password, [.keyboardInteractive]).1 == .questions)
         // The stored password may be all the server asks for.
-        #expect(started(.password, canAsk: false, [.password, .keyboardInteractive]).1 == .questions)
+        #expect(started(.password, canAsk: false, [.keyboardInteractive]).1 == .questions)
+    }
+
+    /// With nobody to answer a question the password goes the way that asks none.
+    @Test func plainPasswordFirstWithNobodyToAsk() {
+        var (plan, step) = started(.password, canAsk: false, [.password, .keyboardInteractive])
+        #expect(step == .password(typed: false))
+        // A server that wants a code too refuses the right password like a wrong one.
+        #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false)
+            == .fail(.signInNeedsAnswer))
+        (plan, step) = started(.password, canAsk: false, [.password, .publicKey])
+        #expect(step == .password(typed: false))
+        #expect(plan.next(available: [.password, .publicKey], partialSuccess: false) == .fail(.authFailed))
     }
 
     @Test func passwordWithoutQuestions() {
@@ -102,7 +114,7 @@ struct SignInPlanTests {
         #expect(plan.next(available: [.password], partialSuccess: true) == .password(typed: true))
         (plan, _) = started(login, [.publicKey])
         #expect(plan.next(available: [.hostBased], partialSuccess: true)
-            == .fail(.authMethodNotOffered(method: .publicKey, offered: ["hostbased"])))
+            == .fail(.nextStepNotSupported(offered: ["hostbased"])))
     }
 
     @Test func partialSuccessOfAPassword() {
@@ -112,7 +124,12 @@ struct SignInPlanTests {
         #expect(plan.next(available: [.password], partialSuccess: true) == .password(typed: true))
         (plan, _) = started(.password, [.password])
         #expect(plan.next(available: [.publicKey], partialSuccess: true)
-            == .fail(.authMethodNotOffered(method: .password, offered: ["publickey"])))
+            == .fail(.nextStepNotSupported(offered: ["publickey"])))
+        // Questions offered as the second step, with nothing behind them.
+        (plan, _) = started(.password, [.password])
+        _ = plan.next(available: [.keyboardInteractive], partialSuccess: true)
+        #expect(plan.next(available: [.keyboardInteractive], partialSuccess: false)
+            == .fail(.nextStepNotSupported(offered: ["keyboard-interactive"])))
     }
 
     /// The second step's questions refused unasked: the password it also takes is typed, because
@@ -132,6 +149,7 @@ struct SignInPlanTests {
         var (plan, _) = started(.password, [.password, .keyboardInteractive])
         #expect(plan.usesSavedPassword)
         #expect(!plan.isRetry)
+        plan.noteQuestion(answeredByPerson: false)
         plan.noteQuestion(answeredByPerson: true)
         #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .questions)
         #expect(plan.usesSavedPassword)
@@ -182,7 +200,6 @@ struct SignInPlanTests {
         var (plan, _) = started(.password, [.password, .keyboardInteractive])
         plan.noteQuestion(answeredByPerson: false)
         plan.noteMessage()
-        #expect(plan.neededAnswer)
         #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
     }
 
@@ -200,9 +217,113 @@ struct SignInPlanTests {
     /// A refused answer is the reason, not the saved password, which is not sent by another way.
     @Test func noPasswordMethodAfterARefusedAnswer() {
         var (plan, _) = started(.password, [.password, .keyboardInteractive])
+        plan.noteQuestion(answeredByPerson: false)
         plan.noteQuestion(answeredByPerson: true)
         #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .questions)
         #expect(plan.next(available: [.password, .keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
+    }
+
+    // MARK: The saved password as the last resort
+
+    private static var both: NIOSSHAvailableUserAuthenticationMethods { [.password, .keyboardInteractive] }
+
+    /// Three refused answers to questions that did not ask for the saved password.
+    private func unrelatedQuestionsRefused(_ login: SignInPlan.Login = .password) -> (SignInPlan, SignInPlan.Step?) {
+        var (plan, _) = started(login, login == .password ? Self.both : [.publicKey])
+        if login != .password { _ = plan.next(available: Self.both, partialSuccess: true) }
+        var step: SignInPlan.Step?
+        for _ in 1...3 {
+            plan.noteQuestion(answeredByPerson: true)
+            step = plan.next(available: Self.both, partialSuccess: false)
+        }
+        return (plan, step)
+    }
+
+    @Test func savedPasswordIsTriedOnceAfterTheLastRefusedAnswer() {
+        var (plan, step) = unrelatedQuestionsRefused()
+        #expect(step == .password(typed: false))
+        #expect(!plan.isRetry)
+        // What was refused may be anything, so the password is not doubted.
+        #expect(plan.next(available: Self.both, partialSuccess: false) == .fail(.answerRefused))
+    }
+
+    /// The next automatic attempt gets in the same way and needs nobody.
+    @Test func signedInWithTheLastResort() {
+        var (plan, _) = unrelatedQuestionsRefused()
+        #expect(plan.neededAnswer)
+        plan.noteSignedIn()
+        #expect(!plan.neededAnswer)
+        #expect(!plan.savedPasswordRefused)
+        // One of several steps: somebody has to take the next one.
+        (plan, _) = unrelatedQuestionsRefused()
+        #expect(plan.next(available: [.keyboardInteractive], partialSuccess: true) == .questions)
+        plan.noteSignedIn()
+        #expect(plan.neededAnswer)
+    }
+
+    @Test func lastResortWhenTheServerStopsAsking() {
+        var (plan, _) = started(.password, Self.both)
+        plan.noteQuestion(answeredByPerson: true)
+        #expect(plan.next(available: [.password], partialSuccess: false) == .password(typed: false))
+        (plan, _) = started(.password, Self.both)
+        plan.noteQuestion(answeredByPerson: true)
+        _ = plan.next(available: Self.both, partialSuccess: false)
+        #expect(plan.next(available: Self.both, partialSuccess: false) == .password(typed: false))
+        (plan, _) = started(.password, Self.both)
+        plan.noteMessage()
+        #expect(plan.next(available: Self.both, partialSuccess: false) == .password(typed: false))
+        #expect(plan.next(available: Self.both, partialSuccess: false) == .fail(.answerRefused))
+    }
+
+    @Test func noLastResort() {
+        // The person typed the same password.
+        var (plan, _) = started(.password, Self.both)
+        for attempt in 1...3 {
+            plan.noteQuestion(answeredByPerson: true)
+            if attempt == 1 { plan.noteTypedPassword(isSaved: true) }
+            let step = plan.next(available: Self.both, partialSuccess: false)
+            if attempt == 3 { #expect(step == .fail(.answerRefused)) }
+        }
+        // Not offered.
+        (plan, _) = started(.password, [.keyboardInteractive])
+        for _ in 1...2 {
+            plan.noteQuestion(answeredByPerson: true)
+            _ = plan.next(available: [.keyboardInteractive], partialSuccess: false)
+        }
+        plan.noteQuestion(answeredByPerson: true)
+        #expect(plan.next(available: [.keyboardInteractive], partialSuccess: false) == .fail(.answerRefused))
+        // A key login has none.
+        #expect(unrelatedQuestionsRefused(Self.key).1 == .fail(.answerRefused))
+        // The first step was accepted without it; the second is the person's.
+        (plan, _) = started(.password, Self.both)
+        _ = plan.next(available: Self.both, partialSuccess: true)
+        for _ in 1...2 {
+            plan.noteQuestion(answeredByPerson: true)
+            _ = plan.next(available: Self.both, partialSuccess: false)
+        }
+        plan.noteQuestion(answeredByPerson: true)
+        #expect(plan.next(available: Self.both, partialSuccess: false) == .fail(.answerRefused))
+    }
+
+    // MARK: Messages
+
+    /// Only a server that took its time after a message may have waited for the person.
+    @Test func messageNeedsThePersonOnlyWhenTheServerWaits() {
+        var (plan, _) = started(.password, [.keyboardInteractive])
+        plan.noteMessage()
+        #expect(!plan.neededAnswer)
+        plan.noteLongWait()
+        #expect(plan.neededAnswer)
+        plan.noteSignedIn()
+        #expect(plan.neededAnswer)
+    }
+
+    /// Nobody read it; a person may have to.
+    @Test func refusedAfterAMessageWithNobodyToAsk() {
+        var (plan, _) = started(.password, canAsk: false, [.keyboardInteractive])
+        plan.noteQuestion(answeredByPerson: false)
+        plan.noteMessage()
+        #expect(plan.next(available: [.keyboardInteractive], partialSuccess: false) == .fail(.signInNeedsAnswer))
     }
 
     /// A server that locks the account after wrong codes refuses the password it took before.

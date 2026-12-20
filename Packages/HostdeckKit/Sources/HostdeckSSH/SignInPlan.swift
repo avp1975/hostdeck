@@ -6,8 +6,10 @@ import NIOSSH
 ///
 /// The server is first asked which methods it takes (a `none` request, which a server without any
 /// authentication may accept at once). A password login then prefers the server's questions
-/// (keyboard-interactive), which the saved password answers when they ask for it. Whatever the
-/// login, a server that accepts it as one of several steps gets the next one from the person.
+/// (keyboard-interactive), which the saved password answers when they ask for it. If they turn
+/// out to want something else, the saved password still gets its chance by the `password` method;
+/// with nobody to answer, it goes that way at once. Whatever the login, a server that accepts it
+/// as one of several steps gets the next one from the person.
 struct SignInPlan {
     /// How the server's settings say to sign in.
     enum Login: Sendable, Equatable {
@@ -46,13 +48,18 @@ struct SignInPlan {
     private var attempt = Attempt()
     private var refusedAnswers = 0
     private var refusedWithSavedPassword = false
+    /// Sent on this connection, as an answer or by the `password` method.
+    private var savedPasswordSent = false
+    /// The running step is the saved password after everything else was refused.
+    private var isLastResort = false
     /// The login itself was accepted and the server wants more.
     private var passedFirstStep = false
 
     /// The running step repeats one whose answer was refused.
     private(set) var isRetry = false
-    /// A person had to answer something, or was told something by the server that may be a
-    /// request to confirm on another device.
+    /// A person had to answer something, or was told something after which the server waited:
+    /// it may have been a request to confirm on another device. False when the saved password
+    /// alone did it in the end, because it will again.
     private(set) var neededAnswer = false
     /// The server refused the saved password and then accepted another one the person typed. (A
     /// refusal alone does not tell the password from the code asked with it.)
@@ -83,6 +90,7 @@ struct SignInPlan {
         let next = following(step, available: available, partialSuccess: partialSuccess)
         step = next
         attempt = Attempt()
+        if next == .password(typed: false) { savedPasswordSent = true }
         return next
     }
 
@@ -94,17 +102,26 @@ struct SignInPlan {
             neededAnswer = true
         } else {
             attempt.usedSavedPassword = true
+            savedPasswordSent = true
         }
     }
 
     /// One of the person's answers was to a question for the password. `isSaved`: it is the same
     /// as the saved one, which is then as good as used.
     mutating func noteTypedPassword(isSaved: Bool) {
-        if isSaved { attempt.usedSavedPassword = true } else { attempt.typedOtherPassword = true }
+        if isSaved {
+            attempt.usedSavedPassword = true
+            savedPasswordSent = true
+        } else {
+            attempt.typedOtherPassword = true
+        }
     }
 
     /// The server accepted the sign-in.
-    mutating func noteSignedIn() { noteAccepted() }
+    mutating func noteSignedIn() {
+        noteAccepted()
+        if step == .password(typed: false) { neededAnswer = false }
+    }
 
     /// Only the first step is the saved password's.
     private mutating func noteAccepted() {
@@ -113,10 +130,11 @@ struct SignInPlan {
     }
 
     /// The server told the person something without asking anything.
-    mutating func noteMessage() {
-        attempt.toldPerson = true
-        neededAnswer = true
-    }
+    mutating func noteMessage() { attempt.toldPerson = true }
+
+    /// The server took its time after a message, as for a confirmation on another device. After a
+    /// mere notice it goes on at once.
+    mutating func noteLongWait() { neededAnswer = true }
 
     private mutating func following(_ previous: Step?, available: NIOSSHAvailableUserAuthenticationMethods,
                                     partialSuccess: Bool) -> Step {
@@ -134,19 +152,23 @@ struct SignInPlan {
         case .key:
             return .fail(keyRefused)
         case .password(typed: false):
+            if isLastResort { return .fail(.answerRefused) }
+            // A server that wants a code as well refuses the right password just like a wrong one.
+            if !canAsk, available.contains(.keyboardInteractive) { return .fail(.signInNeedsAnswer) }
             return .fail(.authFailed)
         case .password(typed: true):
-            return afterRefusedAnswer(repeating: previous, offered: available.contains(.password))
+            return afterRefusedAnswer(repeating: previous, offered: available.contains(.password), available)
         case .questions:
             if attempt.askedPerson {
-                return afterRefusedAnswer(repeating: previous, offered: available.contains(.keyboardInteractive))
+                return afterRefusedAnswer(repeating: previous, offered: available.contains(.keyboardInteractive),
+                                          available)
             }
             // Nobody typed anything, so asking again would only send another request to a phone;
             // and the password is not what was refused.
-            if attempt.toldPerson { return .fail(.answerRefused) }
+            if attempt.toldPerson { return canAsk ? lastResort(available) : .fail(.signInNeedsAnswer) }
             // After a refused answer the server may have locked the account, so this refusal does
             // not show that the password is wrong.
-            if wasRetry { return .fail(.answerRefused) }
+            if wasRetry { return lastResort(available) }
             if attempt.usedSavedPassword { return .fail(.authFailed) }
             // Offered, yet refused without a question: nothing stands behind it on the server.
             guard available.contains(.password) else { return .fail(notOffered(available)) }
@@ -159,8 +181,10 @@ struct SignInPlan {
     private func firstStep(_ available: NIOSSHAvailableUserAuthenticationMethods) -> Step {
         switch login {
         case .password:
-            if available.contains(.keyboardInteractive) { return .questions }
-            return available.contains(.password) ? .password(typed: false) : .fail(notOffered(available))
+            let takesPassword = available.contains(.password)
+            // With nobody to answer, the way that asks nothing comes first.
+            if available.contains(.keyboardInteractive), canAsk || !takesPassword { return .questions }
+            return takesPassword ? .password(typed: false) : .fail(notOffered(available))
         case .key, .agent:
             return available.contains(.publicKey) ? .key : .fail(notOffered(available))
         }
@@ -178,11 +202,23 @@ struct SignInPlan {
         canAsk ? step : .fail(.signInNeedsAnswer)
     }
 
-    private mutating func afterRefusedAnswer(repeating step: Step, offered: Bool) -> Step {
+    private mutating func afterRefusedAnswer(repeating step: Step, offered: Bool,
+                                             _ available: NIOSSHAvailableUserAuthenticationMethods) -> Step {
         refusedAnswers += 1
-        guard offered, refusedAnswers < Self.maxAttempts else { return .fail(.answerRefused) }
+        guard offered, refusedAnswers < Self.maxAttempts else { return lastResort(available) }
         isRetry = true
         return step
+    }
+
+    /// The server's questions led nowhere. If none of them asked for the saved password, they may
+    /// have been about something else (a one-time password) and the server may still take it by
+    /// itself. Whether a refusal is then about the password cannot be told.
+    private mutating func lastResort(_ available: NIOSSHAvailableUserAuthenticationMethods) -> Step {
+        guard login == .password, !passedFirstStep, !savedPasswordSent, available.contains(.password) else {
+            return .fail(.answerRefused)
+        }
+        isLastResort = true
+        return .password(typed: false)
     }
 
     private var keyRefused: RemoteError {
@@ -196,7 +232,10 @@ struct SignInPlan {
     /// The server does not take this kind of login at all: the saved secret is fine and must
     /// not be deleted or asked again.
     private func notOffered(_ available: NIOSSHAvailableUserAuthenticationMethods) -> RemoteError {
-        .authMethodNotOffered(method: login == .password ? .password : .publicKey, offered: Self.names(available))
+        let offered = Self.names(available)
+        // This kind of login was accepted; it is the next step that is missing.
+        if passedFirstStep { return .nextStepNotSupported(offered: offered) }
+        return .authMethodNotOffered(method: login == .password ? .password : .publicKey, offered: offered)
     }
 
     /// OpenSSH names of the methods NIOSSH reports (it drops the ones it does not know).

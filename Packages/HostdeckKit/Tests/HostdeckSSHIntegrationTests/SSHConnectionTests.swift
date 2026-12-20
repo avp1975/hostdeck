@@ -56,7 +56,14 @@ final class SSHConnectionTests {
     }
 
     @Test func wrongPasswordIsAuthFailed() async {
+        let asker = QuestionAsker()
         await #expect(throws: RemoteError.authFailed) {
+            try await self.open(self.stand.server(),
+                                Credentials(password: "definitely-wrong", questions: asker.questions))
+        }
+        #expect(asker.asked.count == 0)
+        // With nobody to ask, the server's questions stay unseen, so the password is not blamed.
+        await #expect(throws: RemoteError.signInNeedsAnswer) {
             try await self.open(self.stand.server(), Credentials(password: "definitely-wrong"))
         }
     }

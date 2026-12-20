@@ -136,6 +136,8 @@
 "The server did not accept the answer." = "Сервер не прийняв відповідь.";
 "The server closed the connection while waiting for the answer." = "Сервер закрив з’єднання, чекаючи на відповідь.";
 "Signing in needs your answer." = "Для входу потрібна ваша відповідь.";
+"The server wants one more sign-in step that Hostdeck does not support." = "Сервер вимагає ще один крок входу, який Hostdeck не підтримує.";
+"The server wants one more sign-in step that Hostdeck does not support (%@)." = "Сервер вимагає ще один крок входу, який Hostdeck не підтримує (%@).";
 
 /* Search palette */
 "Quick Connect" = "Швидке під’єднання";

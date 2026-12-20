@@ -137,16 +137,17 @@ final class SSHJumpTests {
 
     @Test func jumpAuthFailureNamesJump() async throws {
         let jump = bastion()
+        let wrong = Credentials(password: "definitely-wrong", questions: asker.questions)
         let error = await #expect(throws: RemoteError.self) {
             try await self.open(self.inner(), self.passwordCredentials,
-                                via: [self.hop(jump, Credentials(password: "definitely-wrong"))])
+                                via: [self.hop(jump, wrong)])
         }
         #expect(error == .jumpFailed(name: "bastion", serverID: jump.id, reason: .authFailed))
         #expect(error?.userMessage == "Couldn't connect to the jump server “bastion”: Incorrect user name or password.")
 
         // A wrong password of the target is the target's own error.
         await #expect(throws: RemoteError.authFailed) {
-            try await self.open(self.inner(), Credentials(password: "definitely-wrong"),
+            try await self.open(self.inner(), wrong,
                                 via: [self.hop(jump, self.passwordCredentials)])
         }
         // In a chain the failing link is named, here the second jump server.
@@ -154,7 +155,7 @@ final class SSHJumpTests {
         let target = Server(name: "outer-again", host: "hostdeck-it-sshd", port: stand.innerPort, user: stand.user)
         await #expect(throws: RemoteError.jumpFailed(name: "middle", serverID: second.id, reason: .authFailed)) {
             try await self.open(target, self.passwordCredentials, via: [
-                self.hop(jump, self.passwordCredentials), self.hop(second, Credentials(password: "definitely-wrong")),
+                self.hop(jump, self.passwordCredentials), self.hop(second, wrong),
             ])
         }
     }

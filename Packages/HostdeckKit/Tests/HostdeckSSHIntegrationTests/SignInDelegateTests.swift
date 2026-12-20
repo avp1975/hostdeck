@@ -28,10 +28,12 @@ struct SignInDelegateTests {
         /// The errors answers failed with.
         let errors = Recorder<String>()
         let delegate: SignInDelegate
+        private let canAsk: Bool
 
         init(_ login: SignInPlan.Login = .password, password: String? = "stored", canAsk: Bool = true,
              timeout: Duration = .seconds(15)) {
             attempt = ConnectAttempt(timeout: timeout)
+            self.canAsk = canAsk
             let requests = requests
             let key = NIOSSHPrivateKey(ed25519Key: .init())
             delegate = SignInDelegate(
@@ -98,7 +100,10 @@ struct SignInDelegateTests {
         func startQuestions() async throws {
             try await request()
             if case .password = login {
-                #expect(try await request([.password, .keyboardInteractive]).all == [.questions])
+                // With nobody to ask, the server's questions come first only when it takes nothing else.
+                let methods: NIOSSHAvailableUserAuthenticationMethods = canAsk
+                    ? [.password, .keyboardInteractive] : [.keyboardInteractive]
+                #expect(try await request(methods).all == [.questions])
             } else {
                 #expect(try await request([.publicKey]).all == [.key])
                 #expect(try await request([.keyboardInteractive], partialSuccess: true).all == [.questions])
@@ -356,7 +361,6 @@ struct SignInDelegateTests {
         #expect(try await signIn.challenge(name: "Notice", "Maintenance\u{1B}[2J at noon", []).all == [.sent([])])
         #expect(signIn.asker.waiting.all == [true])
         #expect(signIn.asker.asked.count == 0)
-        #expect(signIn.delegate.neededAnswer)
         let answers = try await signIn.challenge(name: " ", "Enter\u{202E} the code", Self.code)
         #expect(signIn.asker.waiting.all == [true, false])
         try await signIn.asker.answer(["1"])
@@ -367,11 +371,96 @@ struct SignInDelegateTests {
         #expect(signIn.asker.asked.all.map(\.message) == ["Notice\nMaintenance[2J at noon\nEnter the code", ""])
     }
 
+    /// The server waits for something nobody does: the attempt does not wait with it.
     @Test func messageWithNobodyToReadIt() async throws {
         let signIn = SignIn(canAsk: false)
         try await signIn.startQuestions()
-        #expect(try await signIn.challenge("A request was sent to your phone", []).all == [.failed])
+        #expect(try await signIn.challenge("A request was sent to your phone", []).all == [.sent([])])
+        await signIn.loop.advanceTime(by: .milliseconds(1900))
+        #expect(signIn.attempt.failure == nil)
+        await signIn.loop.advanceTime(by: .milliseconds(200))
         #expect(signIn.attempt.failure == .signInNeedsAnswer)
+    }
+
+    /// "Your password will expire in 5 days." on the way in. Nobody is needed for that.
+    @Test(arguments: [true, false])
+    func messageTheServerDoesNotWaitAfter(canAsk: Bool) async throws {
+        let signIn = SignIn(canAsk: canAsk)
+        try await signIn.startQuestions()
+        try await signIn.challenge(Self.password)
+        #expect(try await signIn.challenge("Your password will expire in 5 days.", []).all == [.sent([])])
+        await signIn.loop.advanceTime(by: .milliseconds(1900))
+        try await signIn.signedIn()
+        await signIn.loop.advanceTime(by: .seconds(10))
+        #expect(!signIn.delegate.neededAnswer)
+        #expect(signIn.attempt.failure == nil)
+    }
+
+    /// A request on the phone, confirmed. An empty round in between changes nothing.
+    @Test func messageTheServerWaitsAfter() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        try await signIn.challenge("Enter 42 in the app", [])
+        await signIn.loop.advanceTime(by: .seconds(1))
+        try await signIn.challenge([])
+        await signIn.loop.advanceTime(by: .milliseconds(1100))
+        try await signIn.signedIn()
+        #expect(signIn.delegate.neededAnswer)
+        #expect(signIn.attempt.failure == nil)
+    }
+
+    /// Time that passes after the server went on is not the message's.
+    @Test func waitAfterAMessageEndsWhenTheServerGoesOn() async throws {
+        let signIn = SignIn(canAsk: false)
+        try await signIn.startQuestions()
+        try await signIn.challenge("Notice", [])
+        await signIn.loop.advanceTime(by: .seconds(1))
+        #expect(try await signIn.challenge(Self.password).all == [.sent(["stored"])])
+        await signIn.loop.advanceTime(by: .seconds(10))
+        #expect(signIn.attempt.failure == nil)
+        try await signIn.challenge("Notice", [])
+        try await signIn.connectionEnds()
+        await signIn.loop.advanceTime(by: .seconds(10))
+        #expect(signIn.attempt.failure == nil)
+    }
+
+    // MARK: The saved password as the last resort
+
+    @Test func savedPasswordAfterQuestionsAboutSomethingElse() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        for round in 1...3 {
+            let answers = try await signIn.challenge([("S/Key challenge 97: ", visible: false)])
+            try await signIn.asker.answer(["word"])
+            try await eventually { answers.count == 1 }
+            #expect(try await signIn.request([.password, .keyboardInteractive]).all
+                == [round == 3 ? .password("stored") : .questions])
+        }
+        #expect(signIn.asker.waiting.all.last == false)
+        try await signIn.signedIn()
+        #expect(!signIn.delegate.neededAnswer)
+        #expect(signIn.attempt.failure == nil)
+    }
+
+    @Test func noLastResortAfterCancel() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        let answers = try await signIn.challenge([("S/Key challenge 97: ", visible: false)])
+        try await signIn.asker.answer(nil)
+        try await eventually { answers.all == [.failed] }
+        #expect(try await signIn.request([.password, .keyboardInteractive]).all == [.failed])
+        #expect(signIn.attempt.failure == .cancelled)
+    }
+
+    @Test func noLastResortWhenTheServerGaveUpOnTheQuestion() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        try await signIn.challenge([("S/Key challenge 97: ", visible: false)])
+        try await eventually { signIn.asker.asked.count == 1 }
+        #expect(try await signIn.request([.password, .keyboardInteractive]).all == [.failed])
+        #expect(signIn.attempt.failure == .answerTimedOut)
+        try await signIn.asker.answer(["late"])
+        try await signIn.settle()
     }
 
     @Test func longTextsAreCut() async throws {
