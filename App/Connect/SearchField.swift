@@ -9,6 +9,9 @@ struct SearchField: NSViewRepresentable {
     var placeholder: String
     /// Changing it puts the keyboard focus into the field again.
     var focusRequest = 0
+    /// Told the field once, as it is made, for whoever puts the keyboard into it without waiting
+    /// for a SwiftUI update.
+    var onMake: (NSSearchField) -> Void = { _ in }
     /// Asked when the field appears in a window: whether it takes the keyboard focus then.
     var focusesOnAppear: () -> Bool = { true }
     var onMove: (Int) -> Void = { _ in }
@@ -20,6 +23,9 @@ struct SearchField: NSViewRepresentable {
     /// in every way a field can lose the keyboard, so whoever acts on it is never left with a
     /// stale "yes": another view takes it, another window becomes key, the field is taken away.
     var onFocusChange: ((Bool) -> Void)?
+    /// With the cursor in the field, the keys of the file commands (⌘⌫, ⌘↑, ⌘R …) go to its text
+    /// and never to the main menu, whatever the menu's items are set to at that moment.
+    var keepsFileKeys = false
     /// Tab and Shift-Tab do nothing: the keyboard stays in the field.
     var keepsFocusOnTab = false
     /// Applied to every edit before it reaches `text`; when it changes the text, the field shows
@@ -41,12 +47,14 @@ struct SearchField: NSViewRepresentable {
         let field = AutoFocusSearchField()
         field.focusesOnAppear = focusesOnAppear
         field.onFocusChange = onFocusChange
+        field.keepsFileKeys = keepsFileKeys
         field.placeholderString = placeholder
         field.controlSize = controlSize
         field.font = .systemFont(ofSize: isProminent ? 17 : NSFont.systemFontSize(for: controlSize))
         if isProminent, #available(macOS 26, *) { field.controlSize = .extraLarge }
         field.delegate = context.coordinator
         field.stringValue = text
+        onMake(field)
         return field
     }
 
@@ -55,6 +63,7 @@ struct SearchField: NSViewRepresentable {
         if let field = field as? AutoFocusSearchField {
             field.focusesOnAppear = focusesOnAppear
             field.onFocusChange = onFocusChange
+            field.keepsFileKeys = keepsFileKeys
         }
         if field.stringValue != text { field.stringValue = text }
         if context.coordinator.focusRequest != focusRequest {
@@ -115,10 +124,12 @@ struct SearchField: NSViewRepresentable {
 }
 
 /// Takes the keyboard focus when it appears in a window (unless `focusesOnAppear` says no), and
-/// tells `onFocusChange` when the cursor comes and goes.
+/// tells `onFocusChange` when the cursor comes and goes. With `keepsFileKeys` it takes the keys of
+/// the file commands before the main menu is asked.
 private final class AutoFocusSearchField: NSSearchField {
     var focusesOnAppear: () -> Bool = { true }
     var onFocusChange: ((Bool) -> Void)?
+    var keepsFileKeys = false
     private var reportedFocus = false
     private var firstResponder: NSKeyValueObservation?
 
@@ -130,6 +141,23 @@ private final class AutoFocusSearchField: NSSearchField {
             guard let self, self.window === window, self.focusesOnAppear() else { return }
             window.makeFirstResponder(self)
         }
+    }
+
+    /// The window offers a ⌘-key to its views before the main menu gets it. SwiftUI takes the
+    /// shortcuts off the menu's items a moment after the cursor is here; until then ⌘⌫ would
+    /// still ask to delete the selected files.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if keepsFileKeys, let editor = activeEditor, FileShortcut.matches(event) {
+            editor.keyDown(with: event)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// The field's editor while the keys typed in the window go to it.
+    private var activeEditor: NSText? {
+        guard let window, let editor = currentEditor(), window.firstResponder === editor else { return nil }
+        return editor
     }
 
     /// Follows the window instead of the field's own callbacks: a field taken out of its window,
@@ -161,8 +189,7 @@ private final class AutoFocusSearchField: NSSearchField {
     @objc private func windowResignedKey(_ notification: Notification) { report(false) }
 
     private func reportFocus() {
-        guard let window, window.isKeyWindow, let editor = currentEditor() else { return report(false) }
-        report(window.firstResponder === editor)
+        report(window?.isKeyWindow == true && activeEditor != nil)
     }
 
     private func report(_ focused: Bool) {

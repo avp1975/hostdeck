@@ -66,7 +66,10 @@ struct HostdeckCommands: Commands {
         // keyboard: elsewhere ⌘G and ⌘E stay with the terminal and the table.
         CommandGroup(after: .pasteboard) {
             Divider()
-            Button("Filter Files") { model.filterFiles() }
+            Button("Filter Files") {
+                model.filterFiles()
+                openMainWindow(model, openWindow)
+            }
                 .keyboardShortcut(model.canFilterFiles ? KeyboardShortcut("f") : nil)
                 .disabled(!model.canFilterFiles)
             if let editor = model.quickLooks.keyController {
@@ -190,6 +193,12 @@ struct HostdeckCommands: Commands {
 @MainActor
 private func showPalette(_ model: AppModel, _ openWindow: OpenWindowAction) {
     model.showPalette()
+    openMainWindow(model, openWindow)
+}
+
+/// Opens the main window if it is closed or minimized.
+@MainActor
+private func openMainWindow(_ model: AppModel, _ openWindow: OpenWindowAction) {
     if model.mainWindow?.isVisible != true { openWindow(id: "main") }
 }
 

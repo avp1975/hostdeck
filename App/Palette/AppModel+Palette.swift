@@ -91,6 +91,9 @@ extension AppModel {
         palettePassword = QuickConnectPassword()
         paletteInput = makePaletteInput()
         isPaletteShown = true
+        // The palette's field takes the keyboard a moment later: until then no key may act on
+        // what is behind the palette (↩ would open the selected file).
+        mainWindow?.makeFirstResponder(nil)
     }
 
     private func dismissPalette() {

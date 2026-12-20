@@ -274,10 +274,11 @@ final class AppModel {
             && shownBrowser?.terminalOwnsKeyboard == false
     }
 
+    /// The menu command opens the main window again if it was closed or minimized.
     func filterFiles() {
         guard canFilterFiles else { return }
         // Chosen while the settings window is in front, say: the cursor goes where it is seen.
-        if let mainWindow, !mainWindow.isKeyWindow { mainWindow.makeKeyAndOrderFront(nil) }
+        if let mainWindow, mainWindow.isVisible, !mainWindow.isKeyWindow { mainWindow.makeKeyAndOrderFront(nil) }
         shownBrowser?.focusFilter()
     }
 

@@ -192,12 +192,13 @@ struct FileFilterField: View {
         SearchField(
             text: $session.nameFilter,
             placeholder: String(localized: "Filter"),
-            focusRequest: browser.filterFocusRequest,
-            focusesOnAppear: { false },
+            onMake: { browser.filterField = $0 },
+            focusesOnAppear: { browser.takeFilterFocusOnAppear() },
             onMove: { if $0 > 0 { browser.focusFirstRow() } },
             onSubmit: { _ in browser.focusFirstRow() },
             onCancel: { browser.focusTable() },
             onFocusChange: { browser.filterHasKeyboard = $0 },
+            keepsFileKeys: true,
             controlSize: .small)
             // SwiftUI gives the AppKit control the size of its own environment.
             .controlSize(.small)

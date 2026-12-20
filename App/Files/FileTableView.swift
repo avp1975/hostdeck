@@ -236,6 +236,14 @@ extension FileTableView {
             super.keyDown(with: event)
         }
 
+        /// Behind the palette, until its field has the cursor and keeps these keys itself: the
+        /// main menu may not have lost its shortcuts yet. See `SearchField.keepsFileKeys`.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if coordinator?.browser.isBehindPalette == true, !(window?.firstResponder is NSText),
+               FileShortcut.matches(event) { return true }
+            return super.performKeyEquivalent(with: event)
+        }
+
         override func mouseDown(with event: NSEvent) {
             cancelPendingRename()
             let point = convert(event.locationInWindow, from: nil)
@@ -256,7 +264,7 @@ extension FileTableView {
             else { return }
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.selectedRowIndexes == IndexSet(integer: row) else { return }
-                self.coordinator?.browser.beginRename()
+                self.coordinator?.renameClickedRow(row)
             }
             pendingRename = work
             DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
@@ -266,6 +274,30 @@ extension FileTableView {
             pendingRename?.cancel()
             pendingRename = nil
         }
+
+        // A click waits for its rename only while the keys go to the table. Once they go to the
+        // filter field, the palette, another tab or window, a name field that opens would take
+        // them, and what is typed there would become the file's name.
+
+        override func resignFirstResponder() -> Bool {
+            let resigns = super.resignFirstResponder()
+            if resigns { cancelPendingRename() }
+            return resigns
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            cancelPendingRename()
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            if let newWindow {
+                center.addObserver(
+                    self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification,
+                    object: newWindow)
+            }
+        }
+
+        @objc private func windowResignedKey(_ notification: Notification) { cancelPendingRename() }
     }
 }
 
@@ -407,10 +439,10 @@ extension FileTableView {
         }
 
         private func pushSelection() {
-            guard let table, let folder = shown?.path else { return }
+            guard let table, let shown else { return }
             let items = table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
             appliedSelection = Set(items.map(\.id))
-            browser.setSelection(items, in: folder, filter: shown?.nameFilter)
+            browser.setSelection(items, in: shown.path, filter: shown.nameFilter)
         }
 
         /// The filter field hands the keyboard over: the first row is selected. With no rows
@@ -661,6 +693,13 @@ extension FileTableView {
         }
 
         // MARK: Inline rename
+
+        /// The second click of a slow double click on a name. Opened at once, not through
+        /// `pendingEdit`: the keyboard could move elsewhere before that is seen.
+        func renameClickedRow(_ row: Int) {
+            guard browser.canRename, rows.indices.contains(row) else { return }
+            beginEditing(rows[row].id)
+        }
 
         private func beginEditing(_ id: String) {
             guard editing == nil, let table, browser.session.state == .connected,

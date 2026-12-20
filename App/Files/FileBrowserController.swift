@@ -27,9 +27,9 @@ final class FileBrowserController {
     /// Selected items, in table order, and the folder they were selected in.
     private var selection: [RemoteItem] = []
     private var selectionFolder = ""
-    /// The filter text the selected rows were shown under; nil: not known, they may not match it.
-    /// It only saves narrowing them again, so a change of it alone is nothing to observe.
-    @ObservationIgnored private var selectionFilter: String?
+    /// The filter text the selected rows were shown under. It only saves narrowing them again, so
+    /// a change of it alone is nothing to observe.
+    @ObservationIgnored private var selectionFilter = ""
     /// The selection narrowed to the rows shown under `filter`. The menus, the toolbar and the
     /// status line ask for it dozens of times before the table has reloaded.
     @ObservationIgnored private var narrowed: (filter: String, items: [RemoteItem])?
@@ -40,8 +40,6 @@ final class FileBrowserController {
     /// The cursor is in the filter field: the file commands stay on, but their shortcuts are
     /// off, so ⌘⌫, ⌘↑ … edit the text there and never act on the files.
     var filterHasKeyboard = false
-    /// Bumped to put the cursor into the filter field.
-    private(set) var filterFocusRequest = 0
     /// Waiting for "Delete" / "Cancel".
     private(set) var pendingDelete: DeleteRequest?
     /// Bumped to make the table reload its rows (e.g. to show the old name after a failed rename).
@@ -85,14 +83,22 @@ final class FileBrowserController {
     }
     var selectedIDs: Set<String> { Set(selectedItems.map(\.id)) }
 
-    /// Called by the table with the rows it shows for `folder` under `filter`.
-    func setSelection(_ items: [RemoteItem], in folder: String, filter: String? = nil) {
+    /// `items` are rows shown for `folder` under `filter`.
+    func setSelection(_ items: [RemoteItem], in folder: String, filter: String) {
         selectionFilter = filter
         narrowed = nil
         // The table reports after every reload, mostly the rows it had: setting them again would
         // have the whole panel drawn twice for each letter typed into the filter.
         if selection != items { selection = items }
         if selectionFolder != folder { selectionFolder = folder }
+    }
+
+    /// Selects an item just made or renamed, unless it is out of sight. Returns whether it is shown.
+    @discardableResult
+    private func selectIfShown(_ item: RemoteItem) -> Bool {
+        let isShown = session.visibleItems.contains { $0.id == item.id }
+        setSelection(isShown ? [item] : [], in: session.path, filter: session.nameFilter)
+        return isShown
     }
 
     private var single: RemoteItem? {
@@ -137,6 +143,9 @@ final class FileBrowserController {
         session.terminalVisible && (session.terminalMaximized || session.terminalFocused)
     }
 
+    /// The search palette is over the files.
+    var isBehindPalette: Bool { model?.isPaletteShown ?? false }
+
     /// The table view, so focus can come back to it (e.g. when the terminal is hidden).
     @ObservationIgnored weak var tableView: NSTableView?
 
@@ -151,9 +160,24 @@ final class FileBrowserController {
         (tableView as? FileTableView.FileTable)?.coordinator?.focusFirstRow()
     }
 
-    /// "Filter Files": the cursor goes into the filter field, with its text selected.
+    /// The field of the path line, so that ⌘F can put the cursor there at once.
+    @ObservationIgnored weak var filterField: NSSearchField?
+    /// ⌘F came while the field was not on screen: it takes the cursor as it appears.
+    @ObservationIgnored private var focusesFilterOnAppear = false
+
+    /// "Filter Files": the cursor goes into the filter field, with its text selected. Not a
+    /// moment later, through a SwiftUI update: the keys typed next would still go to the table.
     func focusFilter() {
-        filterFocusRequest += 1
+        if let filterField, let window = filterField.window {
+            window.makeFirstResponder(filterField)
+        } else {
+            focusesFilterOnAppear = true
+        }
+    }
+
+    func takeFilterFocusOnAppear() -> Bool {
+        defer { focusesFilterOnAppear = false }
+        return focusesFilterOnAppear
     }
 
     // MARK: Navigation
@@ -263,20 +287,16 @@ final class FileBrowserController {
 
     // MARK: Operations
 
-    /// ⇧⌘N: "New Folder" ("New Folder 2", …), then its name is edited in place. A name filter is
-    /// cleared: it would hide the new row, now or as soon as it has its real name.
+    /// ⇧⌘N: "New Folder" ("New Folder 2", …), then its name is edited in place.
     func newFolder() {
         guard canOperate else { return }
         let folder = session.path
+        let filter = session.nameFilter
         let name = UniqueName.next(for: String(localized: "New Folder"), existing: Set(session.items.map(\.name)))
         Task {
             do throws(RemoteError) {
                 try await session.mkdir(name)
-                let id = RemotePath.join(folder, name)
-                guard session.path == folder, let created = session.items.first(where: { $0.id == id }) else { return }
-                session.nameFilter = ""
-                setSelection([created], in: folder)
-                pendingEdit = id
+                editNameOfCreated(name, in: folder, filterBefore: filter)
             } catch {
                 report(error, String(localized: "Could not create the folder"))
             }
@@ -288,19 +308,26 @@ final class FileBrowserController {
     func newFile() {
         guard canOperate else { return }
         let folder = session.path
+        let filter = session.nameFilter
         let name = UniqueName.next(for: "untitled.txt", existing: Set(session.items.map(\.name)))
         Task {
             do throws(RemoteError) {
                 try await session.createFile(name)
-                let id = RemotePath.join(folder, name)
-                guard session.path == folder, let created = session.items.first(where: { $0.id == id }) else { return }
-                session.nameFilter = ""
-                setSelection([created], in: folder)
-                pendingEdit = id
+                editNameOfCreated(name, in: folder, filterBefore: filter)
             } catch {
                 report(error, String(localized: "Could not create the file"))
             }
         }
+    }
+
+    /// Selects the item just made and opens its name for editing. The name filter it was made
+    /// under is cleared: it would hide the new row, now or as soon as it has its real name. Text
+    /// typed while the server was answering stays, unless it hides the row.
+    private func editNameOfCreated(_ name: String, in folder: String, filterBefore filter: String) {
+        let id = RemotePath.join(folder, name)
+        guard session.path == folder, let created = session.items.first(where: { $0.id == id }) else { return }
+        if session.nameFilter == filter { session.nameFilter = "" } else { session.clearFilter(ifItHides: name) }
+        if selectIfShown(created) { pendingEdit = id }
     }
 
     func beginRename() {
@@ -330,7 +357,7 @@ final class FileBrowserController {
                 if session.path == folder, let renamed = session.items.first(where: { $0.id == id }) {
                     // Text typed into the filter while the server was answering stays.
                     if session.nameFilter == filter { session.clearFilter(ifItHides: name) }
-                    setSelection([renamed], in: folder)
+                    selectIfShown(renamed)
                 }
             } catch {
                 reloadRequest += 1

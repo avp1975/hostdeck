@@ -29,7 +29,9 @@ struct SnippetPicker: View {
         VStack(spacing: 0) {
             SearchField(
                 text: $query, placeholder: String(localized: "Search Snippets"),
-                onMove: moveSelection, onSubmit: { _ in choose(selection) }, onCancel: close)
+                onMove: moveSelection, onSubmit: { _ in choose(selection) }, onCancel: close,
+                // The files stay selected behind the list.
+                keepsFileKeys: true)
                 .padding(10)
             Divider()
             List(matches, selection: $selection) { snippet in
