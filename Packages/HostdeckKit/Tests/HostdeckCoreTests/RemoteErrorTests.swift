@@ -47,7 +47,7 @@ struct RemoteErrorTests {
         #expect(RemoteError.authMethodNotOffered(method: .publicKey, offered: ["password", "hostbased"]).userMessage
             == "The server does not accept key login (it offers: password, hostbased).")
         #expect(RemoteError.authMethodNotOffered(method: .password, offered: []).userMessage
-            == "The server does not accept password login (it offers: only methods Hostdeck does not support yet, such as keyboard-interactive).")
+            == "The server does not accept password login (it offers: only methods Hostdeck does not support yet, such as GSSAPI).")
         #expect(RemoteError.keyRejected(path: "~/.ssh/id_ed25519", user: "deploy").userMessage
             == "The server did not accept the key ~/.ssh/id_ed25519 for user deploy.")
         #expect(RemoteError.connectionReset.userMessage == "The server closed the connection.")

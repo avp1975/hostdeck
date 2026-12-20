@@ -188,7 +188,7 @@ public enum KeyLoader {
     }
 }
 
-/// Offers one private key once; a second request means the server rejected it.
+/// Offers one private key, once (`SignInDelegate` deals with the server's answer).
 final class SingleKeyOffer: NIOSSHClientUserAuthenticationDelegate, Sendable {
     private let user: String
     private let key: UncheckedSendable<NIOSSHPrivateKey>

@@ -98,7 +98,7 @@
 "issued by an unknown certificate authority" = "виданий невідомим центром сертифікації";
 "issued to a different name: %@" = "виданий на інше ім’я: %@";
 "not valid until %@" = "недійсний до %@";
-"only methods Hostdeck does not support yet, such as keyboard-interactive" = "лише методи, які Hostdeck поки не підтримує, як-от keyboard-interactive";
+"only methods Hostdeck does not support yet, such as GSSAPI" = "лише методи, які Hostdeck поки не підтримує, як-от GSSAPI";
 "self-signed" = "самопідписаний";
 "“%@” — %@:%@" = "«%@» — %@:%@";
 "Today at %@" = "Сьогодні, %@";

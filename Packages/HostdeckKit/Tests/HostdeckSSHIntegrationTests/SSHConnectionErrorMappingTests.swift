@@ -50,30 +50,41 @@ struct SSHConnectionErrorMappingTests {
         #expect(error?.userMessage == "The server closed the connection.")
     }
 
-    // MARK: Which login refusal (NIOSSH's second request lists what the server still offers)
+    // MARK: Which login refusal (a refusal lists what the server still offers)
+
+    /// The error after the server answered the `none` request with `methods`, and then refused
+    /// the login if there was one to try.
+    private func refusal(of login: SignInPlan.Login, available methods: NIOSSHAvailableUserAuthenticationMethods) -> RemoteError? {
+        var plan = SignInPlan(login: login, canAsk: false)
+        for _ in 0..<4 {
+            if case .fail(let error) = plan.next(available: methods, partialSuccess: false) { return error }
+        }
+        return nil
+    }
 
     @Test func passwordRefusedWhilePasswordIsOfferedIsAuthFailed() {
-        #expect(DeferredAuthentication.refusal(of: .password, available: [.password, .publicKey]) == .authFailed)
+        #expect(refusal(of: .password, available: [.password, .publicKey]) == .authFailed)
     }
 
     @Test func passwordNotOfferedIsAuthMethodNotOffered() {
-        #expect(DeferredAuthentication.refusal(of: .password, available: [.publicKey])
+        #expect(refusal(of: .password, available: [.publicKey])
             == .authMethodNotOffered(method: .password, offered: ["publickey"]))
-        // keyboard-interactive only: NIOSSH reports no method it knows.
-        let error = DeferredAuthentication.refusal(of: .password, available: [])
+        // Only methods NIOSSH does not know.
+        let error = refusal(of: .password, available: [])
         #expect(error == .authMethodNotOffered(method: .password, offered: []))
-        #expect(error.userMessage.hasPrefix("The server does not accept password login"))
+        #expect(error?.userMessage.hasPrefix("The server does not accept password login") == true)
     }
 
     @Test func keyRefusedWhilePublicKeyIsOfferedIsKeyRejected() {
-        #expect(DeferredAuthentication.refusal(of: .key(path: "/k/id", user: "deploy"), available: [.publicKey, .password])
+        #expect(refusal(of: .key(path: "/k/id", user: "deploy"), available: [.publicKey, .password])
             == .keyRejected(path: "/k/id", user: "deploy"))
     }
 
     @Test func publicKeyNotOfferedIsAuthMethodNotOffered() {
-        let error = DeferredAuthentication.refusal(of: .key(path: "/k/id", user: "u"), available: [.password, .hostBased])
-        #expect(error == .authMethodNotOffered(method: .publicKey, offered: ["password", "hostbased"]))
-        #expect(error.userMessage == "The server does not accept key login (it offers: password, hostbased).")
+        let error = refusal(of: .key(path: "/k/id", user: "u"), available: [.password, .hostBased, .keyboardInteractive])
+        #expect(error == .authMethodNotOffered(method: .publicKey, offered: ["password", "hostbased", "keyboard-interactive"]))
+        #expect(error?.userMessage
+            == "The server does not accept key login (it offers: password, hostbased, keyboard-interactive).")
     }
 
     @Test func greetingDetection() {

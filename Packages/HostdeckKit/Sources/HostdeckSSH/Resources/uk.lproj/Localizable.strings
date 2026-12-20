@@ -1,5 +1,6 @@
 "%@ is already being read." = "%@ уже читається.";
 "%@ is already being written." = "%@ уже записується.";
+"Answer" = "Відповідь";
 "Could not agree on SSH encryption algorithms with the server." = "Не вдалося узгодити із сервером алгоритми шифрування SSH.";
 "Could not connect to the server." = "Не вдалося під’єднатися до сервера.";
 "Could not open the terminal." = "Не вдалося відкрити термінал.";
@@ -7,6 +8,7 @@
 "Could not parse the key file." = "Не вдалося розібрати файл ключа.";
 "Could not save the server key to known_hosts: %@" = "Не вдалося зберегти ключ сервера в known_hosts: %@";
 "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>." = "Зашифровані ключі PEM не підтримуються. Перетворіть ключ: ssh-keygen -p -f <файл>.";
+"Password" = "Пароль";
 "SFTP error (%@)." = "Помилка SFTP (%@).";
 "SFTP error (%@): %@." = "Помилка SFTP (%@): %@.";
 "The ECDSA curve %@ is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521." = "Крива ECDSA %@ не підтримується. Використайте ed25519, RSA або ECDSA з кривою nistp256, nistp384 чи nistp521.";

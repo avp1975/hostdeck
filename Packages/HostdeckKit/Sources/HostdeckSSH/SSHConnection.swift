@@ -33,6 +33,8 @@ public final class SSHConnection: RemoteConnection {
     let dedicatedLoop: DedicatedEventLoop?
     /// The jump servers' connections this one runs through, outermost first.
     let jumps: [SSHConnection]
+    /// This server's or a jump server's sign-in needed the person (see `SignInPlan.neededAnswer`).
+    public let signInNeededAnswer: Bool
 
     private struct State {
         var closedByUs = false
@@ -52,13 +54,14 @@ public final class SSHConnection: RemoteConnection {
     var eventLoop: EventLoop { channel.eventLoop }
 
     private init(server: Server, channel: Channel, client: SSHClient, activity: ServerActivity,
-                 dedicatedLoop: DedicatedEventLoop?, jumps: [SSHConnection]) {
+                 dedicatedLoop: DedicatedEventLoop?, jumps: [SSHConnection], neededAnswer: Bool) {
         self.activity = activity
         self.server = server
         self.channel = channel
         self.clientBox = UncheckedSendable(client)
         self.dedicatedLoop = dedicatedLoop
         self.jumps = jumps
+        signInNeededAnswer = neededAnswer || jumps.contains { $0.signInNeededAnswer }
         channel.closeFuture.whenComplete { [weak self] _ in self?.channelClosed() }
         // A jump server's connection lost: this one is lost with it.
         for jump in jumps {
@@ -75,8 +78,10 @@ public final class SSHConnection: RemoteConnection {
     /// Connects and authenticates, through `jumps` (outermost first) when there are any. For each
     /// server `timeout` covers connecting, key exchange, host key check and authentication, but
     /// not the time its `decide` spends waiting for the user, nor the SSH agent's wait for the
-    /// user to confirm the signature (bounded by `AgentLogin.signTimeout`). A jump server's
-    /// failure is `.jumpFailed` naming it.
+    /// user to confirm the signature (bounded by `AgentLogin.signTimeout`), nor the time the user
+    /// takes to answer the server's questions (`Credentials.questions`, each server's own); after
+    /// an answer the server has at least `SignInDelegate.reactionTime`. A jump server's failure
+    /// is `.jumpFailed` naming it.
     public static func open(
         server: Server,
         credentials: Credentials,
@@ -157,8 +162,8 @@ public final class SSHConnection: RemoteConnection {
         let attempt = ConnectAttempt(timeout: timeout, dedicatedLoop: dedicatedLoop)
         let validator = HostKeyValidator(host: server.host, port: server.port, knownHosts: knownHosts,
                                          decide: link.decide, attempt: attempt)
-        let auth = DeferredAuthentication(login: login.login, makeMethod: { login.method(attempt) },
-                                          attempt: attempt, authAttempted: authAttempted)
+        let signIn = SignInDelegate(user: server.user, login: login, questions: link.credentials.questions,
+                                    attempt: attempt, authAttempted: authAttempted)
 
         let watchdog = Task { await attempt.runWatchdog() }
         defer { watchdog.cancel() }
@@ -170,7 +175,7 @@ public final class SSHConnection: RemoteConnection {
                 } else {
                     try await tcpChannel(to: server, timeout: timeout, attempt: attempt)
                 }
-                return try await handshake(server: server, on: channel, auth: auth, validator: validator,
+                return try await handshake(server: server, on: channel, signIn: signIn, validator: validator,
                                            attempt: attempt, jumps: jumps)
             } onCancel: {
                 attempt.record(.cancelled)
@@ -178,7 +183,7 @@ public final class SSHConnection: RemoteConnection {
         } catch {
             attempt.abort()  // closes the channel if it is still open
             if let reason = attempt.failure { throw reason }
-            throw map(error, host: server.host, attempt: attempt, login: login.login)
+            throw map(error, host: server.host, attempt: attempt)
         }
     }
 
@@ -249,7 +254,7 @@ public final class SSHConnection: RemoteConnection {
     /// The SSH handshake on a connected `channel` (TCP, or a channel of a jump server) whose
     /// reads are off: host key check, sign-in, then reads on.
     private static func handshake(
-        server: Server, on channel: Channel, auth: DeferredAuthentication, validator: HostKeyValidator,
+        server: Server, on channel: Channel, signIn: SignInDelegate, validator: HostKeyValidator,
         attempt: ConnectAttempt, jumps: [SSHConnection]
     ) async throws -> SSHConnection {
         // Raw bytes from the server, before decryption: any of them shows the link is alive.
@@ -259,14 +264,17 @@ public final class SSHConnection: RemoteConnection {
         try await channel.pipeline.addHandler(GreetingSniffer(attempt: attempt)).get()
 
         let authenticated = channel.eventLoop.makePromise(of: Void.self)
-        channel.closeFuture.whenComplete { _ in authenticated.fail(ConnectionClosedEarly()) }
+        channel.closeFuture.whenComplete { _ in
+            signIn.connectionEnded(by: nil)  // first: it may know the reason
+            authenticated.fail(ConnectionClosedEarly())
+        }
 
         // Citadel's `connect(on:)` adds its handlers with `syncOperations`, which must run on the
         // channel's event loop; the executor preference puts this call there.
         let client = try await withTaskExecutorPreference(EventLoopTaskExecutor(channel.eventLoop)) {
             try await SSHClient.connect(
                 on: channel,
-                authenticationMethod: .custom(auth),
+                authenticationMethod: .custom(signIn),
                 hostKeyValidator: .custom(validator),
                 protocolOptions: [])
         }
@@ -274,7 +282,7 @@ public final class SSHConnection: RemoteConnection {
         try await channel.eventLoop.submit {
             let sshHandler = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
             try channel.pipeline.syncOperations.addHandler(
-                ConnectionObserver(authenticated: authenticated), position: .after(sshHandler))
+                ConnectionObserver(authenticated: authenticated, signIn: signIn), position: .after(sshHandler))
         }.get()
         try await channel.setOption(ChannelOptions.autoRead, value: true).get()
         // A jump server's channel does not start reading when autoRead is turned on.
@@ -283,31 +291,16 @@ public final class SSHConnection: RemoteConnection {
         try await authenticated.futureResult.get()
         guard attempt.finish() else { throw ChannelError.alreadyClosed }  // e.g. timed out just now
         return SSHConnection(server: server, channel: channel, client: client, activity: activity,
-                             dedicatedLoop: attempt.dedicatedLoop, jumps: jumps)
+                             dedicatedLoop: attempt.dedicatedLoop, jumps: jumps, neededAnswer: signIn.neededAnswer)
     }
 
-    /// Never puts a Swift type name into the message.
-    static func map(_ error: Error, host: String, attempt: ConnectAttempt,
-                    login: DeferredAuthentication.Login) -> RemoteError {
+    /// For failures without a recorded reason (`ConnectAttempt.failure`): those of the host key
+    /// check and the sign-in have one. Never puts a Swift type name into the message.
+    static func map(_ error: Error, host: String, attempt: ConnectAttempt) -> RemoteError {
         if let error = error as? RemoteError { return error }
         // Whatever failed, a server that greeted with something else is not an SSH server.
         if attempt.receivedNonSSHGreeting { return .notSSH }
         switch error {
-        case SSHClientError.allAuthenticationOptionsFailed:
-            // Citadel's method wrapper hands our delegate to NIOSSH once and answers the second
-            // request itself with this error, so `DeferredAuthentication` never sees the refusal
-            // (and its `refusal(of:available:)` is not reached). A refused key is `keyRejected`.
-            switch login {
-            case let .key(path, user): return .keyRejected(path: path, user: user)
-            case let .agent(name, user): return .agentKeyRejected(name: name, user: user)
-            case .password: return .authFailed
-            }
-        case SSHClientError.unsupportedHostBasedAuthentication:
-            return .authFailed
-        case SSHClientError.unsupportedPasswordAuthentication:
-            return .authMethodNotOffered(method: .password, offered: [])
-        case SSHClientError.unsupportedPrivateKeyAuthentication:
-            return .authMethodNotOffered(method: .publicKey, offered: [])
         case is NIOConnectionError:
             return .hostUnreachable(host)
         case ChannelError.connectTimeout:
@@ -522,9 +515,12 @@ struct WeakForwarder: Sendable {
 
 /// How one server of a chain signs in: key files read and decrypted, the agent's key looked up.
 struct LinkLogin {
-    let login: DeferredAuthentication.Login
-    /// The method offered, made when NIOSSH asks (after the host key was accepted).
-    let method: (ConnectAttempt) -> SSHAuthenticationMethod
+    let login: SignInPlan.Login
+    /// The password saved or typed before connecting; nil for a sign-in by key.
+    let password: String?
+    /// Offers the key, made when the server takes keys (after the host key was accepted); nil
+    /// for a sign-in by password.
+    let key: ((ConnectAttempt) -> SSHAuthenticationMethod)?
 
     /// `loop` is the chain's own event loop; there is one whenever a server signs in with the agent.
     static func prepare(_ server: Server, _ credentials: Credentials,
@@ -532,18 +528,17 @@ struct LinkLogin {
         let user = server.user
         switch server.auth {
         case .password:
-            let password = credentials.password ?? ""
-            return LinkLogin(login: .password, method: { _ in .passwordBased(username: user, password: password) })
+            return LinkLogin(login: .password, password: credentials.password, key: nil)
         case .keyFile(let path):
             let method = try KeyLoader.authMethod(user: user, keyPath: path, passphrase: credentials.passphrase)
-            return LinkLogin(login: .key(path: path, user: user), method: { _ in method })
+            return LinkLogin(login: .key(path: path, user: user), password: nil, key: { _ in method })
         case .agent(let publicKey):
             guard let loop else { preconditionFailure("a chain with an agent sign-in has its own event loop") }
             let agentLogin = try await AgentLogin.lookUp(
                 socketPath: credentials.agentSocketPath, publicKey: publicKey, on: loop.eventLoop)
             return LinkLogin(
-                login: .agent(keyName: agentLogin.key.displayName, user: user),
-                method: { attempt in .custom(SingleKeyOffer(user: user, key: agentLogin.privateKey(attempt: attempt))) })
+                login: .agent(keyName: agentLogin.key.displayName, user: user), password: nil,
+                key: { attempt in .custom(SingleKeyOffer(user: user, key: agentLogin.privateKey(attempt: attempt))) })
         }
     }
 }
@@ -691,84 +686,6 @@ final class EventLoopTaskExecutor: TaskExecutor {
     }
 }
 
-/// Calls the real authentication method only when NIOSSH asks for it, which happens after the
-/// host key was accepted; reports the first attempt.
-///
-/// We offer exactly one method (a password or one key). NIOSSH asks first with every method
-/// assumed available; being asked again means the server refused the offer, and the methods it
-/// now lists tell why (`refusal`): the credentials were wrong, or the server does not take this
-/// kind of login at all — then the saved secret is fine and must not be deleted or asked again.
-final class DeferredAuthentication: NIOSSHClientUserAuthenticationDelegate, Sendable {
-    enum Login: Sendable, Equatable {
-        case password
-        case key(path: String, user: String)
-        /// `keyName`: the agent key's display name.
-        case agent(keyName: String, user: String)
-    }
-
-    private let login: Login
-    private let makeMethod: UncheckedSendable<() -> SSHAuthenticationMethod>
-    private let attempt: ConnectAttempt
-    private let authAttempted: (@Sendable () -> Void)?
-    private let method = Mutex<UncheckedSendable<SSHAuthenticationMethod>?>(nil)
-
-    init(login: Login, makeMethod: @escaping () -> SSHAuthenticationMethod, attempt: ConnectAttempt,
-         authAttempted: (@Sendable () -> Void)?) {
-        self.login = login
-        self.makeMethod = UncheckedSendable(makeMethod)
-        self.attempt = attempt
-        self.authAttempted = authAttempted
-    }
-
-    /// Why our single offer failed, given the methods the server lists after refusing it.
-    static func refusal(of login: Login, available: NIOSSHAvailableUserAuthenticationMethods) -> RemoteError {
-        switch login {
-        case .password:
-            available.contains(.password)
-                ? .authFailed
-                : .authMethodNotOffered(method: .password, offered: names(available))
-        case let .key(path, user):
-            available.contains(.publicKey)
-                ? .keyRejected(path: path, user: user)
-                : .authMethodNotOffered(method: .publicKey, offered: names(available))
-        case let .agent(name, user):
-            available.contains(.publicKey)
-                ? .agentKeyRejected(name: name, user: user)
-                : .authMethodNotOffered(method: .publicKey, offered: names(available))
-        }
-    }
-
-    /// OpenSSH names of the methods NIOSSH reports (it drops the ones it does not know, such as
-    /// keyboard-interactive).
-    static func names(_ methods: NIOSSHAvailableUserAuthenticationMethods) -> [String] {
-        [(NIOSSHAvailableUserAuthenticationMethods.publicKey, "publickey"), (.password, "password"), (.hostBased, "hostbased")]
-            .filter { methods.contains($0.0) }
-            .map(\.1)
-    }
-
-    func nextAuthenticationType(
-        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
-        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
-    ) {
-        let (inner, first) = method.withLock { box -> (SSHAuthenticationMethod, Bool) in
-            if let existing = box { return (existing.value, false) }
-            let created = makeMethod.value()
-            box = UncheckedSendable(created)
-            return (created, true)
-        }
-        guard first else {
-            // Asked again: the previous offer was refused. Record the precise reason (the
-            // attempt then fails with it) instead of a generic "all methods failed".
-            attempt.markAuthRejected()
-            attempt.record(Self.refusal(of: login, available: availableMethods))
-            nextChallengePromise.fail(SSHClientError.allAuthenticationOptionsFailed)
-            return
-        }
-        authAttempted?()
-        inner.nextAuthenticationType(availableMethods: availableMethods, nextChallengePromise: nextChallengePromise)
-    }
-}
-
 /// First in the pipeline while connecting: shows the server's first bytes to `ConnectAttempt`,
 /// so that a non-SSH service (HTTP on port 80…) is reported as such, then removes itself once
 /// the SSH version line was seen.
@@ -792,24 +709,30 @@ final class GreetingSniffer: ChannelInboundHandler, RemovableChannelHandler, Sen
 }
 
 /// Sits right after `NIOSSHHandler`: completes `authenticated` on success, fails it on the first
-/// error before that, and closes the connection on any SSH-level error.
+/// error before that, and closes the connection on any SSH-level error. The sign-in is told
+/// first, so that its questions are withdrawn and its reason is recorded by the time `open` sees
+/// the result.
 final class ConnectionObserver: ChannelInboundHandler, Sendable {
     typealias InboundIn = Any
 
     private let authenticated: EventLoopPromise<Void>
+    private let signIn: SignInDelegate
 
-    init(authenticated: EventLoopPromise<Void>) {
+    init(authenticated: EventLoopPromise<Void>, signIn: SignInDelegate) {
         self.authenticated = authenticated
+        self.signIn = signIn
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if event is UserAuthSuccessEvent {
+            signIn.signedIn()
             authenticated.succeed(())
         }
         context.fireUserInboundEventTriggered(event)
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        signIn.connectionEnded(by: error)
         authenticated.fail(error)
         context.fireErrorCaught(error)
         context.close(promise: nil)

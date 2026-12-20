@@ -102,9 +102,9 @@ extension HostKey {
     }
 }
 
-/// Shared state of one `SSHConnection.open` call: the definitive failure reason, the channel to
-/// close on failure, the pending host-key decision and the timeout budget, which is paused
-/// while the user decides about the host key.
+/// Shared state of the sign-in to one server: the definitive failure reason, the channel to
+/// close on failure, the pending decision of the user (about the host key, then the answers to
+/// the server's questions) and the timeout budget, which is paused while the user decides.
 final class ConnectAttempt: Sendable {
     private struct State {
         var failure: RemoteError?
@@ -125,7 +125,7 @@ final class ConnectAttempt: Sendable {
     private let state: Mutex<State>
     private static let clock = ContinuousClock()
     /// The connection's own event loop, if it has one; kept running while anything of this
-    /// attempt (its pipeline handlers, a pending host-key decision) may still schedule work on it.
+    /// attempt (its pipeline handlers, a pending decision) may still schedule work on it.
     let dedicatedLoop: DedicatedEventLoop?
 
     init(timeout: Duration, dedicatedLoop: DedicatedEventLoop? = nil) {
@@ -249,8 +249,21 @@ final class ConnectAttempt: Sendable {
         }
     }
 
+    /// Gives the server at least `duration` from now on, or from `resumeClock` when the clock is
+    /// paused; never less than was left.
+    func allowAtLeast(_ duration: Duration) {
+        state.withLock { state in
+            if let since = state.runningSince {
+                let now = Self.clock.now
+                state.spent += now - since
+                state.runningSince = now
+            }
+            state.spent = min(state.spent, budget - duration)
+        }
+    }
+
     /// nil while paused.
-    private var remaining: Duration? {
+    var remaining: Duration? {
         state.withLock { state in
             guard let since = state.runningSince else { return nil }
             return budget - state.spent - (Self.clock.now - since)

@@ -1,0 +1,171 @@
+import Foundation
+import HostdeckCore
+import Testing
+@testable import HostdeckSSH
+
+/// `SSHConnection.open` against a server that wants a second, typed password: the whole way from
+/// the first request through Citadel and NIOSSH to the result. Runs without the stand.
+@Suite("Sign-in in steps (no stand)", .english, .serialized)
+final class SignInConnectionTests {
+    private let knownHosts = TempKnownHosts()
+    private let asker = QuestionAsker()
+
+    deinit { knownHosts.remove() }
+
+    /// Accepts "stored" and then "typed".
+    @Sendable private static func twoSteps(_ request: SignInServer.Request) -> SignInServer.Reply {
+        switch request {
+        case .password("stored"): .alsoPassword
+        case .password("typed"): .accept
+        default: .refuse
+        }
+    }
+
+    private func open(_ server: SignInServer, canAsk: Bool = true, password: String = "stored",
+                      timeout: Duration = .seconds(15)) -> Task<SSHConnection, Error> {
+        let questions = canAsk ? asker.questions : nil, store = knownHosts.store, port = server.port
+        return Task {
+            try await SSHConnection.open(
+                server: Server(host: "127.0.0.1", port: port, user: "u"),
+                credentials: Credentials(password: password, questions: questions), knownHosts: store,
+                decide: { _, _ in true }, timeout: timeout)
+        }
+    }
+
+    private func error(_ opening: Task<SSHConnection, Error>) async -> RemoteError? {
+        do {
+            await (try opening.value).close()
+            return nil
+        } catch {
+            return error as? RemoteError
+        }
+    }
+
+    @Test func secondPasswordIsTyped() async throws {
+        let requests = Recorder<SignInServer.Request>()
+        let server = try await SignInServer.start { requests.append($0); return Self.twoSteps($0) }
+        let opening = open(server)
+        try await asker.answer(["typed"])
+        let connection = try await opening.value
+        #expect(connection.signInNeededAnswer)
+        #expect(requests.all == [.none, .password("stored"), .password("typed")])
+        #expect(asker.waiting.all == [true, false])
+        await connection.close()
+        await server.stop()
+    }
+
+    @Test func onePasswordAsksNothing() async throws {
+        let server = try await SignInServer.start { $0 == .password("stored") ? .accept : .refuse }
+        let connection = try await open(server).value
+        #expect(!connection.signInNeededAnswer)
+        #expect(asker.asked.count == 0)
+        await connection.close()
+        await server.stop()
+    }
+
+    /// A server may need no authentication at all.
+    @Test func noneIsEnough() async throws {
+        let requests = Recorder<SignInServer.Request>()
+        let server = try await SignInServer.start { requests.append($0); return .accept }
+        let connection = try await open(server).value
+        #expect(!connection.signInNeededAnswer)
+        #expect(requests.all == [.none])
+        await connection.close()
+        await server.stop()
+    }
+
+    @Test func wrongPassword() async throws {
+        let requests = Recorder<SignInServer.Request>()
+        let server = try await SignInServer.start { requests.append($0); return Self.twoSteps($0) }
+        #expect(await error(open(server, password: "wrong")) == .authFailed)
+        #expect(requests.all == [.none, .password("wrong")])
+        await server.stop()
+    }
+
+    @Test func nobodyToAsk() async throws {
+        let server = try await SignInServer.start(Self.twoSteps)
+        #expect(await error(open(server, canAsk: false)) == .signInNeedsAnswer)
+        await server.stop()
+    }
+
+    @Test func threeRefusals() async throws {
+        let server = try await SignInServer.start(Self.twoSteps)
+        let opening = open(server)
+        for _ in 1...3 { try await asker.answer(["wrong"]) }
+        #expect(await error(opening) == .answerRefused)
+        #expect(asker.asked.all.map(\.isRetry) == [false, true, true])
+        #expect(asker.waiting.all == [true, false, true, false, true, false])
+        await server.stop()
+    }
+
+    @Test func cancelledInTheWindow() async throws {
+        let server = try await SignInServer.start(Self.twoSteps)
+        let opening = open(server)
+        try await asker.answer(nil)
+        #expect(await error(opening) == .cancelled)
+        await server.stop()
+    }
+
+    @Test func serverHangsUpWhileAsking() async throws {
+        let server = try await SignInServer.start(Self.twoSteps)
+        let opening = open(server)
+        try await eventually { asker.asked.count == 1 }
+        server.hangUp()
+        #expect(await error(opening) == .answerTimedOut)
+        try await eventually { asker.withdrawn.count == 1 }
+        try await asker.answer(["typed"])  // too late for anybody
+        await server.stop()
+    }
+
+    @Test func serverHangsUpAfterTheAnswer() async throws {
+        let server = try await SignInServer.start { $0 == .password("wrong") ? .hangUp : Self.twoSteps($0) }
+        let opening = open(server)
+        try await asker.answer(["wrong"])
+        #expect(await error(opening) == .answerRefused)
+        #expect(asker.waiting.all == [true, false])
+        await server.stop()
+    }
+
+    @Test func tabClosedWhileAsking() async throws {
+        let server = try await SignInServer.start(Self.twoSteps)
+        let opening = open(server)
+        try await eventually { asker.asked.count == 1 }
+        opening.cancel()
+        #expect(await error(opening) == .cancelled)
+        try await eventually { asker.withdrawn.count == 1 }
+        try await asker.answer(["typed"])
+        await server.stop()
+    }
+
+    @Test func tabClosedWhileWaiting() async throws {
+        let server = try await SignInServer.start { $0 == .password("typed") ? .silence : Self.twoSteps($0) }
+        let opening = open(server)
+        try await asker.answer(["typed"])
+        try await eventually { asker.waiting.all == [true] }
+        opening.cancel()
+        #expect(await error(opening) == .cancelled)
+        #expect(asker.waiting.all == [true, false])
+        await server.stop()
+    }
+
+    /// The time spent typing is not the server's, and after the answer it gets its own.
+    @Test func typingTimeDoesNotCount() async throws {
+        let server = try await SignInServer.start { $0 == .password("typed") ? .silence : Self.twoSteps($0) }
+        let opening = open(server, timeout: .seconds(1))
+        try await eventually { asker.asked.count == 1 }
+        try await Task.sleep(for: .milliseconds(1500))
+        try await asker.answer(["typed"])
+        try await eventually { asker.waiting.all == [true] }
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(asker.waiting.all == [true], "still waiting for the server")
+        opening.cancel()
+        _ = await error(opening)
+        await server.stop()
+    }
+
+    @Test func silenceAfterTheSavedPasswordIsATimeout() async throws {
+        let server = try await SignInServer.start { $0 == .none ? .refuse : .silence }
+        #expect(await error(open(server, timeout: .seconds(1))) == .timeout)
+        await server.stop()
+    }
+}

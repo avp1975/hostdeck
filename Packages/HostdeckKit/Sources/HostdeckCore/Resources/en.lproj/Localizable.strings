@@ -98,7 +98,7 @@
 "issued by an unknown certificate authority" = "issued by an unknown certificate authority";
 "issued to a different name: %@" = "issued to a different name: %@";
 "not valid until %@" = "not valid until %@";
-"only methods Hostdeck does not support yet, such as keyboard-interactive" = "only methods Hostdeck does not support yet, such as keyboard-interactive";
+"only methods Hostdeck does not support yet, such as GSSAPI" = "only methods Hostdeck does not support yet, such as GSSAPI";
 "self-signed" = "self-signed";
 "“%@” — %@:%@" = "“%@” — %@:%@";
 "Today at %@" = "Today at %@";

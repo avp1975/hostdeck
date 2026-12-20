@@ -1,5 +1,6 @@
 "%@ is already being read." = "%@ is already being read.";
 "%@ is already being written." = "%@ is already being written.";
+"Answer" = "Answer";
 "Could not agree on SSH encryption algorithms with the server." = "Could not agree on SSH encryption algorithms with the server.";
 "Could not connect to the server." = "Could not connect to the server.";
 "Could not open the terminal." = "Could not open the terminal.";
@@ -7,6 +8,7 @@
 "Could not parse the key file." = "Could not parse the key file.";
 "Could not save the server key to known_hosts: %@" = "Could not save the server key to known_hosts: %@";
 "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>." = "Encrypted PEM keys are not supported. Convert the key: ssh-keygen -p -f <file>.";
+"Password" = "Password";
 "SFTP error (%@)." = "SFTP error (%@).";
 "SFTP error (%@): %@." = "SFTP error (%@): %@.";
 "The ECDSA curve %@ is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521." = "The ECDSA curve %@ is not supported. Use ed25519, RSA or ECDSA with nistp256, nistp384 or nistp521.";

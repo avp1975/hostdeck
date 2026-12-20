@@ -31,8 +31,8 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     case serverRefused(action: RemoteAction, path: String, reply: String)
     case authFailed
     /// The server does not (or no longer) offer our login method. `offered`: the methods it
-    /// lists that the SSH library knows (`publickey`, `password`, `hostbased`; empty when it
-    /// offers only others, such as keyboard-interactive).
+    /// lists that the SSH library knows (`publickey`, `password`, `hostbased`,
+    /// `keyboard-interactive`; empty when it offers only others, such as GSSAPI).
     case authMethodNotOffered(method: LoginMethod, offered: [String])
     /// The server offers publickey but did not accept this key for this user.
     case keyRejected(path: String, user: String)
@@ -169,7 +169,7 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     }
 
     private static func authMethodMessage(_ method: LoginMethod, offered: [String]) -> String {
-        let list = offered.isEmpty ? loc("only methods Hostdeck does not support yet, such as keyboard-interactive")
+        let list = offered.isEmpty ? loc("only methods Hostdeck does not support yet, such as GSSAPI")
             : offered.joined(separator: ", ")
         switch method {
         case .password: return loc("The server does not accept password login (it offers: \(list)).")
