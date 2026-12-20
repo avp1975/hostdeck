@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 
 /// What the UI is asked for when a secret is needed. `retry` = the previous one was wrong.
 public enum SecretRequest: Equatable, Sendable {
@@ -18,6 +19,12 @@ public final class SessionManager {
     /// Shows the password/passphrase prompt; nil = cancel. Set by the UI.
     @ObservationIgnored
     public var askSecret: @MainActor (SecretRequest) async -> SecretAnswer? = { _ in nil }
+    /// Shows the questions a server asks while signing in (one-time codes, confirmations) and
+    /// returns one answer per prompt; nil = cancel. The server is the one that asks: a jump server
+    /// for its own questions. The task is cancelled when nobody needs the answer any more (the tab
+    /// closed, the server gave up): the window then has to go. Set by the UI.
+    @ObservationIgnored
+    public var askServerQuestion: @MainActor (Server, ServerQuestion) async -> [String]? = { _, _ in nil }
     /// Shows the host key prompt (`.unknown` / `.mismatch` only). Set by the UI.
     @ObservationIgnored
     public var decideHostKey: HostKeyDecision = { _, _ in false }
@@ -72,10 +79,16 @@ public final class SessionManager {
     @ObservationIgnored public var onFolderShown: (@MainActor (Session) -> Void)?
     /// Which tab's rule holds each forwarded port, per server (see `claimForwardPort`).
     @ObservationIgnored private var forwardClaims: [ForwardClaim: UUID] = [:]
+    /// Passwords that were in use when a server refused the person's answer: it does not say
+    /// whether the password or the code was wrong. They stay stored, but the next interactive
+    /// attempt of any tab asks before using one again (see `openConnection`). A set, because tabs
+    /// can hold different passwords of one server. In memory only.
+    @ObservationIgnored private var doubtfulPasswords: [CredentialKey: Set<String>] = [:]
 
     /// After a drop the tab reconnects by itself, never asking for secrets: at
     /// `autoReconnectDelay`, then at the times of `autoReconnectBackoff` after its first one
-    /// (all counted from the drop; default 2, 5, 10, 30, 60 s), until one succeeds.
+    /// (all counted from the drop; default 2, 5, 10, 30, 60 s), until one succeeds. Not when
+    /// signing in needs the person's answer (`Session.reconnectNeedsAnswer`).
     public init(factory: ConnectionFactory, credentials: CredentialStore, knownHosts: KnownHostsStore,
                 autoReconnectDelay: Duration = .seconds(2),
                 autoReconnectBackoff: [Duration] = SessionManager.defaultAutoReconnectBackoff,
@@ -109,8 +122,8 @@ public final class SessionManager {
     /// the tab; other failures leave it as `.failed` (the UI offers «Try Again» →
     /// `Session.reconnect()`).
     /// `initialPassword` (quick connect by an address with a password) is the new tab's
-    /// in-memory password: tried without asking and never saved to Keychain; a wrong one
-    /// leads to the usual prompt with `retry: true`.
+    /// in-memory password: tried without asking (unless it is in doubt, see `openConnection`)
+    /// and never saved to Keychain; a wrong one leads to the usual prompt with `retry: true`.
     /// `startFolder` (absolute): the new tab opens it in place of the server's start folder
     /// (as `Session.showFolder` does), the server itself unchanged; an existing tab that is
     /// only selected is left where it is.
@@ -192,7 +205,8 @@ public final class SessionManager {
     // MARK: Login with secrets
 
     enum OpenOutcome {
-        /// `secrets`: the secret each server of the chain signed in with.
+        /// `secrets`: the secret each server of the chain signed in with, without the passwords
+        /// that a typed one had to replace.
         case opened(RemoteConnection, secrets: [CredentialKey: String])
         case cancelled
         /// `rejected`: the servers of the chain that refused a secret during this attempt.
@@ -213,7 +227,8 @@ public final class SessionManager {
         /// Reported when the secret is missing and nobody may be asked.
         var lastError: RemoteError
 
-        init(server: Server, secret: (CredentialKey) -> String?, retry: Bool) {
+        /// `doubtful`: the server's passwords to ask about before using them again.
+        init(server: Server, secret: (CredentialKey) -> String?, doubtful: (CredentialKey) -> Set<String>, retry: Bool) {
             self.server = server
             switch server.auth {
             case .password:
@@ -226,12 +241,16 @@ public final class SessionManager {
                 kind = nil
                 keyPath = ""
             }
+            var doubts: Set<String> = []
             if let kind {
-                self.secret = secret(CredentialKey(serverID: server.id, kind: kind, identity: server.identity))
+                let key = CredentialKey(serverID: server.id, kind: kind, identity: server.identity)
+                self.secret = secret(key)
+                doubts = doubtful(key)
             }
             // A key may be unencrypted: try it without a passphrase first.
-            mustAsk = self.secret == nil && kind == .password
-            self.retry = retry
+            mustAsk = kind == .password && (self.secret.map(doubts.contains) ?? true)
+            // With a doubt the last password was not known to be wrong, whatever came before it.
+            self.retry = retry && doubts.isEmpty
             lastError = kind == .passphrase ? .passphraseRequired : .authFailed
         }
 
@@ -245,11 +264,11 @@ public final class SessionManager {
                 : .password(server: server, retry: retry)
         }
 
-        func credentials(agentSocketPath: String?) -> Credentials {
+        func credentials(agentSocketPath: String?, questions: ServerQuestions?) -> Credentials {
             switch kind {
-            case .password: Credentials(password: secret)
-            case .passphrase: Credentials(passphrase: secret)
-            case nil: Credentials(agentSocketPath: agentSocketPath)
+            case .password: Credentials(password: secret, questions: questions)
+            case .passphrase: Credentials(passphrase: secret, questions: questions)
+            case nil: Credentials(agentSocketPath: agentSocketPath, questions: questions)
             }
         }
     }
@@ -265,10 +284,21 @@ public final class SessionManager {
     /// for that server only, with `retry: true` (also the first time for the servers in
     /// `rejected`), until success or cancel. A prompted secret with `remember` is saved only after
     /// a successful login. Non-interactive (auto-reconnect) never asks.
-    /// The SSH agent holds its own secrets: a server signing in with the agent is never asked
-    /// anything.
+    /// The SSH agent holds its own secrets: no secret is asked for a server signing in with it.
+    ///
+    /// A server may also ask questions of its own while signing in: `askServerQuestion` answers
+    /// them, for each server of the chain by itself; non-interactive they stay unanswered and the
+    /// attempt fails with `.signInNeedsAnswer`. `awaitingConfirmation` hears whether a server has
+    /// yet to react to an answer, the last time with false, before this returns. When the answer
+    /// is refused, comes too late or is missing, no secret is deleted: the password may be right.
+    /// After a refusal it is in doubt, though: interactive attempts then ask for that server's
+    /// password first, with `retry: false`, as long as they would use the same one. The doubt ends
+    /// when that server signs in, the password is deleted or the person types one. A password that
+    /// a server refused while it took another one, typed into its question, is deleted from
+    /// Keychain and neither saved nor returned.
     func openConnection(server: Server, memorySecrets: [CredentialKey: String], rejected previouslyRejected: Set<UUID>,
-                        interactive: Bool) async -> OpenOutcome {
+                        interactive: Bool,
+                        awaitingConfirmation: @escaping @MainActor (Bool) -> Void = { _ in }) async -> OpenOutcome {
         let jumps: [Server]
         do {
             jumps = try jumpServers(server)
@@ -277,6 +307,7 @@ public final class SessionManager {
         }
         var links = (jumps + [server]).map { link in
             Link(server: link, secret: { key in memorySecrets[key] ?? self.storedSecret(key) },
+                 doubtful: { key in interactive ? self.doubtfulPasswords[key] ?? [] : [] },
                  retry: previouslyRejected.contains(link.id))
         }
         let target = links.count - 1
@@ -304,22 +335,33 @@ public final class SessionManager {
                 links[index].secret = answer.value
                 links[index].remember = answer.remember
                 links[index].mustAsk = false
+                if let key = links[index].key { doubtfulPasswords[key] = nil }
             }
             if Task.isCancelled { return .cancelled }
 
-            let hops = links.dropLast().map {
-                ConnectionHop(server: $0.server, credentials: $0.credentials(agentSocketPath: agentSocket),
-                              decide: decideHostKey)
+            let confirmation = ConfirmationWatch(report: awaitingConfirmation)
+            defer { confirmation.end() }
+            let credentials = links.map { link in
+                link.credentials(agentSocketPath: agentSocket,
+                                 questions: interactive ? questions(of: link.server, watch: confirmation) : nil)
+            }
+            let hops = zip(links, credentials).dropLast().map { link, credentials in
+                ConnectionHop(server: link.server, credentials: credentials, decide: decideHostKey)
             }
             do {
                 let connection = try await factory.connect(
-                    server, credentials: links[target].credentials(agentSocketPath: agentSocket), via: hops,
+                    server, credentials: credentials[target], via: hops,
                     knownHosts: knownHosts, decide: decideHostKey)
                 var secrets: [CredentialKey: String] = [:]
                 for link in links {
                     guard let secret = link.secret, let key = link.key else { continue }
+                    doubtfulPasswords[key] = nil
+                    if link.kind == .password, connection.savedPasswordsRefused.contains(link.server.id) {
+                        deleteStored(secret, key)
+                        continue
+                    }
                     secrets[key] = secret
-                    if link.remember { try? credentials.setSecret(secret, for: key) }
+                    if link.remember { try? self.credentials.setSecret(secret, for: key) }
                 }
                 return .opened(connection, secrets: secrets)
             } catch {
@@ -333,9 +375,9 @@ public final class SessionManager {
                 }
                 switch (reason, links[index].kind) {
                 case (.authFailed, .password?), (.wrongPassphrase, .passphrase?):
-                    if let secret = links[index].secret, let key = links[index].key, storedSecret(key) == secret {
-                        // CredentialStore deletes per server; this server has only this kind.
-                        try? credentials.deleteAll(serverID: links[index].server.id)
+                    if let secret = links[index].secret, let key = links[index].key {
+                        deleteStored(secret, key)
+                        doubtfulPasswords[key]?.remove(secret)
                     }
                     links[index].secret = nil
                     links[index].remember = false
@@ -348,6 +390,11 @@ public final class SessionManager {
                     links[index].remember = false
                     links[index].lastError = reason
                     links[index].mustAsk = true
+                case (.answerRefused, .password?):
+                    if let secret = links[index].secret, let key = links[index].key {
+                        doubtfulPasswords[key, default: []].insert(secret)
+                    }
+                    return .failed(error, rejected: rejected)
                 case (.cancelled, _):
                     return .cancelled
                 default:
@@ -359,6 +406,22 @@ public final class SessionManager {
 
     private func storedSecret(_ key: CredentialKey) -> String? {
         (try? credentials.secret(key)) ?? nil
+    }
+
+    /// Deletes the stored secret if it still is `secret` (it may have been changed meanwhile).
+    private func deleteStored(_ secret: String, _ key: CredentialKey) {
+        guard storedSecret(key) == secret else { return }
+        // CredentialStore deletes per server; a server has only one kind of secret.
+        try? credentials.deleteAll(serverID: key.serverID)
+    }
+
+    /// The questions of one server of the chain, asked in that server's name.
+    private func questions(of server: Server, watch: ConfirmationWatch) -> ServerQuestions {
+        let ask = askServerQuestion
+        return ServerQuestions(
+            // Called in the asking task itself, so whoever answers sees its cancellation.
+            ask: { question in await ask(server, question) },
+            waiting: { waiting in watch.note(waiting, by: server.id) })
     }
 
     // MARK: Port forwards across tabs
@@ -401,6 +464,41 @@ public final class SessionManager {
         for other in sessions where other.id != session && other.server.id == key.serverID {
             other.forwardPortReleased(key.port)
         }
+    }
+}
+
+/// Which servers of one connect call have yet to react to an answer (`ServerQuestions.waiting`),
+/// reported on the main actor.
+///
+/// The servers call from other threads. Each change is made in place, in the order of the calls,
+/// and the main actor then reads what holds by then: its turns may run in any order and the last
+/// one still reports the latest state.
+@MainActor
+private final class ConfirmationWatch {
+    private let report: @MainActor (Bool) -> Void
+    private var ended = false
+    private nonisolated let waiting = Mutex<Set<UUID>>([])
+
+    init(report: @escaping @MainActor (Bool) -> Void) {
+        self.report = report
+    }
+
+    nonisolated func note(_ isWaiting: Bool, by serverID: UUID) {
+        waiting.withLock { waiting in
+            if isWaiting { waiting.insert(serverID) } else { waiting.remove(serverID) }
+        }
+        Task { @MainActor in self.publish() }
+    }
+
+    /// The connect call returned: nothing is waited for, and whatever is still said is ignored.
+    func end() {
+        ended = true
+        report(false)
+    }
+
+    private func publish() {
+        guard !ended else { return }
+        report(waiting.withLock { !$0.isEmpty })
     }
 }
 

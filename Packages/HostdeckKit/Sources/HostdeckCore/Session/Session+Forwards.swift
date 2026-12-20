@@ -140,9 +140,10 @@ extension Session {
     }
 
     /// The tab stays down with no automatic attempt to come (the schedule ran out, automatic
-    /// reconnects are off, a manual attempt failed): once its listeners have closed, every port it
-    /// claimed is released, so other tabs of the server may run them. Nothing is released if the
-    /// tab is connecting or connected again by then; a later connect claims the ports anew.
+    /// reconnects are off, signing in needs an answer, a manual attempt failed): once its
+    /// listeners have closed, every port it claimed is released, so other tabs of the server may
+    /// run them. Nothing is released if the tab is connecting or connected again by then; a later
+    /// connect claims the ports anew.
     func releaseForwardClaims() {
         let closes = forwardCloses
         Task { [weak self] in

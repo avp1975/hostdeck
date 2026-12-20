@@ -46,6 +46,14 @@ public final class Session: Identifiable {
     public let id = UUID()
     public let server: Server
     public private(set) var state: State = .connecting
+    /// The running connection attempt sent an answer and a server of the chain has not reacted
+    /// yet: it may wait for a confirmation on the person's phone. Always false without an attempt.
+    public private(set) var isAwaitingConfirmation = false
+    /// With `.disconnected`: the tab stays down until «Reconnect», because signing in needs the
+    /// person's answer and automatic attempts ask nobody. Set together with the state. A manual
+    /// attempt keeps it while it runs and when it is cancelled, and clears it when it connects or
+    /// fails.
+    public private(set) var reconnectNeedsAnswer = false
 
     public private(set) var path = "" {
         didSet {
@@ -452,8 +460,10 @@ public final class Session: Identifiable {
         case superseded
     }
 
-    /// Manual reconnect («Reconnect» / «Try Again»): may ask for a secret only if
-    /// none is known. Cancels a scheduled automatic attempt; ignored while connecting.
+    /// Manual reconnect («Reconnect» / «Try Again»): may ask for a secret only if none is known
+    /// or the known password is in doubt (`SessionManager.openConnection`), and puts the server's
+    /// own questions to the person. Cancels a scheduled automatic attempt; ignored while
+    /// connecting.
     public func reconnect() async {
         guard !isClosed, state != .connecting, state != .connected else { return }
         autoReconnectTask?.cancel()
@@ -467,6 +477,7 @@ public final class Session: Identifiable {
         let current = attempt
         let previous = state
         state = .connecting
+        setAwaitingConfirmation(false)
         // After a drop the terminal says what is going on; it goes back to the drop's notice
         // unless a new shell replaces it.
         if shell == nil, terminalNotice == Self.connectionLostNotice {
@@ -490,10 +501,34 @@ public final class Session: Identifiable {
         if terminalNotice == Self.reconnectingNotice { terminalNotice = Self.connectionLostNotice }
     }
 
+    private func setAwaitingConfirmation(_ waiting: Bool) {
+        if isAwaitingConfirmation != waiting { isAwaitingConfirmation = waiting }
+    }
+
+    /// The attempt failed. An error shown in the tab takes the place of the note that signing in
+    /// needs an answer; an automatic attempt shows none and may be what finds that out.
+    private func attemptFailed(_ error: RemoteError, interactive: Bool) {
+        if interactive {
+            reconnectNeedsAnswer = false
+            state = .failed(error)
+        } else {
+            switch error {
+            case .signInNeedsAnswer, .jumpFailed(_, _, .signInNeedsAnswer): reconnectNeedsAnswer = true
+            default: break
+            }
+            state = .disconnected
+        }
+        endReconnectingNotice()
+    }
+
     private func establish(attempt current: Int, previous: State, interactive: Bool) async -> ConnectOutcome {
         guard let manager, !isClosed else { return .superseded }
         let opened = await manager.openConnection(
-            server: server, memorySecrets: rememberedSecrets, rejected: rejectedSecrets, interactive: interactive)
+            server: server, memorySecrets: rememberedSecrets, rejected: rejectedSecrets, interactive: interactive,
+            awaitingConfirmation: { [weak self] waiting in
+                guard let self, current == self.attempt, !self.isClosed else { return }
+                self.setAwaitingConfirmation(waiting)
+            })
         guard current == attempt, !isClosed else {
             if case .opened(let connection, _) = opened { await connection.close() }
             return .superseded
@@ -508,8 +543,7 @@ public final class Session: Identifiable {
         case .failed(let error, let rejected):
             rememberedSecrets = rememberedSecrets.filter { !rejected.contains($0.key.serverID) }
             rejectedSecrets.formUnion(rejected)
-            state = interactive ? .failed(error) : .disconnected
-            endReconnectingNotice()
+            attemptFailed(error, interactive: interactive)
             return .failed(error)
         case .opened(let c, let secrets):
             connection = c
@@ -534,11 +568,11 @@ public final class Session: Identifiable {
             guard current == attempt, !isClosed else { return .superseded }
             let dead = detachConnection()
             await dead?.close()
-            state = interactive ? .failed(error) : .disconnected
-            endReconnectingNotice()
+            attemptFailed(error, interactive: interactive)
             return .failed(error)
         }
         guard current == attempt, !isClosed else { return .superseded }
+        reconnectNeedsAnswer = false
         state = .connected
         startKeepAlive(connection, connectionID: id)
         startForwards()
@@ -669,13 +703,15 @@ public final class Session: Identifiable {
     }
 
     private func connectionDropped(_ id: Int) {
-        guard id == connectionID, !isClosed, connection != nil else { return }
+        guard id == connectionID, !isClosed, let connection else { return }
+        let needsAnswer = connection.signInNeededAnswer
         let wasConnected = state == .connected
         attempt += 1 // an attempt still opening the start folder stops here
         stopLoading()
         if shell != nil || shellEndedWithConnection(id) { terminalWasOpenAtDrop = true }
         let dead = detachConnection()
         let deadShell = detachShell()
+        reconnectNeedsAnswer = needsAnswer
         state = .disconnected
         terminalNotice = Self.connectionLostNotice
         transfers.connectionLost()
@@ -694,14 +730,17 @@ public final class Session: Identifiable {
     }
 
     /// Automatic attempts at the manager's schedule (counted from the drop) until one succeeds;
-    /// they never ask for secrets. They stop when the tab is closed, auto-reconnect is
-    /// disallowed, or the tab is no longer `.disconnected` at an attempt's time (a manual
-    /// reconnect cancels the waiting ones).
+    /// they never ask for secrets or answers. They stop when the tab is closed, auto-reconnect is
+    /// disallowed, signing in turns out to need an answer, or the tab is no longer `.disconnected`
+    /// at an attempt's time (a manual reconnect cancels the waiting ones).
     ///
-    /// When no attempt is left (none allowed, disallowed meanwhile, or the schedule ran out) the
-    /// tab's forwarded ports are released (`releaseForwardClaims`).
+    /// There are none if the lost connection's sign-in needed an answer (`reconnectNeedsAnswer`):
+    /// each would only fail, and could send one more request to the person's phone.
+    ///
+    /// When no attempt is left (none allowed, disallowed meanwhile, an answer is needed, or the
+    /// schedule ran out) the tab's forwarded ports are released (`releaseForwardClaims`).
     private func scheduleAutoReconnect() {
-        guard allowsAutoReconnect, let manager else {
+        guard allowsAutoReconnect, !reconnectNeedsAnswer, let manager else {
             releaseForwardClaims()
             return
         }
@@ -720,6 +759,7 @@ public final class Session: Identifiable {
                     self.connectionRestoredCount += 1
                     return
                 }
+                if self.reconnectNeedsAnswer { break }
             }
             guard let self, !Task.isCancelled else { return }
             self.releaseForwardClaims()
@@ -784,6 +824,7 @@ public final class Session: Identifiable {
         autoReconnectTask = nil
         connectTask?.cancel()
         connectTask = nil
+        setAwaitingConfirmation(false)
         stopLoading()
         // A copy's upload that is running ends first (never cut off), on the open connection.
         await closeEditors()

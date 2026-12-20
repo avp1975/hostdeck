@@ -17,7 +17,28 @@ enum FakeConnectResult: Sendable, Equatable {
     case fail(RemoteError)
 }
 
+/// One server of a connect call (a jump server or the target) and the credentials it was given.
+struct FakeLink: Sendable {
+    let server: Server
+    let credentials: Credentials
+
+    /// Asks like the SSH layer: in a task of its own, which is cancelled with the connect.
+    func ask(_ question: ServerQuestion) async throws(RemoteError) -> [String] {
+        guard let questions = credentials.questions else { throw .signInNeedsAnswer }
+        let task = Task { await questions.ask(question) }
+        let answers = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard !Task.isCancelled, let answers else { throw .cancelled }
+        return answers
+    }
+}
+
 final class FakeConnectionFactory: ConnectionFactory {
+    typealias SignIn = @Sendable ([FakeLink]) async throws(RemoteError) -> Void
+
     private struct State {
         var script: [FakeConnectResult] = []
         var fallback: FakeConnectResult = .succeed
@@ -28,6 +49,9 @@ final class FakeConnectionFactory: ConnectionFactory {
         var hostKeyPrompt: (HostKeyCheck, HostKey)?
         var shellFailure: RemoteError?
         var loginShell: String?
+        var signIn: SignIn?
+        var signInNeededAnswer = false
+        var savedPasswordsRefused: Set<UUID> = []
     }
 
     let fileSystem: FakeFileSystem
@@ -72,31 +96,60 @@ final class FakeConnectionFactory: ConnectionFactory {
         set { state.withLock { $0.loginShell = newValue } }
     }
 
+    /// Runs during every `connect` made after it is set, before the scripted result, with the links
+    /// of the chain (the target last): asks the questions the servers would ask.
+    var signIn: SignIn? {
+        get { state.withLock { $0.signIn } }
+        set { state.withLock { $0.signIn = newValue } }
+    }
+
+    /// Applied to connections created after it is set.
+    var signInNeededAnswer: Bool {
+        get { state.withLock { $0.signInNeededAnswer } }
+        set { state.withLock { $0.signInNeededAnswer = newValue } }
+    }
+
+    /// Applied to connections created after it is set.
+    var savedPasswordsRefused: Set<UUID> {
+        get { state.withLock { $0.savedPasswordsRefused } }
+        set { state.withLock { $0.savedPasswordsRefused = newValue } }
+    }
+
     var connectCount: Int { state.withLock { $0.received.count } }
     var receivedCredentials: [Credentials] { state.withLock { $0.received } }
     /// The jump servers (`via`) of every `connect` call, in order.
     var receivedHops: [[ConnectionHop]] { state.withLock { $0.receivedHops } }
+    /// The credentials of every link (the target's last) of every `connect` call, in order.
+    var receivedLinkCredentials: [[Credentials]] {
+        state.withLock { s in zip(s.receivedHops, s.received).map { $0.map(\.credentials) + [$1] } }
+    }
     var connections: [FakeConnection] { state.withLock { $0.connections } }
     var lastConnection: FakeConnection? { connections.last }
 
     func connect(_ server: Server, credentials: Credentials, via jumps: [ConnectionHop], knownHosts: KnownHostsStore,
                  decide: @escaping HostKeyDecision) async throws(RemoteError) -> RemoteConnection {
-        let (delay, prompt) = state.withLock { s in
+        let (delay, prompt, signIn) = state.withLock { s in
             s.received.append(credentials)
             s.receivedHops.append(jumps)
-            return (s.connectDelay, s.hostKeyPrompt)
+            return (s.connectDelay, s.hostKeyPrompt, s.signIn)
         }
         if let (check, key) = prompt {
             guard await decide(check, key) else { throw .hostKeyRejected }
         }
         try await fakeDelay(delay)
+        if let signIn {
+            try await signIn(jumps.map { FakeLink(server: $0.server, credentials: $0.credentials) }
+                + [FakeLink(server: server, credentials: credentials)])
+        }
         if Task.isCancelled { throw .cancelled }
         let result = state.withLock { s in s.script.isEmpty ? s.fallback : s.script.removeFirst() }
         switch result {
         case .fail(let error):
             throw error
         case .succeed:
-            let connection = FakeConnection(fileSystem: fileSystem, ports: ports)
+            let (neededAnswer, refused) = state.withLock { ($0.signInNeededAnswer, $0.savedPasswordsRefused) }
+            let connection = FakeConnection(fileSystem: fileSystem, ports: ports,
+                                            signInNeededAnswer: neededAnswer, savedPasswordsRefused: refused)
             connection.shellFailure = state.withLock { $0.shellFailure }
             connection.commandOutput = state.withLock { $0.loginShell.map { .success($0) } }
             state.withLock { $0.connections.append(connection) }
@@ -136,11 +189,16 @@ final class FakeConnection: RemoteConnection {
 
     let fs: FakeFileSystem
     let ports: FakePortTable
+    let signInNeededAnswer: Bool
+    let savedPasswordsRefused: Set<UUID>
     private let state = Mutex(State())
 
-    init(fileSystem: FakeFileSystem, ports: FakePortTable = FakePortTable()) {
+    init(fileSystem: FakeFileSystem, ports: FakePortTable = FakePortTable(),
+         signInNeededAnswer: Bool = false, savedPasswordsRefused: Set<UUID> = []) {
         self.fs = fileSystem
         self.ports = ports
+        self.signInNeededAnswer = signInNeededAnswer
+        self.savedPasswordsRefused = savedPasswordsRefused
     }
 
     var isClosed: Bool { state.withLock { $0.closed } }
@@ -1005,6 +1063,46 @@ final class SecretScript {
         manager.askSecret = { [self] request in
             requests.append(request)
             onAsk?(request)
+            return answers.isEmpty ? nil : answers.removeFirst()
+        }
+    }
+}
+
+/// Steps the automatic attempts by hand: each wait for an attempt's time is recorded and
+/// held until the test releases it, so the order "wait for its time, then try" is checked
+/// without wall-clock windows (which failed under a fully loaded parallel `swift test`).
+@MainActor
+final class ReconnectGate {
+    /// The times (after the drop) that the attempts have waited for so far.
+    private(set) var requested: [Duration] = []
+    private var released = 0
+
+    func wait(_ time: Duration) async throws {
+        requested.append(time)
+        let index = requested.count
+        while released < index { try await Task.sleep(for: .milliseconds(1)) }
+    }
+
+    func install(on manager: SessionManager) {
+        manager.autoReconnectWait = { [self] time, _ in try await wait(time) }
+    }
+
+    func releaseNext() { released += 1 }
+}
+
+/// Records the servers' sign-in questions and answers them from a queue (empty queue = cancel).
+@MainActor
+final class AnswerScript {
+    private(set) var asked: [(server: Server, question: ServerQuestion)] = []
+    private var answers: [[String]?]
+
+    init(_ answers: [[String]?] = []) {
+        self.answers = answers
+    }
+
+    func install(on manager: SessionManager) {
+        manager.askServerQuestion = { [self] server, question in
+            asked.append((server, question))
             return answers.isEmpty ? nil : answers.removeFirst()
         }
     }

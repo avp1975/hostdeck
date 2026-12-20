@@ -897,29 +897,12 @@ import Testing
     private let shortBackoff: [Duration] = [.milliseconds(20), .milliseconds(150), .milliseconds(300),
                                             .milliseconds(450), .milliseconds(600)]
 
-    /// Steps the automatic attempts by hand: each wait for an attempt's time is recorded and
-    /// held until the test releases it, so the order "wait for its time, then try" is checked
-    /// without wall-clock windows (which failed under a fully loaded parallel `swift test`).
-    @MainActor private final class ReconnectGate {
-        /// The times (after the drop) that the attempts have waited for so far.
-        private(set) var requested: [Duration] = []
-        private var released = 0
-
-        func wait(_ time: Duration) async throws {
-            requested.append(time)
-            let index = requested.count
-            while released < index { try await Task.sleep(for: .milliseconds(1)) }
-        }
-
-        func releaseNext() { released += 1 }
-    }
-
     @Test func autoReconnectRetriesWithBackoff() async throws {
         let factory = FakeConnectionFactory()
         factory.script(.succeed, .fail(.hostUnreachable("k.example")), .fail(.timeout), .succeed)
         let manager = makeManager(factory, autoReconnectDelay: .milliseconds(20), autoReconnectBackoff: shortBackoff)
         let gate = ReconnectGate()
-        manager.autoReconnectWait = { time, _ in try await gate.wait(time) }
+        gate.install(on: manager)
         await manager.connect(keyServer(), forceNew: false)
         let session = try #require(manager.sessions.first)
 
