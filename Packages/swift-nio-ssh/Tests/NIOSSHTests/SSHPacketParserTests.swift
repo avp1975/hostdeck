@@ -1,0 +1,340 @@
+//===----------------------------------------------------------------------===//
+//
+// This source file is part of the SwiftNIO open source project
+//
+// Copyright (c) 2019 Apple Inc. and the SwiftNIO project authors
+// Licensed under Apache License v2.0
+//
+// See LICENSE.txt for license information
+// See CONTRIBUTORS.txt for the list of SwiftNIO project authors
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+// Modified in the Hostdeck copy of this package; see HOSTDECK_CHANGES.md.
+//
+//===----------------------------------------------------------------------===//
+
+import Crypto
+import NIOCore
+@testable import NIOSSH
+import XCTest
+
+final class SSHPacketParserTests: XCTestCase {
+    /// Feed the SSH version to a packet parser and verify the output.
+    ///
+    /// Usually used to set up an appropriate state.
+    private func feedVersion(to parser: inout SSHPacketParser, file: StaticString = #filePath, line: UInt = #line) {
+        var version = ByteBuffer.of(string: "SSH-2.0-OpenSSH_7.9\r\n")
+        parser.append(bytes: &version)
+
+        var packet: SSHMessage?
+        XCTAssertNoThrow(packet = try parser.nextPacket(), file: file, line: line)
+
+        switch packet {
+        case .some(.version(let string)):
+            XCTAssertEqual(string, "SSH-2.0-OpenSSH_7.9", file: file, line: line)
+        default:
+            XCTFail("Expecting .version", file: file, line: line)
+        }
+    }
+
+    func testReadVersion() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+
+        var part1 = ByteBuffer.of(string: "SSH-2.0-")
+        parser.append(bytes: &part1)
+
+        XCTAssertNil(try parser.nextPacket())
+
+        var part2 = ByteBuffer.of(string: "OpenSSH_7.9\r\n")
+        parser.append(bytes: &part2)
+
+        switch try parser.nextPacket() {
+        case .version(let string):
+            XCTAssertEqual(string, "SSH-2.0-OpenSSH_7.9")
+        default:
+            XCTFail("Expecting .version")
+        }
+    }
+
+    func testReadVersionWithExtraLines() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+
+        var part1 = ByteBuffer.of(string: "xxxx\r\nyyyy\r\nSSH-2.0-")
+        parser.append(bytes: &part1)
+
+        XCTAssertNil(try parser.nextPacket())
+
+        var part2 = ByteBuffer.of(string: "OpenSSH_7.9\r\n")
+        parser.append(bytes: &part2)
+
+        switch try parser.nextPacket() {
+        case .version(let string):
+            XCTAssertEqual(string, "xxxx\r\nyyyy\r\nSSH-2.0-OpenSSH_7.9")
+        default:
+            XCTFail("Expecting .version")
+        }
+    }
+
+    func testReadVersionWithoutCarriageReturn() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+
+        var part1 = ByteBuffer.of(string: "SSH-2.0-")
+        parser.append(bytes: &part1)
+
+        XCTAssertNil(try parser.nextPacket())
+
+        var part2 = ByteBuffer.of(string: "OpenSSH_7.4\n")
+        parser.append(bytes: &part2)
+
+        switch try parser.nextPacket() {
+        case .version(let string):
+            XCTAssertEqual(string, "SSH-2.0-OpenSSH_7.4")
+        default:
+            XCTFail("Expecting .version")
+        }
+    }
+
+    func testReadVersionWithExtraLinesWithoutCarriageReturn() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+
+        var part1 = ByteBuffer.of(string: "xxxx\nyyyy\nSSH-2.0-")
+        parser.append(bytes: &part1)
+
+        XCTAssertNil(try parser.nextPacket())
+
+        var part2 = ByteBuffer.of(string: "OpenSSH_7.4\n")
+        parser.append(bytes: &part2)
+
+        switch try parser.nextPacket() {
+        case .version(let string):
+            XCTAssertEqual(string, "xxxx\nyyyy\nSSH-2.0-OpenSSH_7.4")
+        default:
+            XCTFail("Expecting .version")
+        }
+    }
+
+    func testBinaryInParts() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+        self.feedVersion(to: &parser)
+
+        var part1 = ByteBuffer.of(bytes: [0, 0, 0])
+        parser.append(bytes: &part1)
+
+        XCTAssertNil(try parser.nextPacket())
+
+        var part2 = ByteBuffer.of(bytes: [28])
+        parser.append(bytes: &part2)
+
+        XCTAssertNil(try parser.nextPacket())
+        var part3 = ByteBuffer.of(bytes: [10, 5, 0, 0, 0, 12, 115, 115, 104, 45, 117, 115, 101, 114, 97])
+        parser.append(bytes: &part3)
+        XCTAssertNil(try parser.nextPacket())
+
+        var part4 = ByteBuffer.of(bytes: [117, 116, 104, 42, 111, 216, 12, 226, 248, 144, 175, 157, 207])
+        parser.append(bytes: &part4)
+
+        switch try parser.nextPacket() {
+        case .serviceRequest(let message):
+            XCTAssertEqual(message.service, "ssh-userauth")
+        default:
+            XCTFail("Expecting .serviceRequest")
+        }
+    }
+
+    func testBinaryFull() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+        self.feedVersion(to: &parser)
+
+        var part1 = ByteBuffer.of(bytes: [0, 0, 0, 28, 10, 5, 0, 0, 0, 12, 115, 115, 104, 45, 117, 115, 101, 114, 97, 117, 116, 104, 42, 111, 216, 12, 226, 248, 144, 175, 157, 207])
+        parser.append(bytes: &part1)
+
+        switch try parser.nextPacket() {
+        case .serviceRequest(let message):
+            XCTAssertEqual(message.service, "ssh-userauth")
+        default:
+            XCTFail("Expecting .serviceRequest")
+        }
+    }
+
+    func testBinaryTwoMessages() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+        self.feedVersion(to: &parser)
+
+        var part = ByteBuffer.of(bytes: [0, 0, 0, 28, 10, 5, 0, 0, 0, 12, 115, 115, 104, 45, 117, 115, 101, 114, 97, 117, 116, 104, 42, 111, 216, 12, 226, 248, 144, 175, 157, 207, 0, 0, 0, 28, 10, 5, 0, 0, 0, 12, 115, 115, 104, 45, 117, 115, 101, 114, 97, 117, 116, 104, 42, 111, 216, 12, 226, 248, 144, 175, 157, 207])
+        parser.append(bytes: &part)
+
+        switch try parser.nextPacket() {
+        case .serviceRequest(let message):
+            XCTAssertEqual(message.service, "ssh-userauth")
+        default:
+            XCTFail("Expecting .serviceRequest")
+        }
+        switch try parser.nextPacket() {
+        case .serviceRequest(let message):
+            XCTAssertEqual(message.service, "ssh-userauth")
+        default:
+            XCTFail("Expecting .serviceRequest")
+        }
+    }
+
+    /// Serialize a message into a cleartext SSH packet frame, ready to feed to a parser that has
+    /// already consumed a version string.
+    private func serializedPacket(_ message: SSHMessage) throws -> ByteBuffer {
+        var serializer = SSHPacketSerializer()
+        var buffer = ByteBufferAllocator().buffer(capacity: 128)
+        try serializer.serialize(message: .version("SSH-2.0-TestPeer"), to: &buffer)
+        buffer.clear()
+        try serializer.serialize(message: message, to: &buffer)
+        return buffer
+    }
+
+    func testIdentifier60DecodesAsPKOKByDefault() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+        self.feedVersion(to: &parser)
+
+        let key = NIOSSHPrivateKey(ed25519Key: .init()).publicKey
+        var packet = try self.serializedPacket(.userAuthPKOK(.init(key: key)))
+        parser.append(bytes: &packet)
+
+        switch try parser.nextPacket() {
+        case .userAuthPKOK(let message):
+            XCTAssertEqual(message.key, key)
+        default:
+            XCTFail("Expecting .userAuthPKOK")
+        }
+    }
+
+    func testIdentifier60DecodesAsInfoRequestWhenExpected() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+        self.feedVersion(to: &parser)
+
+        // Simulate the connection state machine flagging that a keyboard-interactive attempt is in
+        // flight, which makes identifier 60 an info request rather than a PK_OK.
+        parser.keyboardInteractiveInfoRequestExpected = true
+
+        let infoRequest = SSHMessage.UserAuthInfoRequestMessage(
+            name: "PAM",
+            instruction: "Authenticate",
+            languageTag: "",
+            prompts: [
+                .init(prompt: "Password: ", echo: false),
+                .init(prompt: "Verification code: ", echo: false),
+            ]
+        )
+        var packet = try self.serializedPacket(.userAuthInfoRequest(infoRequest))
+        parser.append(bytes: &packet)
+
+        switch try parser.nextPacket() {
+        case .userAuthInfoRequest(let message):
+            XCTAssertEqual(message, infoRequest)
+        default:
+            XCTFail("Expecting .userAuthInfoRequest")
+        }
+    }
+
+    func testEncryptedIdentifier60DecodesAsInfoRequestWhenExpected() throws {
+        // Mirror a real connection: encryption is negotiated, and identifier 60 arrives encrypted
+        // while a keyboard-interactive attempt is in flight.
+        let allocator = ByteBufferAllocator()
+        var parser = SSHPacketParser(allocator: allocator)
+        self.feedVersion(to: &parser)
+
+        let key = SymmetricKey(size: .bits128)
+        let macKey = SymmetricKey(size: .bits128)
+        func makeProtection() throws -> TestTransportProtection {
+            try TestTransportProtection(
+                initialKeys: .init(
+                    initialInboundIV: [],
+                    initialOutboundIV: [],
+                    inboundEncryptionKey: key,
+                    outboundEncryptionKey: key,
+                    inboundMACKey: macKey,
+                    outboundMACKey: macKey
+                ),
+                mac: nil
+            )
+        }
+
+        // Advance the parser to sequence number 1 so it matches the packet we encrypt below, then
+        // enable encryption.
+        var newKeysPacket = try self.serializedPacket(.newKeys)
+        parser.append(bytes: &newKeysPacket)
+        XCTAssertEqual(try parser.nextPacket(), SSHMessage.newKeys)
+        parser.addEncryption(try makeProtection())
+
+        // The server is doing keyboard-interactive, so identifier 60 must decode as an info request.
+        parser.keyboardInteractiveInfoRequestExpected = true
+
+        let infoRequest = SSHMessage.UserAuthInfoRequestMessage(
+            name: "PAM",
+            instruction: "Authenticate",
+            languageTag: "",
+            prompts: [.init(prompt: "Password: ", echo: false)]
+        )
+
+        var encrypted = allocator.buffer(capacity: 256)
+        var serializer = SSHPacketSerializer()
+        try serializer.serialize(message: .version("SSH-2.0-TestPeer"), to: &encrypted)
+        try serializer.serialize(message: .newKeys, to: &encrypted)
+        serializer.addEncryption(try makeProtection())
+        encrypted.clear()
+        try serializer.serialize(message: .userAuthInfoRequest(infoRequest), to: &encrypted)
+        parser.append(bytes: &encrypted)
+
+        switch try parser.nextPacket() {
+        case .userAuthInfoRequest(let message):
+            XCTAssertEqual(message, infoRequest)
+        default:
+            XCTFail("Expecting .userAuthInfoRequest over encrypted transport")
+        }
+    }
+
+    func testWeReclaimStorage() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator())
+        self.feedVersion(to: &parser)
+        XCTAssertNoThrow(try parser.nextPacket())
+
+        let part = ByteBuffer.of(bytes: [0, 0, 0, 28, 10, 5, 0, 0, 0, 12, 115, 115, 104, 45, 117, 115, 101, 114, 97, 117, 116, 104, 42, 111, 216, 12, 226, 248, 144, 175, 157, 207])
+
+        let neededParts = 2048 / part.readableBytes
+
+        for _ in 0 ..< neededParts {
+            var partCopy = part
+            parser.append(bytes: &partCopy)
+        }
+
+        // The version field is in the buffer, and we can't really prevent it being there.
+        let startingOffset = parser._discardableBytes
+        for i in 0 ..< (neededParts / 2) {
+            XCTAssertEqual(parser._discardableBytes, (i * part.readableBytes) + startingOffset)
+            XCTAssertNoThrow(try parser.nextPacket())
+        }
+
+        // Now we should have cleared up.
+        XCTAssertEqual(parser._discardableBytes, 0)
+    }
+
+    func testMaximumPacketSizeInVersion() throws {
+        var parser = SSHPacketParser(allocator: ByteBufferAllocator(), maximumPacketSize: 1 << 15)
+        let longVersionString = String(repeating: "z", count: SSHPacketParser.maximumAllowedVersionSize + 256)
+        var version = ByteBuffer.of(string: longVersionString + "\r\n")
+        parser.append(bytes: &version)
+
+        XCTAssertThrowsError(try parser.nextPacket())
+    }
+}
+
+public extension ByteBuffer {
+    static func of(string: String) -> ByteBuffer {
+        var buffer = ByteBufferAllocator().buffer(capacity: string.count)
+        buffer.writeString(string)
+        return buffer
+    }
+
+    static func of(bytes: [UInt8]) -> ByteBuffer {
+        var buffer = ByteBufferAllocator().buffer(capacity: bytes.count)
+        buffer.writeBytes(bytes)
+        return buffer
+    }
+}

@@ -1,5 +1,5 @@
 {
-  "originHash" : "41de3f428ffa6298c291aa7e2e9d674d349f3e285a393bee2ae22c3b73d1938e",
+  "originHash" : "f77d03651d50802ab7e61458f083c7a51926ac4ea69b836c3e0e6399c5655b27",
   "pins" : [
     {
       "identity" : "bigint",
@@ -89,15 +89,6 @@
       "state" : {
         "revision" : "2f58d8ef84438d6517fc78bcea2f8527e3c72936",
         "version" : "2.105.0"
-      }
-    },
-    {
-      "identity" : "swift-nio-ssh",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Wellz26/swift-nio-ssh",
-      "state" : {
-        "revision" : "053c2aaa300c8c5bca0f3ed39b2eacfa6de07615",
-        "version" : "0.3.8"
       }
     },
     {
