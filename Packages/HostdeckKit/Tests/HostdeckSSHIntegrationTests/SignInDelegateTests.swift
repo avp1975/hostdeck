@@ -487,6 +487,26 @@ struct SignInDelegateTests {
         #expect(signIn.attempt.failure == nil)
     }
 
+    /// The server waited for a request on the phone, then refused: denied or expired. The
+    /// password by itself might send another request, with nothing on the screen to say why.
+    @Test func noLastResortAfterAWaitForAConfirmation() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        try await signIn.challenge("Approve the request on your phone.", [])
+        await signIn.loop.advanceTime(by: .milliseconds(2100))
+        #expect(try await signIn.request([.password, .keyboardInteractive]).all == [.failed])
+        #expect(signIn.attempt.failure == .signInRefused)
+    }
+
+    /// A notice the server went past at once says nothing about a phone.
+    @Test func lastResortAfterANotice() async throws {
+        let signIn = SignIn()
+        try await signIn.startQuestions()
+        try await signIn.challenge("Your password will expire in 5 days.", [])
+        await signIn.loop.advanceTime(by: .milliseconds(1900))
+        #expect(try await signIn.request([.password, .keyboardInteractive]).all == [.password("stored")])
+    }
+
     @Test func noLastResortAfterCancel() async throws {
         let signIn = SignIn()
         try await signIn.startQuestions()

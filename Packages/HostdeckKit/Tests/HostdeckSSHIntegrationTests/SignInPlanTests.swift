@@ -281,6 +281,24 @@ struct SignInPlanTests {
         #expect(plan.next(available: Self.both, partialSuccess: false) == .fail(.signInRefused))
     }
 
+    /// A request on the phone, denied or expired: the password by itself might send another one.
+    @Test func noLastResortAfterAWaitForAConfirmation() {
+        var (plan, _) = started(.password, Self.both)
+        plan.noteMessage()
+        plan.noteLongWait()
+        #expect(plan.next(available: Self.both, partialSuccess: false) == .fail(.signInRefused))
+        // The request expired and the server asked for a code instead, three times in vain:
+        // the password would go through the same stack and send a request again.
+        (plan, _) = started(.password, Self.both)
+        plan.noteMessage()
+        plan.noteLongWait()
+        for attempt in 1...3 {
+            plan.noteQuestion(answeredByPerson: true)
+            let step = plan.next(available: Self.both, partialSuccess: false)
+            #expect(step == (attempt == 3 ? .fail(.answerRefused) : .questions))
+        }
+    }
+
     @Test func noLastResort() {
         // The person typed the same password.
         var (plan, _) = started(.password, Self.both)

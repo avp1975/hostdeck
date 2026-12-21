@@ -54,6 +54,8 @@ struct SignInPlan {
     private var isLastResort = false
     /// The login itself was accepted and the server wants more.
     private var passedFirstStep = false
+    /// The server waited after a message on this connection, as for a request on a phone.
+    private var waitedForConfirmation = false
 
     /// The running step repeats one whose answer was refused.
     private(set) var isRetry = false
@@ -139,7 +141,10 @@ struct SignInPlan {
 
     /// The server took its time after a message, as for a confirmation on another device. After a
     /// mere notice it goes on at once.
-    mutating func noteLongWait() { neededAnswer = true }
+    mutating func noteLongWait() {
+        neededAnswer = true
+        waitedForConfirmation = true
+    }
 
     private mutating func following(_ previous: Step?, available: NIOSSHAvailableUserAuthenticationMethods,
                                     partialSuccess: Bool) -> Step {
@@ -217,9 +222,12 @@ struct SignInPlan {
 
     /// The server's questions led nowhere. If none of them asked for the saved password, they may
     /// have been about something else (a one-time password) and the server may still take it by
-    /// itself. Whether a refusal is then about the password cannot be told.
+    /// itself. Whether a refusal is then about the password cannot be told. Not after the server
+    /// waited for a confirmation: the request was denied or expired, and the password would only
+    /// send another one while the tab says nothing about it.
     private mutating func lastResort(_ available: NIOSSHAvailableUserAuthenticationMethods) -> Step {
-        guard login == .password, !passedFirstStep, !savedPasswordSent, available.contains(.password) else {
+        guard login == .password, !passedFirstStep, !savedPasswordSent, !waitedForConfirmation,
+              available.contains(.password) else {
             return .fail(refusal)
         }
         isLastResort = true
