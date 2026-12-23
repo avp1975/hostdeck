@@ -873,4 +873,291 @@ final class ConflictScript {
         #expect(lost.state == .failed("Connection lost"))
         #expect(lost.failures.isEmpty)
     }
+
+    // MARK: Many small files
+
+    /// `count` files of `size` bytes in `/srv`, each read taking `delay`, and an empty `/dl`.
+    private func manyFiles(_ count: Int, size: Int = 1000, delay: Duration = .milliseconds(20),
+                           many: Bool = true) -> (FakeFileSystem, InMemoryLocalFileSystem) {
+        let fs = FakeFileSystem()
+        fs.opensManySmallFiles = many
+        fs.setListing("/srv", [])
+        fs.setListing("/dst", [])
+        let local = InMemoryLocalFileSystem()
+        local.addDirectory("/dl")
+        for i in 0..<count { addRemoteFile(fs, "f\(String(format: "%03d", i)).bin", size, delay, seed: UInt8(i)) }
+        return (fs, local)
+    }
+
+    private func addRemoteFile(_ fs: FakeFileSystem, _ name: String, _ size: Int, _ delay: Duration, seed: UInt8 = 1) {
+        fs.setContent(bytes(size, seed: seed), at: "/srv/\(name)")
+        fs.setDelay(.read, "/srv/\(name)", delay)
+    }
+
+    /// The files of `/srv` whose name starts with `prefix`, by name.
+    private func remoteFiles(_ fs: FakeFileSystem, _ prefix: String = "") -> [RemoteItem] {
+        (fs.listing("/srv") ?? []).filter { $0.name.hasPrefix(prefix) }.sorted { $0.name < $1.name }
+    }
+
+    /// The server takes `delay` to answer every open, so many are on their way before the first
+    /// one is refused.
+    private func slowOpens(_ fs: FakeFileSystem, _ delay: Duration) {
+        for item in remoteFiles(fs) { fs.setOpenDelay(item.path, delay) }
+    }
+
+    /// Everything arrived, and every file was counted once.
+    private func expectComplete(_ job: TransferJob, files: Int, bytes: Int) {
+        #expect(job.state == .finished)
+        #expect(job.failures.isEmpty)
+        #expect(job.fileCount == files)
+        #expect(job.doneFiles == files)
+        #expect(job.transferredFiles == files)
+        #expect(job.totalBytes == UInt64(bytes))
+        #expect(job.doneBytes == job.totalBytes)
+    }
+
+    /// With the setting at 1 a file starts only when nothing at all is open, so this passes only
+    /// if every slot was given back.
+    private func expectSlotsFree(_ manager: TransferManager, _ fs: FakeFileSystem,
+                                 _ local: InMemoryLocalFileSystem) async {
+        fs.openLimit = nil
+        fs.setContent(Data("probe".utf8), at: "/srv/probe.txt")
+        local.addDirectory("/probe")
+        manager.maxParallelFiles = 1
+        let job = manager.download(remoteFiles(fs, "probe"), to: fileURL("/probe"))
+        #expect(await waitDone(job, timeout: .seconds(2)))
+        #expect(local.content("/probe/probe.txt") == Data("probe".utf8))
+        #expect(fs.openReaders == 0)
+        #expect(fs.openWriters == 0)
+    }
+
+    @Test func manySmallFilesGoAtOnce() async throws {
+        let (fs, local) = manyFiles(100, delay: .milliseconds(100))
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        expectComplete(job, files: 100, bytes: 100_000)
+        #expect(fs.peakOpen == 32)
+        #expect(job.progress.peakUndrained <= 3 + 32 + 1)
+        for i in 0..<100 {
+            #expect(local.content("/dl/f\(String(format: "%03d", i)).bin") == bytes(1000, seed: UInt8(i)))
+        }
+        // The first files of the plan are the first to start.
+        #expect(Set(fs.calls(.read).prefix(32)) == Set(remoteFiles(fs).prefix(32).map { "read \($0.path)" }))
+        await expectSlotsFree(manager, fs, local)
+    }
+
+    @Test func smallFilesShareTheSettingByDefault() async throws {
+        let (fs, local) = manyFiles(100, delay: .milliseconds(5), many: false)
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        expectComplete(job, files: 100, bytes: 100_000)
+        #expect(fs.peakOpen == 3)
+    }
+
+    @Test func settingOneMeansOneFileAtATime() async throws {
+        let (fs, local) = manyFiles(20, delay: .milliseconds(5))
+        addRemoteFile(fs, "g.bin", 300_000, .milliseconds(5))
+        let manager = makeTransfers(fs, local, parallel: 1)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        expectComplete(job, files: 21, bytes: 320_000)
+        #expect(fs.peakOpen == 1)
+    }
+
+    @Test func largerFilesKeepToTheSetting() async throws {
+        let (fs, local) = manyFiles(5, size: 300_000, delay: .milliseconds(50))
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        expectComplete(job, files: 5, bytes: 1_500_000)
+        #expect(fs.peakOpen == 3)
+    }
+
+    @Test func smallFilesComeOnTopOfLargerOnes() async throws {
+        // 256 KiB is still small, a byte more is not.
+        let (fs, local) = manyFiles(40, size: 256 * 1024, delay: .milliseconds(200))
+        for i in 0..<3 { addRemoteFile(fs, "a\(i).bin", 256 * 1024 + 1, .milliseconds(400)) }
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty)
+        #expect(job.transferredFiles == 43)
+        #expect(fs.peakOpen == 35)
+    }
+
+    @Test func loweringTheSettingToOneWaitsForSmallFiles() async throws {
+        let (fs, local) = manyFiles(8, delay: .milliseconds(300))
+        addRemoteFile(fs, "g.bin", 1000, .milliseconds(50))
+        let manager = makeTransfers(fs, local)
+        let first = manager.download(remoteFiles(fs, "f"), to: fileURL("/dl"))
+        #expect(await waitUntil { fs.openReaders == 8 })
+        manager.maxParallelFiles = 1
+        let second = manager.download(remoteFiles(fs, "g"), to: fileURL("/dl"))
+        #expect(await waitDone(first))
+        #expect(await waitDone(second))
+        #expect(fs.peakOpen == 8)
+        expectComplete(second, files: 1, bytes: 1000)
+    }
+
+    // MARK: Refused opens
+
+    @Test func refusedOpensAreTriedAgain() async throws {
+        let (fs, local) = manyFiles(100, delay: .milliseconds(5))
+        slowOpens(fs, .milliseconds(10))
+        fs.openLimit = 5
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        expectComplete(job, files: 100, bytes: 100_000)
+        #expect(!local.allPaths.contains { $0.hasSuffix(".hostdeck-download") })
+        // The server's limit is remembered: hardly anything is refused the next time.
+        local.addDirectory("/dl2")
+        fs.clearCalls()
+        let again = manager.download(remoteFiles(fs), to: fileURL("/dl2"))
+        #expect(await waitDone(again))
+        expectComplete(again, files: 100, bytes: 100_000)
+        #expect(fs.calls(.read).count == 100)
+        await expectSlotsFree(manager, fs, local)
+    }
+
+    @Test func refusedUploadsAreTriedAgainWithoutAskingTwice() async throws {
+        let (fs, local) = manyFiles(0)
+        fs.openLimit = 5
+        var urls: [URL] = []
+        for i in 0..<100 {
+            local.addFile("/src/f\(i).txt", bytes(1000, seed: UInt8(i)))
+            fs.setDelay(.write, "/dst/f\(i).txt", .milliseconds(5))
+            fs.setOpenDelay("/dst/f\(i).txt", .milliseconds(10))
+            if i % 2 == 0 { fs.setContent(Data("old".utf8), at: "/dst/f\(i).txt") }
+            urls.append(fileURL("/src/f\(i).txt"))
+        }
+        let manager = makeTransfers(fs, local)
+        let script = ConflictScript { _ in (.replace, false) }
+        script.install(on: manager)
+        let job = manager.upload(urls, to: "/dst")
+        #expect(await waitDone(job))
+        expectComplete(job, files: 100, bytes: 100_000)
+        #expect(script.questions.count == 50)
+        #expect(Set(script.questions.map(\.name)).count == 50)
+        for i in 0..<100 { #expect(fs.content(at: "/dst/f\(i).txt") == bytes(1000, seed: UInt8(i))) }
+        #expect(fs.calls(.remove).isEmpty)
+        await expectSlotsFree(manager, fs, local)
+    }
+
+    /// Larger files hold every handle the server gives: small ones wait for one of them to end
+    /// instead of using up their tries at once.
+    @Test func refusedFileWaitsForAnotherToEnd() async throws {
+        let (fs, local) = manyFiles(20, delay: .milliseconds(5))
+        fs.openLimit = 3
+        for i in 0..<3 { addRemoteFile(fs, "a\(i).bin", 300_000, .milliseconds(150)) }
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        expectComplete(job, files: 23, bytes: 920_000)
+        await expectSlotsFree(manager, fs, local)
+    }
+
+    @Test func alwaysRefusedFileIsReportedOnce() async throws {
+        let (fs, local) = manyFiles(40)
+        fs.setError(.read, "/srv/f010.bin", .other("no"))
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        #expect(job.state == .finished)
+        #expect(job.failures.map(\.name) == ["f010.bin"])
+        #expect(job.failures.map(\.message) == ["no"])
+        #expect(job.doneFiles == 40)
+        #expect(job.transferredFiles == 39)
+        #expect(job.totalBytes == 39_000)
+        #expect(job.doneBytes == job.totalBytes)
+        let tries = fs.calls(.read).count { $0 == "read /srv/f010.bin" }
+        #expect(tries > 1 && tries <= 6)
+
+        // With no other file open it is not tried again.
+        fs.clearCalls()
+        local.addDirectory("/dl2")
+        let alone = manager.download(remoteFiles(fs, "f010"), to: fileURL("/dl2"))
+        #expect(await waitDone(alone))
+        #expect(alone.failures.map(\.message) == ["no"])
+        #expect(fs.calls(.read).count == 1)
+        await expectSlotsFree(manager, fs, local)
+    }
+
+    @Test func refusedOpenIsFinalOnADefaultFileSystem() async throws {
+        let (fs, local) = manyFiles(10, many: false)
+        fs.setError(.read, "/srv/f001.bin", .other("no"))
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        #expect(job.failures.map(\.message) == ["no"])
+        #expect(fs.calls(.read).count == 10)
+    }
+
+    @Test func otherErrorsAreNotTriedAgain() async throws {
+        let (fs, local) = manyFiles(10)
+        fs.setError(.read, "/srv/f001.bin", .permissionDenied(action: .read, path: "/srv/f001.bin", user: "tester"))
+        fs.setError(.read, "/srv/f002.bin", .notFound(path: "/srv/f002.bin"))
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        #expect(Set(job.failures.map(\.name)) == ["f001.bin", "f002.bin"])
+        #expect(fs.calls(.read).count == 10)
+    }
+
+    @Test func existingFileIsAConflictNotARetry() async throws {
+        let (fs, local) = manyFiles(0)
+        // The folder cannot be listed, so the clash shows only when the file is opened.
+        fs.setError(.list, "/dst", .permissionDenied(action: .list, path: "/dst", user: "tester"))
+        fs.setContent(Data("old".utf8), at: "/dst/f3.txt")
+        for i in 0..<10 {
+            local.addFile("/src/f\(i).txt", bytes(1000))
+            fs.setDelay(.write, "/dst/f\(i).txt", .milliseconds(20))
+        }
+        let manager = makeTransfers(fs, local)
+        let job = manager.upload((0..<10).map { fileURL("/src/f\($0).txt") }, to: "/dst")
+        #expect(await waitDone(job))
+        #expect(job.failures.map(\.message) == [RemoteError.alreadyExists(path: "/dst/f3.txt").userMessage])
+        #expect(fs.content(at: "/dst/f3.txt") == Data("old".utf8))
+        #expect(fs.calls(.write).count == 10)
+    }
+
+    @Test func cancelDuringARetryFreesEverySlot() async throws {
+        let (fs, local) = manyFiles(20)
+        fs.openLimit = 2
+        for i in 0..<2 { addRemoteFile(fs, "a\(i).bin", 300_000, .seconds(30)) }
+        let paths = LocalPathRegistry()
+        let manager = makeTransfers(fs, local, paths: paths)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        // Both handles are taken for long; the refused files wait for their next try.
+        #expect(await waitUntil { fs.calls(.read).count >= 3 })
+        try await Task.sleep(for: .milliseconds(50))
+        job.cancel()
+        #expect(await waitDone(job, timeout: .seconds(2)))
+        #expect(job.state == .cancelled)
+        #expect(job.failures.isEmpty)
+        for item in remoteFiles(fs) { #expect(!paths.isHeld(fileURL("/dl/\(item.name)"))) }
+        #expect(!local.allPaths.contains { $0.hasPrefix("/dl/") })
+        await expectSlotsFree(manager, fs, local)
+    }
+
+    @Test func jobsTakeTurnsWhileFilesWaitForAnotherTry() async throws {
+        let (fs, local) = manyFiles(60, delay: .milliseconds(40))
+        addRemoteFile(fs, "g.bin", 1000, .milliseconds(5))
+        slowOpens(fs, .milliseconds(20))
+        fs.openLimit = 2
+        local.addDirectory("/dl2")
+        let manager = makeTransfers(fs, local)
+        let a = manager.download(remoteFiles(fs, "f"), to: fileURL("/dl"))
+        #expect(await waitUntil { a.progress.snapshot(failuresFrom: 0).transferredFiles >= 3 })
+        let before = a.progress.snapshot(failuresFrom: 0).transferredFiles
+        let b = manager.download(remoteFiles(fs, "g"), to: fileURL("/dl2"))
+        #expect(await waitDone(b))
+        // More than twenty files of the first job were in line already.
+        #expect(a.progress.snapshot(failuresFrom: 0).transferredFiles - before <= 6)
+        expectComplete(b, files: 1, bytes: 1000)
+        #expect(await waitDone(a))
+        expectComplete(a, files: 60, bytes: 60_000)
+    }
 }

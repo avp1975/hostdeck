@@ -237,6 +237,9 @@ public protocol RemoteFileWriter: AnyObject, Sendable {
 /// them against its own working directory).
 public protocol RemoteFileSystem: AnyObject, Sendable {
     var user: String { get }
+    /// Many files can be open at once at no cost (their requests share one connection), so
+    /// transfers open small files many at a time. false unless the file system says otherwise.
+    var opensManySmallFiles: Bool { get }
     func home() async throws(RemoteError) -> String
     func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem
@@ -260,4 +263,8 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
     func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter
     /// Removes one file or symlink (not a directory), e.g. a partial upload.
     func remove(_ path: String) async throws(RemoteError)
+}
+
+extension RemoteFileSystem {
+    public var opensManySmallFiles: Bool { false }
 }

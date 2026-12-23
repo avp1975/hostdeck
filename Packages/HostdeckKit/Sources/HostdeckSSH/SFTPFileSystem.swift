@@ -16,6 +16,7 @@ public final class SFTPFileSystem: RemoteFileSystem {
     public static let defaultRecycleAfter = 256
 
     public let user: String
+    public var opensManySmallFiles: Bool { true }
     let pool: SFTPClientPool<SFTPClient>
     /// Shared by the file streams opened here.
     let flight = SFTPFlightControl()

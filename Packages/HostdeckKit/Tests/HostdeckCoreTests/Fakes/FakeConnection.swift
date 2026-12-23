@@ -574,6 +574,9 @@ final class FakeFileSystem: RemoteFileSystem {
         var openDelays: [String: Duration] = [:]
         var disconnected = false
         var refusesClosedFolders = false
+        var opensManySmallFiles = false
+        var openLimit: Int?
+        var peakOpen = 0
     }
 
     let user: String
@@ -807,17 +810,36 @@ final class FakeFileSystem: RemoteFileSystem {
     var peakOpenReaders: Int { state.withLock { $0.peakOpenReaders } }
     var openWriters: Int { state.withLock { $0.openWriters } }
     var peakOpenWriters: Int { state.withLock { $0.peakOpenWriters } }
+    /// The most readers and writers together that were ever open at once.
+    var peakOpen: Int { state.withLock { $0.peakOpen } }
 
-    fileprivate func streamOpened(reader: Bool) {
-        state.withLock { s in
-            if reader {
-                s.openReaders += 1
-                s.peakOpenReaders = max(s.peakOpenReaders, s.openReaders)
-            } else {
-                s.openWriters += 1
-                s.peakOpenWriters = max(s.peakOpenWriters, s.openWriters)
-            }
+    /// What the file system says about many small files at once (false unless set, like the
+    /// protocol's default).
+    var opensManySmallFiles: Bool {
+        get { state.withLock { $0.opensManySmallFiles } }
+        set { state.withLock { $0.opensManySmallFiles = newValue } }
+    }
+
+    /// The server's limit of open handles: `openRead`/`openWrite` beyond it fail with `.other`
+    /// and leave nothing behind (nil = no limit).
+    var openLimit: Int? {
+        get { state.withLock { $0.openLimit } }
+        set { state.withLock { $0.openLimit = newValue } }
+    }
+
+    /// Counts a stream as open, or refuses it over `openLimit`.
+    private static func openStream(_ s: inout State, _ path: String, reader: Bool) throws(RemoteError) {
+        if let limit = s.openLimit, s.openReaders + s.openWriters >= limit {
+            throw .other("SFTP error (\(path)): Failure.")
         }
+        if reader {
+            s.openReaders += 1
+            s.peakOpenReaders = max(s.peakOpenReaders, s.openReaders)
+        } else {
+            s.openWriters += 1
+            s.peakOpenWriters = max(s.peakOpenWriters, s.openWriters)
+        }
+        s.peakOpen = max(s.peakOpen, s.openReaders + s.openWriters)
     }
 
     fileprivate func streamClosed(reader: Bool) {
@@ -842,10 +864,11 @@ final class FakeFileSystem: RemoteFileSystem {
             switch Self.existing(s, path) {
             case .missing: throw .notFound(path: path)
             case .notRegular: throw .notRegularFile(path)
-            case .file: return s.contents[path] ?? Data()  // listed without content: empty
+            case .file:
+                try Self.openStream(&s, path, reader: true)
+                return s.contents[path] ?? Data()  // listed without content: empty
             }
         }
-        streamOpened(reader: true)
         return FakeFileReader(fs: self, path: path, data: data)
     }
 
@@ -862,11 +885,11 @@ final class FakeFileSystem: RemoteFileSystem {
             let exists = existing != .missing
             if exists, mode == .createNew { throw .alreadyExists(path: path) }
             if existing == .notRegular { throw .notRegularFile(path) }
+            try Self.openStream(&s, path, reader: false)
             s.contents[path] = Data()
             let requested = permissions ?? Permissions(mode: 0o644)
             Self.upsertFile(&s, path, size: 0, permissions: exists ? nil : Permissions(mode: requested.mode & ~s.umask))
         }
-        streamOpened(reader: false)
         return FakeFileWriter(fs: self, path: path)
     }
 

@@ -3,7 +3,9 @@ import Observation
 import Synchronization
 
 /// Uploads and downloads of one connection (a tab): a list of jobs, at most `maxParallelFiles`
-/// files at a time over all of them.
+/// files at a time over all of them. Where the file system opens many small files at once
+/// (`opensManySmallFiles`), up to `TransferEngine.smallFilesAtOnce` of those go on top of that,
+/// unless `maxParallelFiles` is 1; a server that refuses so many gets fewer.
 ///
 /// Rules: folders are expanded recursively (symlinks to folders are never followed: «Skipped:
 /// link to a folder»; FIFOs, sockets, devices and broken links: «Skipped: not a regular file»).
@@ -24,7 +26,8 @@ public final class TransferManager {
     @ObservationIgnored
     public var askConflict: @MainActor (ConflictQuestion) async -> ConflictAnswer? = { _ in (.skip, true) }
 
-    /// How many files may be open at once on this connection; values below 1 count as 1. A new
+    /// How many files may be open at once on this connection (small ones may go on top, see
+    /// above; 1 always means one file at a time); values below 1 count as 1. A new
     /// value applies to files that start afterwards, running files are never interrupted.
     public var maxParallelFiles: Int {
         get { slots.limit }
@@ -50,7 +53,7 @@ public final class TransferManager {
          local: LocalFileSystem, maxParallelFiles: Int, localPaths: LocalPathRegistry) {
         self.fileSystem = fileSystem
         self.local = local
-        self.slots = TransferSlots(max(1, maxParallelFiles))
+        self.slots = TransferSlots(maxParallelFiles, small: TransferEngine.smallFilesAtOnce)
         self.localPaths = localPaths
     }
 
@@ -232,6 +235,10 @@ struct TransferEngine: Sendable {
     }
 
     static let blockSize = 256 * 1024
+    /// Planned size, in bytes, up to which a file counts as small.
+    static let smallFile = 256 * 1024
+    /// How many small files go at once where the file system allows it.
+    static let smallFilesAtOnce = 32
 
     let work: Work
     let job: TransferJob
@@ -381,17 +388,18 @@ struct TransferEngine: Sendable {
 
                 let temporaryClash = planPaths.contains(
                     LocalPathRegistry.fold(Self.key(folder + [name + FileTransfer.temporarySuffix])))
+                let small = fs.opensManySmallFiles && entry.size <= Self.smallFile
                 let transfer = FileTransfer(
                     display: display, name: name, source: entry.source,
                     target: destination.target(in: folder, name), replace: replace, plannedSize: entry.size,
                     modified: entry.modified, permissions: entry.permissions,
                     fs: fs, local: local, progress: progress, slots: slots,
-                    localPaths: localPaths, avoidPlainTemporary: temporaryClash)
+                    small: small, jobID: job.id, localPaths: localPaths, avoidPlainTemporary: temporaryClash)
                 // The slot is taken only now, so this job waits in line with at most one file; a
                 // finished or raised limit wakes it.
-                let held = await slots.acquire()
+                let held = await slots.acquire(small: small, job: job.id)
                 if !held || progress.stop != nil || Task.isCancelled {
-                    if held { slots.release() }
+                    if held { slots.release(small: small) }
                     if case .local(let url) = transfer.target { localPaths.releaseFinal(url) }
                     cancelled = true
                     break entries
@@ -400,9 +408,9 @@ struct TransferEngine: Sendable {
                 pending += 1
                 progress.noteUndrained(pending)
                 // Finished children are read as they come, so a job with very many files does not
-                // keep every result. Beyond the limit at least one child has finished, so this only
-                // waits right after the limit was lowered.
-                while pending > slots.limit {
+                // keep every result. Beyond the limit at least one child has finished or waits for
+                // another try, so this only waits after a limit was lowered or an open refused.
+                while pending > slots.total(manySmall: fs.opensManySmallFiles) {
                     guard let result = await group.next() else { break }
                     pending -= 1
                     if result == .connectionLost {
@@ -467,45 +475,96 @@ private final class AnswerBox: Sendable {
     }
 }
 
-/// At most `limit` files open at once over all jobs of a connection. The limit can change while
-/// files run: a lower one waits for running files to finish, a higher one admits waiters at once.
+/// Which files may be open at once over all jobs of a connection: at most `limit` larger ones and,
+/// on top of them, `smallLimit` small ones. A limit of 1 means one file at a time, small ones
+/// included. The limit can change while files run: a lower one waits for running files to finish,
+/// a higher one admits waiters at once.
 final class TransferSlots: Sendable {
+    /// The files open besides one's own.
+    struct Others: Sendable {
+        var all: Int
+        var small: Int
+    }
+
+    private struct Waiter {
+        let id: Int
+        let small: Bool
+        let job: UUID
+        /// `State.ended` when the server refused this file (nil: not refused).
+        let refusedAt: Int?
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
     private struct State {
         var limit: Int
+        var smallLimit: Int
         var used = 0
+        var smallUsed = 0
+        /// How many files have ended.
+        var ended = 0
         var nextID = 0
-        var waiters: [(id: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+        var waiters: [Waiter] = []
         var cancelledIDs: Set<Int> = []
+
+        /// A refused file waits until another one has ended, and so given back its handle on the
+        /// server; with nothing open there is nothing to wait for.
+        func admits(small: Bool, refusedAt: Int?) -> Bool {
+            if used + smallUsed == 0 { return true }
+            if limit == 1 { return false }
+            if let refusedAt, ended == refusedAt { return false }
+            return small ? smallUsed < smallLimit : used < limit
+        }
+
+        mutating func take(small: Bool) {
+            if small { smallUsed += 1 } else { used += 1 }
+        }
+
+        mutating func giveBack(small: Bool) {
+            if small { smallUsed -= 1 } else { used -= 1 }
+        }
+
+        func others(small: Bool) -> Others {
+            Others(all: used + smallUsed - 1, small: small ? smallUsed - 1 : smallUsed)
+        }
+
+        /// Hands free slots to waiting tasks, oldest first. The other waiters of a job that got one
+        /// go to the end of the line, so many refused files of one job do not hold up another job.
+        mutating func grant() -> [CheckedContinuation<Bool, Never>] {
+            var granted: [CheckedContinuation<Bool, Never>] = []
+            while let index = waiters.firstIndex(where: { admits(small: $0.small, refusedAt: $0.refusedAt) }) {
+                let waiter = waiters.remove(at: index)
+                take(small: waiter.small)
+                granted.append(waiter.continuation)
+                waiters = waiters.filter { $0.job != waiter.job } + waiters.filter { $0.job == waiter.job }
+            }
+            return granted
+        }
     }
 
     private let state: Mutex<State>
 
-    init(_ count: Int) {
-        state = Mutex(State(limit: max(1, count)))
+    init(_ count: Int, small: Int) {
+        state = Mutex(State(limit: max(1, count), smallLimit: max(1, small)))
     }
 
     var limit: Int { state.withLock { $0.limit } }
 
+    /// How many files may be open at once in all; `manySmall`: small ones have slots of their own.
+    func total(manySmall: Bool) -> Int {
+        state.withLock { manySmall && $0.limit > 1 ? $0.limit + $0.smallLimit : $0.limit }
+    }
+
     func setLimit(_ value: Int) {
-        let granted = state.withLock { s -> [CheckedContinuation<Bool, Never>] in
+        let granted = state.withLock { s in
             s.limit = max(1, value)
-            return Self.grant(&s)
+            return s.grant()
         }
         for continuation in granted { continuation.resume(returning: true) }
     }
 
-    /// Hands free slots to waiting tasks, oldest first (called with the lock held).
-    private static func grant(_ s: inout State) -> [CheckedContinuation<Bool, Never>] {
-        var granted: [CheckedContinuation<Bool, Never>] = []
-        while s.used < s.limit, !s.waiters.isEmpty {
-            s.used += 1
-            granted.append(s.waiters.removeFirst().continuation)
-        }
-        return granted
-    }
-
-    /// true once a slot is held (give it back with `release`); false if the task was cancelled.
-    func acquire() async -> Bool {
+    /// true once a slot is held (give it back with `release` or `refused`, with the same `small`);
+    /// false if the task was cancelled. `refusedAt`: what `refused` returned, for the next try.
+    func acquire(small: Bool, job: UUID, refusedAt: Int? = nil) async -> Bool {
         let id = state.withLock { s in
             s.nextID += 1
             return s.nextID
@@ -514,11 +573,13 @@ final class TransferSlots: Sendable {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 let immediate = state.withLock { s -> Bool? in
                     if s.cancelledIDs.remove(id) != nil { return false }
-                    if s.used < s.limit, s.waiters.isEmpty {
-                        s.used += 1
+                    // Never ahead of a waiter that could go: those were let in already.
+                    if s.admits(small: small, refusedAt: refusedAt) {
+                        s.take(small: small)
                         return true
                     }
-                    s.waiters.append((id, continuation))
+                    s.waiters.append(Waiter(id: id, small: small, job: job, refusedAt: refusedAt,
+                                            continuation: continuation))
                     return nil
                 }
                 if let immediate { continuation.resume(returning: immediate) }
@@ -535,18 +596,40 @@ final class TransferSlots: Sendable {
         }
         state.withLock { _ = $0.cancelledIDs.remove(id) }
         if acquired, Task.isCancelled {
-            release()
+            release(small: small)
             return false
         }
         return acquired
     }
 
-    func release() {
-        let granted = state.withLock { s -> [CheckedContinuation<Bool, Never>] in
-            s.used -= 1
-            return Self.grant(&s)
+    /// The file has ended.
+    func release(small: Bool) {
+        let granted = state.withLock { s in
+            s.giveBack(small: small)
+            s.ended += 1
+            return s.grant()
         }
         for continuation in granted { continuation.resume(returning: true) }
+    }
+
+    /// What is open besides the file that holds a slot of this kind.
+    func others(small: Bool) -> Others { state.withLock { $0.others(small: small) } }
+
+    /// The server refused to open the file while others were open: it may allow fewer open files,
+    /// so from now on at most half as many small ones go at once. Gives the slot back and returns
+    /// what `acquire` needs for the next try; nil, with the slot still held, if no other file was
+    /// open. `before`: the others when the file was about to be opened (they may have ended since).
+    func refused(small: Bool, before: Others) -> Int? {
+        let (refusedAt, granted) = state.withLock { s -> (Int?, [CheckedContinuation<Bool, Never>]) in
+            let now = s.others(small: small)
+            let others = now.all > 0 ? now : before
+            guard others.all > 0 else { return (nil, []) }
+            s.smallLimit = min(s.smallLimit, max(1, others.small / 2))
+            s.giveBack(small: small)
+            return (s.ended, s.grant())
+        }
+        for continuation in granted { continuation.resume(returning: true) }
+        return refusedAt
     }
 }
 
@@ -912,6 +995,9 @@ struct FileTransfer: Sendable {
     let local: LocalFileSystem
     let progress: TransferProgress
     let slots: TransferSlots
+    /// Which kind of slot the file takes.
+    let small: Bool
+    let jobID: UUID
     /// Holds the download's destination (reserved by the coordinator) and its temporary file.
     let localPaths: LocalPathRegistry
     /// `<name>.hostdeck-download` is the name of another file of the job: use a unique variant.
@@ -922,7 +1008,8 @@ struct FileTransfer: Sendable {
         // The destination was reserved for this file; free once it is moved there (or not).
         defer { if case .local(let url) = target { localPaths.releaseFinal(url) } }
         // The coordinator took the slot for this file; it is given back when the file ends.
-        defer { slots.release() }
+        var holdsSlot = true
+        defer { if holdsSlot { slots.release(small: small) } }
         let id = progress.fileStarted(name)
         var planned = Int64(clamping: plannedSize)
         var transferred: Int64 = 0
@@ -930,9 +1017,10 @@ struct FileTransfer: Sendable {
         let result: Result
         switch target {
         case .remote(let path):
-            result = await upload(to: path, transferred: &transferred)
+            result = await upload(to: path, transferred: &transferred, holdsSlot: &holdsSlot)
         case .local(let url):
-            result = await download(to: url, planned: &planned, transferred: &transferred)
+            result = await download(to: url, planned: &planned, transferred: &transferred,
+                                    holdsSlot: &holdsSlot)
         }
         if result == .done { progress.fileTransferred() }
         // Known before the slot is given back, so files queued behind this one do not start.
@@ -961,9 +1049,38 @@ struct FileTransfer: Sendable {
         }
     }
 
+    // MARK: Opening
+
+    /// How often a file is opened at most when the server refuses.
+    private static let openTries = 6
+
+    /// Opens the remote file. Servers limit how many files are open, and SFTP reports that as a
+    /// plain failure: such a refusal while other files are open is not final where many are opened
+    /// at once. The file then gives its slot back and is opened again in a new one. Nothing else
+    /// has been done for the file by then that a new try would repeat. Without a slot
+    /// (`holdsSlot == false`) it always throws `.cancelled`.
+    private func opened<Stream>(
+        holdsSlot: inout Bool, _ open: () async throws(RemoteError) -> Stream
+    ) async throws(RemoteError) -> Stream {
+        var tries = 1
+        while true {
+            let others = slots.others(small: small)
+            do throws(RemoteError) {
+                return try await open()
+            } catch {
+                guard case .other = error, fs.opensManySmallFiles, tries < Self.openTries,
+                      let refusedAt = slots.refused(small: small, before: others) else { throw error }
+                holdsSlot = false
+                holdsSlot = await slots.acquire(small: small, job: jobID, refusedAt: refusedAt)
+                guard holdsSlot, progress.stop == nil else { throw .cancelled }
+                tries += 1
+            }
+        }
+    }
+
     // MARK: Upload
 
-    private func upload(to path: String, transferred: inout Int64) async -> Result {
+    private func upload(to path: String, transferred: inout Int64, holdsSlot: inout Bool) async -> Result {
         let reader: LocalFileReader
         do {
             reader = try local.openRead(URL(filePath: source, directoryHint: .notDirectory))
@@ -975,9 +1092,11 @@ struct FileTransfer: Sendable {
 
         let writer: RemoteFileWriter
         do {
-            writer = try await fs.openWrite(
-                path, mode: replace ? .overwrite : .createNew,
-                permissions: replace ? nil : permissions.map { Permissions(mode: $0 & 0o777) })
+            writer = try await opened(holdsSlot: &holdsSlot) { () async throws(RemoteError) in
+                try await fs.openWrite(
+                    path, mode: replace ? .overwrite : .createNew,
+                    permissions: replace ? nil : permissions.map { Permissions(mode: $0 & 0o777) })
+            }
         } catch {
             // Nothing was written: `.cancelled` means the file was not opened (see
             // `RemoteFileSystem.openWrite`); after `.connectionLost` nothing can be cleaned up.
@@ -1078,10 +1197,13 @@ struct FileTransfer: Sendable {
         throw LocalFileError(loc("Could not create a temporary file in \(folder.path(percentEncoded: false))."))
     }
 
-    private func download(to url: URL, planned: inout Int64, transferred: inout Int64) async -> Result {
+    private func download(to url: URL, planned: inout Int64, transferred: inout Int64,
+                          holdsSlot: inout Bool) async -> Result {
         let reader: RemoteFileReader
         do {
-            reader = try await fs.openRead(source)
+            reader = try await opened(holdsSlot: &holdsSlot) { () async throws(RemoteError) in
+                try await fs.openRead(source)
+            }
         } catch {
             let failure = Failure.remote(error)
             if failure.result == .failed { progress.fail(display, failure.message) }
