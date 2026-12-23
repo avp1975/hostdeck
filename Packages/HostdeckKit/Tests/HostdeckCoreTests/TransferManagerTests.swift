@@ -1012,14 +1012,54 @@ final class ConflictScript {
         #expect(await waitDone(job))
         expectComplete(job, files: 100, bytes: 100_000)
         #expect(!local.allPaths.contains { $0.hasSuffix(".hostdeck-download") })
-        // The server's limit is remembered: hardly anything is refused the next time.
+        await expectSlotsFree(manager, fs, local)
+    }
+
+    @Test func confirmedLowerLimitHoldsForTheJob() async throws {
+        let (fs, local) = manyFiles(100, delay: .milliseconds(20))
+        slowOpens(fs, .milliseconds(10))
+        fs.openLimit = 5
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitUntil { job.progress.snapshot(failuresFrom: 0).transferredFiles >= 20 })
+        // The server would take more now, but this job has learned its limit.
+        fs.openLimit = nil
+        #expect(await waitDone(job))
+        expectComplete(job, files: 100, bytes: 100_000)
+        #expect(fs.peakOpen <= 5)
+
+        // A new job with nothing else running tries again with many.
         local.addDirectory("/dl2")
-        fs.clearCalls()
         let again = manager.download(remoteFiles(fs), to: fileURL("/dl2"))
         #expect(await waitDone(again))
         expectComplete(again, files: 100, bytes: 100_000)
-        #expect(fs.calls(.read).count == 100)
-        await expectSlotsFree(manager, fs, local)
+        #expect(fs.peakOpen == 32)
+    }
+
+    @Test func alwaysFailingSmallFileDoesNotKeepTheLimitLow() async throws {
+        let (fs, local) = manyFiles(200, delay: .milliseconds(50))
+        fs.setError(.read, "/srv/f001.bin", .other("no"))
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitUntil { !job.progress.snapshot(failuresFrom: 0).newFailures.isEmpty })
+        fs.resetPeakOpen()
+        #expect(await waitDone(job))
+        #expect(job.failures.map(\.name) == ["f001.bin"])
+        #expect(job.transferredFiles == 199)
+        #expect(fs.peakOpen == 32)
+    }
+
+    @Test func alwaysFailingLargerFileDoesNotLowerTheLimit() async throws {
+        let (fs, local) = manyFiles(100, delay: .milliseconds(50))
+        addRemoteFile(fs, "a0.bin", 300_000, .milliseconds(100))
+        addRemoteFile(fs, "a1.bin", 300_000, .zero)
+        fs.setError(.read, "/srv/a1.bin", .other("no"))
+        let manager = makeTransfers(fs, local)
+        let job = manager.download(remoteFiles(fs), to: fileURL("/dl"))
+        #expect(await waitDone(job))
+        #expect(job.failures.map(\.name) == ["a1.bin"])
+        #expect(job.transferredFiles == 101)
+        #expect(fs.peakOpen >= 32)
     }
 
     @Test func refusedUploadsAreTriedAgainWithoutAskingTwice() async throws {

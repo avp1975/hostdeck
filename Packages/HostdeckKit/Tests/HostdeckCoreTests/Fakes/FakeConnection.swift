@@ -812,6 +812,8 @@ final class FakeFileSystem: RemoteFileSystem {
     var peakOpenWriters: Int { state.withLock { $0.peakOpenWriters } }
     /// The most readers and writers together that were ever open at once.
     var peakOpen: Int { state.withLock { $0.peakOpen } }
+    /// Measures `peakOpen` anew from what is open now.
+    func resetPeakOpen() { state.withLock { $0.peakOpen = $0.openReaders + $0.openWriters } }
 
     /// What the file system says about many small files at once (false unless set, like the
     /// protocol's default).

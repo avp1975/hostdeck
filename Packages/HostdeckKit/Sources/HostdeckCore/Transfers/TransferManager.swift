@@ -172,6 +172,8 @@ public final class TransferManager {
     }
 
     private func start(_ job: TransferJob, _ work: TransferEngine.Work) {
+        // What an earlier job learned about the server may no longer hold.
+        if activeCount == 0 { slots.restoreSmallLimit(evenConfirmed: true) }
         jobs.append(job)
         job.startTicker()
         let engine = TransferEngine(
@@ -497,7 +499,11 @@ final class TransferSlots: Sendable {
 
     private struct State {
         var limit: Int
+        let fullSmallLimit: Int
+        /// Lowered when the server refuses to open small files.
         var smallLimit: Int
+        /// A refused file opened on a later try, so the refusals were about how many are open.
+        var lowerLimitConfirmed = false
         var used = 0
         var smallUsed = 0
         /// How many files have ended.
@@ -544,7 +550,7 @@ final class TransferSlots: Sendable {
     private let state: Mutex<State>
 
     init(_ count: Int, small: Int) {
-        state = Mutex(State(limit: max(1, count), smallLimit: max(1, small)))
+        state = Mutex(State(limit: max(1, count), fullSmallLimit: max(1, small), smallLimit: max(1, small)))
     }
 
     var limit: Int { state.withLock { $0.limit } }
@@ -615,8 +621,9 @@ final class TransferSlots: Sendable {
     /// What is open besides the file that holds a slot of this kind.
     func others(small: Bool) -> Others { state.withLock { $0.others(small: small) } }
 
-    /// The server refused to open the file while others were open: it may allow fewer open files,
-    /// so from now on at most half as many small ones go at once. Gives the slot back and returns
+    /// The server refused to open the file while others were open. If it is a small one, at most
+    /// half as many small ones go at once from now on: the server may allow fewer open files. That
+    /// is a guess until `openedAfterRefusal`; `restoreSmallLimit` takes it back. Gives the slot back and returns
     /// what `acquire` needs for the next try; nil, with the slot still held, if no other file was
     /// open. `before`: the others when the file was about to be opened (they may have ended since).
     func refused(small: Bool, before: Others) -> Int? {
@@ -624,12 +631,29 @@ final class TransferSlots: Sendable {
             let now = s.others(small: small)
             let others = now.all > 0 ? now : before
             guard others.all > 0 else { return (nil, []) }
-            s.smallLimit = min(s.smallLimit, max(1, others.small / 2))
+            if small { s.smallLimit = min(s.smallLimit, max(1, others.small / 2)) }
             s.giveBack(small: small)
             return (s.ended, s.grant())
         }
         for continuation in granted { continuation.resume(returning: true) }
         return refusedAt
+    }
+
+    /// A refused file opened on a later try: a lowered small limit stays.
+    func openedAfterRefusal() {
+        state.withLock { if $0.smallLimit < $0.fullSmallLimit { $0.lowerLimitConfirmed = true } }
+    }
+
+    /// Allows as many small files as at first again; a confirmed lower limit only gives way with
+    /// `evenConfirmed`.
+    func restoreSmallLimit(evenConfirmed: Bool) {
+        let granted = state.withLock { s -> [CheckedContinuation<Bool, Never>] in
+            guard evenConfirmed || !s.lowerLimitConfirmed else { return [] }
+            s.smallLimit = s.fullSmallLimit
+            s.lowerLimitConfirmed = false
+            return s.grant()
+        }
+        for continuation in granted { continuation.resume(returning: true) }
     }
 }
 
@@ -1066,10 +1090,17 @@ struct FileTransfer: Sendable {
         while true {
             let others = slots.others(small: small)
             do throws(RemoteError) {
-                return try await open()
+                let stream = try await open()
+                if tries > 1 { slots.openedAfterRefusal() }
+                return stream
             } catch {
-                guard case .other = error, fs.opensManySmallFiles, tries < Self.openTries,
-                      let refusedAt = slots.refused(small: small, before: others) else { throw error }
+                guard case .other = error, fs.opensManySmallFiles else { throw error }
+                guard tries < Self.openTries,
+                      let refusedAt = slots.refused(small: small, before: others) else {
+                    // Failed for good: the refusals may have had nothing to do with open files.
+                    slots.restoreSmallLimit(evenConfirmed: false)
+                    throw error
+                }
                 holdsSlot = false
                 holdsSlot = await slots.acquire(small: small, job: jobID, refusedAt: refusedAt)
                 guard holdsSlot, progress.stop == nil else { throw .cancelled }
@@ -1098,8 +1129,9 @@ struct FileTransfer: Sendable {
                     permissions: replace ? nil : permissions.map { Permissions(mode: $0 & 0o777) })
             }
         } catch {
-            // Nothing was written: `.cancelled` means the file was not opened (see
-            // `RemoteFileSystem.openWrite`); after `.connectionLost` nothing can be cleaned up.
+            // Nothing was written: `.cancelled` means that no try opened the file (see
+            // `RemoteFileSystem.openWrite`; earlier tries, if any, were refused by the server);
+            // after `.connectionLost` nothing can be cleaned up.
             let failure = Failure.remote(error)
             if failure.result == .failed { progress.fail(display, failure.message) }
             return failure.result
