@@ -45,6 +45,8 @@ final class SFTPStreamFlightTests {
 
     private func expectAllReturned(_ fs: SFTPFileSystem) async {
         #expect(fs.flight.openStreams == 0)
+        #expect(fs.flight.permitsOut == 0)
+        #expect(fs.flight.waiting == 0)
         #expect(await fs.pool.leasesOut == 0)
     }
 
@@ -182,6 +184,135 @@ final class SFTPStreamFlightTests {
             await reader.close()
             #expect(fs.flight.openStreams == 3)
             #expect(await fs.pool.leasesOut == 0)
+        }
+    }
+
+    // MARK: More streams than the limit
+
+    /// Sixteen files being read and sixteen being written, two requests or more each.
+    private func start(_ fs: SFTPFileSystem) async throws -> [Task<Int, Error>] {
+        var running: [Task<Int, Error>] = []
+        for _ in 0..<16 {
+            let reader = try await reader(fs), writer = try await writer(fs)
+            running.append(Task {
+                var total = 0
+                do {
+                    while case let chunk = try await reader.read(maxLength: 1 << 20), !chunk.isEmpty { total += chunk.count }
+                } catch {
+                    await reader.close()
+                    throw error
+                }
+                await reader.close()
+                return total
+            })
+            running.append(Task {
+                do { try await writer.write(Data(count: 1 << 20)) } catch {
+                    try? await writer.close()
+                    throw error
+                }
+                try await writer.close()
+                return 1 << 20
+            })
+        }
+        return running
+    }
+
+    @Test func manyStreamsStayWithinTheLimit() async throws {
+        try await withServer(size: 1 << 20, warm: false) { server, _, fs in
+            server.watch { fs.flight.limit }
+            server.set(.held)
+            let running = try await start(fs)
+            try await eventually { server.unanswered >= 8 && fs.flight.waiting >= 32 }
+            // Time for a request that should not come.
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(server.unanswered == 8)
+            server.set(.flowing)
+            for task in running { #expect(try await task.value == 1 << 20) }
+            #expect(server.excess == 0)
+            #expect(server.bytesWritten == 16 << 20)
+            await expectAllReturned(fs)
+        }
+    }
+
+    /// While nothing is answered, a cancelled stream ends unless it has a request on its way.
+    @Test func cancelledWhileWaitingForPermits() async throws {
+        try await withServer(warm: false) { server, _, fs in
+            server.set(.held)
+            let running = try await start(fs)
+            try await eventually { server.unanswered == 8 && fs.flight.waiting >= 32 }
+            for task in running { task.cancel() }
+            try await eventually { fs.flight.waiting == 0 && fs.flight.permitsOut == 8 }
+            server.set(.flowing)
+            for task in running { await #expect(throws: RemoteError.cancelled) { try await task.value } }
+            #expect(server.bytesWritten <= 8 * 32_000)
+            await expectAllReturned(fs)
+        }
+    }
+
+    /// One stream has all permits. The others, with nothing on their way, end without an answer.
+    @Test func cancelledWithNothingOnItsWay() async throws {
+        try await withServer(warm: false) { server, _, fs in
+            let busy = try await reader(fs)
+            server.set(.held)
+            let first = Task { try await busy.read(maxLength: 1000) }
+            try await eventually { server.unanswered == 8 }
+            let reader = try await reader(fs), writer = try await writer(fs)
+            let reading = Task { try await reader.read(maxLength: 1000) }
+            let writing = Task { try await writer.write(Data(count: 1 << 20)) }
+            try await eventually { fs.flight.waiting >= 4 }
+            reading.cancel()
+            writing.cancel()
+            try await eventually { fs.flight.openStreams == 1 }
+            #expect(fs.flight.waiting == 0)
+            #expect(server.unanswered == 8)
+            server.set(.flowing)
+            await #expect(throws: RemoteError.cancelled) { try await reading.value }
+            await #expect(throws: RemoteError.cancelled) { try await writing.value }
+            #expect(try await first.value.count == 1000)
+            #expect(server.bytesWritten == 0)
+            await busy.close()
+            await expectAllReturned(fs)
+        }
+    }
+
+    /// What a writer took is still written after `close()` and after it is dropped; what a reader
+    /// asked for ahead is not sent any more.
+    @Test func closedWhileWaitingForPermits() async throws {
+        try await withServer(warm: false) { server, _, fs in
+            let busy = try await reader(fs)
+            server.set(.held)
+            let first = Task { try await busy.read(maxLength: 1000) }
+            try await eventually { server.unanswered == 8 }
+            let closed = try await writer(fs)
+            try await closed.write(Data(count: 64_000))
+            do {
+                let dropped = try await writer(fs)
+                try await dropped.write(Data(count: 64_000))
+            }
+            let closing = Task { try await closed.close() }
+            #expect(fs.flight.waiting == 4)
+            server.set(.flowing)
+            try await closing.value
+            #expect(try await first.value.count == 1000)
+            await busy.close()
+            try await eventually { fs.flight.openStreams == 0 }
+            #expect(server.bytesWritten == 128_000)
+            try await eventually { await fs.pool.leasesOut == 0 }
+            await expectAllReturned(fs)
+        }
+    }
+
+    @Test(arguments: Loss.allCases) func lostWhileWaitingForPermits(_ loss: Loss) async throws {
+        try await withServer(warm: false) { server, connection, fs in
+            server.set(.held)
+            let running = try await start(fs)
+            try await eventually { server.unanswered == 8 && fs.flight.waiting >= 32 }
+            switch loss {
+            case .serverEndsChannel: server.set(.failing)
+            case .disconnect: await connection.close()
+            }
+            for task in running { await #expect(throws: RemoteError.self) { try await task.value } }
+            await expectAllReturned(fs)
         }
     }
 }

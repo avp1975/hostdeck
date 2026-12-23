@@ -1,4 +1,4 @@
-import Citadel
+@testable import Citadel
 import Foundation
 import NIOCore
 import NIOPosix
@@ -15,36 +15,116 @@ final class MemorySFTPServer: SFTPDelegate {
     let size: Int
     private let answers = Mutex(Answers.flowing)
     private let written = Mutex(0)
-    private let server = Mutex<Box?>(nil)
+    private let requests = Mutex(Requests())
+    private let listener = Mutex<Channel?>(nil)
 
-    private struct Box: @unchecked Sendable { let server: SSHServer }
+    /// READ and WRITE requests that arrived, over all channels.
+    private struct Requests {
+        var unanswered = 0
+        var limit: (@Sendable () -> Int)?
+        /// The highest limit seen so far: a request may still be on its way when the limit shrinks.
+        var highestLimit = 0
+        var excess = 0
+    }
 
     init(size: Int) { self.size = size }
 
     var bytesWritten: Int { written.withLock { $0 } }
+    /// READ and WRITE requests received and not yet answered.
+    var unanswered: Int { requests.withLock { $0.unanswered } }
+    /// The most unanswered requests above the limit given to `watch`.
+    var excess: Int { requests.withLock { $0.excess } }
+    func watch(limit: @escaping @Sendable () -> Int) { requests.withLock { $0.limit = limit } }
+
     /// `failing` ends the SFTP channel at the next READ or WRITE, also one that was held.
     func set(_ answers: Answers) { self.answers.withLock { $0 = answers } }
 
     /// Starts listening and returns the port.
     func start() async throws -> Int {
-        // Citadel does not tell which port it got, so a free one is looked up first.
-        let probe = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+        // Like Citadel's `SSHServer.host`, with a counter in front of every channel.
+        let delegate = CitadelServerDelegate()
+        delegate.sftp = self
+        let hostKey = UncheckedBox(NIOSSHPrivateKey(ed25519Key: .init()))
+        let listener = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { connection in
+                connection.eventLoop.makeCompletedFuture {
+                    let configuration = SSHServerConfiguration(
+                        hostKeys: [hostKey.value], userAuthDelegate: AcceptAnyone(), globalRequestDelegate: delegate)
+                    try connection.pipeline.syncOperations.addHandlers(
+                        NIOSSHHandler(role: .server(configuration), allocator: connection.allocator) { channel, type in
+                            delegate.initializeSshChildChannel(channel, type, username: "u").flatMapThrowing {
+                                try channel.pipeline.syncOperations.addHandler(Counter(server: self), position: .first)
+                            }
+                        },
+                        CloseOnError())
+                }
+            }
             .bind(host: "127.0.0.1", port: 0).get()
-        let port = probe.localAddress!.port!
-        try await probe.close()
-        let started = try await SSHServer.host(
-            host: "127.0.0.1", port: port, hostKeys: [NIOSSHPrivateKey(ed25519Key: .init())],
-            authenticationDelegate: AcceptAnyone(), group: .singleton)
-        started.enableSFTP(withDelegate: self)
-        let box = Box(server: started)
-        server.withLock { $0 = box }
-        return port
+        self.listener.withLock { $0 = listener }
+        return listener.localAddress!.port!
     }
 
     func stop() async {
         set(.failing)
-        let box = server.withLock { $0 }
-        try? await box?.server.close()
+        try? await listener.withLock { $0 }?.close()
+    }
+
+    private final class CloseOnError: ChannelInboundHandler {
+        typealias InboundIn = Any
+        func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
+    }
+
+    /// Counts the requests as they arrive: Citadel handles them one after another, so the file
+    /// sees only the first of those that wait.
+    private final class Counter: ChannelDuplexHandler {
+        typealias InboundIn = SSHChannelData
+        typealias OutboundIn = SSHChannelData
+
+        /// Cuts one direction of the channel into packets: length, type, request id, the rest.
+        private struct Packets {
+            private var buffer = ByteBuffer()
+
+            mutating func add(_ data: SSHChannelData) -> [(type: UInt8, id: UInt32)] {
+                guard case .channel = data.type, case .byteBuffer(var bytes) = data.data else { return [] }
+                buffer.writeBuffer(&bytes)
+                var packets: [(type: UInt8, id: UInt32)] = []
+                while var packet = buffer.readLengthPrefixedSlice(as: UInt32.self) {
+                    if let type = packet.readInteger(as: UInt8.self), let id = packet.readInteger(as: UInt32.self) {
+                        packets.append((type, id))
+                    }
+                }
+                buffer.discardReadBytes()
+                return packets
+            }
+        }
+
+        private static let read: UInt8 = 5, write: UInt8 = 6
+        private let server: MemorySFTPServer
+        private var received = Packets(), sent = Packets()
+        private var unanswered: Set<UInt32> = []
+
+        init(server: MemorySFTPServer) { self.server = server }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            for packet in received.add(unwrapInboundIn(data)) where [Self.read, Self.write].contains(packet.type) {
+                unanswered.insert(packet.id)
+                server.requests.withLock { requests in
+                    requests.unanswered += 1
+                    guard let limit = requests.limit else { return }
+                    requests.highestLimit = max(requests.highestLimit, limit())
+                    requests.excess = max(requests.excess, requests.unanswered - requests.highestLimit)
+                }
+            }
+            context.fireChannelRead(data)
+        }
+
+        func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+            // Before it is sent: the client may ask for more as soon as it has the answer.
+            for packet in sent.add(unwrapOutboundIn(data)) where unanswered.remove(packet.id) != nil {
+                server.requests.withLock { $0.unanswered -= 1 }
+            }
+            context.write(data, promise: promise)
+        }
     }
 
     private func answer() async throws {

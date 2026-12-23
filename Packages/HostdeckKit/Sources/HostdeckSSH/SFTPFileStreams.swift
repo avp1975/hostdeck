@@ -59,7 +59,8 @@ actor SFTPFileReader: RemoteFileReader {
     private var failure: RemoteError?
     /// Closing the file and returning the lease; set once.
     private var shutdown: Task<Void, Never>?
-    /// The most READ requests that were in flight at once (tests: the pipeline is used).
+    /// The most READ requests that were in flight or waiting for a permit at once (tests: the
+    /// pipeline is used).
     private(set) var peakInFlight = 0
 
     init(file: SFTPOpenFile, lease: SFTPLease, control: SFTPFlightControl, size: UInt64?, path: String, user: String) {
@@ -74,6 +75,7 @@ actor SFTPFileReader: RemoteFileReader {
     deinit {
         // Dropped without close(): finish in the background so the handle and lease are freed.
         guard shutdown == nil else { return }
+        flight.stop()
         let pending = requests.map(\.task), file = file, lease = lease, flight = flight
         Task {
             for task in pending { _ = await task.result }
@@ -101,14 +103,17 @@ actor SFTPFileReader: RemoteFileReader {
         while out.count < maxLength, !atEnd {
             if Task.isCancelled { throw await fail(.cancelled, cause: nil) }
             fill()
-            let head = requests[0]
-            let result = await head.task.result
+            let head = requests[0], flight = flight
+            // Cancelled, the requests that still wait for a permit end at once.
+            let result = await withTaskCancellationHandler { await head.task.result } onCancel: { flight.stop() }
             if let failure { throw failure }
             guard shutdown == nil else { throw closedError(path) }
             requests.removeFirst()
             let buffer: ByteBuffer
             switch result {
-            case .success(let value): buffer = value
+            case .success(let value):
+                if Task.isCancelled { throw await fail(.cancelled, cause: nil) }
+                buffer = value
             case .failure(let error):
                 let mapped = Task.isCancelled
                     ? RemoteError.cancelled : SFTPFileSystem.map(error, action: .read, path: path, user: user)
@@ -164,13 +169,15 @@ actor SFTPFileReader: RemoteFileReader {
         return failure ?? error
     }
 
-    /// Waits for the requests in flight, closes the handle and returns the lease (once; later
-    /// calls wait for the first). `cause` lets the pool retire a client whose channel died.
+    /// Drops the requests not yet sent, waits for those in flight, closes the handle and returns
+    /// the lease (once; later calls wait for the first). `cause` lets the pool retire a client
+    /// whose channel died.
     private func finish(cause: Error?) async {
         if let shutdown {
             await shutdown.value
             return
         }
+        flight.stop()
         let pending = requests.map(\.task), file = file, lease = lease, flight = flight
         requests = []
         let task = Task {
@@ -205,7 +212,8 @@ actor SFTPFileWriter: RemoteFileWriter {
     /// Draining, closing the file and returning the lease; set once. Its value is the first
     /// error a write or the close met.
     private var shutdown: Task<Error?, Never>?
-    /// The most WRITE requests that were in flight at once (tests: the pipeline is used).
+    /// The most WRITE requests that were in flight or waiting for a permit at once (tests: the
+    /// pipeline is used).
     private(set) var peakInFlight = 0
 
     init(file: SFTPOpenFile, lease: SFTPLease, control: SFTPFlightControl, path: String, user: String) {
@@ -218,6 +226,7 @@ actor SFTPFileWriter: RemoteFileWriter {
 
     deinit {
         guard shutdown == nil else { return }
+        // What `write` took is still sent, also what waits for a permit.
         let pending = inFlight, file = file, lease = lease, flight = flight
         Task {
             for task in pending { _ = await task.result }
@@ -238,8 +247,9 @@ actor SFTPFileWriter: RemoteFileWriter {
         while start < data.endIndex {
             if Task.isCancelled { throw await fail(.cancelled, cause: nil) }
             if inFlight.count >= flight.allowance {
-                let oldest = inFlight[0]
-                let result = await oldest.result
+                let oldest = inFlight[0], flight = flight
+                // Cancelled, the requests that still wait for a permit end at once.
+                let result = await withTaskCancellationHandler { await oldest.result } onCancel: { flight.stop() }
                 if let failure { throw failure }
                 guard shutdown == nil else { throw closedError(path) }
                 inFlight.removeFirst()
@@ -276,12 +286,13 @@ actor SFTPFileWriter: RemoteFileWriter {
 
     private func fail(_ error: RemoteError, cause: Error?) async -> RemoteError {
         if failure == nil { failure = error }
+        flight.stop()  // the file is incomplete anyway
         _ = await finish(cause: cause)
         return failure ?? error
     }
 
-    /// Waits for every write in flight, closes the handle and returns the lease (once; later
-    /// calls wait for the first). Returns the first error of a write or of the close.
+    /// Waits for every write in flight or queued, closes the handle and returns the lease (once;
+    /// later calls wait for the first). Returns the first error of a write or of the close.
     private func finish(cause: Error?) async -> Error? {
         if let shutdown { return await shutdown.value }
         let pending = inFlight, file = file, lease = lease, flight = flight

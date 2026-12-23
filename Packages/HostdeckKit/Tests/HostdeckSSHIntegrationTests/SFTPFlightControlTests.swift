@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import HostdeckSSH
 
@@ -96,6 +97,79 @@ struct SFTPFlightControlTests {
         #expect(self.control(streams: 40).allowance == 2)
     }
 
+    // MARK: Permits
+
+    /// What `turn` was called with, by request, in the order of the calls.
+    private final class Turns: Sendable {
+        private let list = Mutex<[(request: Int, given: Bool)]>([])
+        func add(_ request: Int, _ given: Bool) { list.withLock { $0.append((request, given)) } }
+        /// The calls since the last time.
+        func take() -> [(request: Int, given: Bool)] {
+            list.withLock { list in
+                defer { list = [] }
+                return list
+            }
+        }
+        var given: [Int] { take().filter(\.given).map(\.request) }
+    }
+
+    private final class Stream {}
+
+    @Test func permitsAreGivenInTheOrderOfTheRequests() {
+        let control = control(), turns = Turns(), one = Stream(), two = Stream()
+        for request in 0..<12 {
+            let given = control.ask(for: ObjectIdentifier(request < 10 ? one : two)) { turns.add(request, $0) }
+            #expect(given == (request < 8))
+        }
+        #expect(control.permitsOut == 8 && control.waiting == 4)
+        control.giveBack()
+        #expect(turns.given == [8])
+        for _ in 0..<3 { control.giveBack() }
+        #expect(turns.given == [9, 10, 11])
+        #expect(control.permitsOut == 8 && control.waiting == 0)
+        for _ in 0..<8 { control.giveBack() }
+        #expect(control.permitsOut == 0)
+        #expect(turns.take().isEmpty)
+    }
+
+    @Test func aHigherLimitLetsWaitersInAtOnce() {
+        let control = control(), turns = Turns(), stream = Stream()
+        for request in 0..<20 { _ = control.ask(for: ObjectIdentifier(stream)) { turns.add(request, $0) } }
+        round(control, 30)
+        #expect(control.limit == 16)
+        #expect(turns.given == Array(8..<16))
+        #expect(control.permitsOut == 16 && control.waiting == 4)
+    }
+
+    @Test func aLowerLimitGivesNothingUntilEnoughCameBack() {
+        let control = control(), turns = Turns(), stream = Stream()
+        round(control, 30)
+        for request in 0..<20 { _ = control.ask(for: ObjectIdentifier(stream)) { turns.add(request, $0) } }
+        round(control, 230)
+        #expect(control.limit == 12)
+        for _ in 0..<4 { control.giveBack() }
+        #expect(control.permitsOut == 12)
+        #expect(turns.take().isEmpty)
+        control.giveBack()
+        #expect(turns.given == [16])
+    }
+
+    @Test func refusingEndsTheWaitOfOneStreamOnly() {
+        let control = control(), turns = Turns(), one = Stream(), two = Stream()
+        for request in 0..<12 {
+            _ = control.ask(for: ObjectIdentifier(request.isMultiple(of: 2) ? one : two)) { turns.add(request, $0) }
+        }
+        control.refuse(ObjectIdentifier(one))
+        let refused = turns.take()
+        #expect(refused.map(\.request) == [8, 10])
+        #expect(refused.allSatisfy { !$0.given })
+        #expect(control.permitsOut == 8 && control.waiting == 2)
+        control.refuse(ObjectIdentifier(one))
+        #expect(turns.take().isEmpty)
+        for _ in 0..<2 { control.giveBack() }
+        #expect(turns.given == [9, 11])
+    }
+
     // MARK: Simulated link
 
     enum Link: CaseIterable {
@@ -133,6 +207,59 @@ struct SFTPFlightControlTests {
             control.answered(latency: .seconds(latency), saturated: saturated)
         }
         return (control.limit, queued)
+    }
+
+    /// Many streams that ask for a permit whenever they are below their allowance. `excess`: the
+    /// most requests on their way above the limit, in the second half like `queued`.
+    private func runMany(_ link: Link, streams count: Int, megabits: Double,
+                         seconds end: Double) -> (limit: Int, queued: Double, excess: Int) {
+        let base = 0.030, perAnswer = 32_768 * 8 / (megabits * 1_000_000)
+        let control = control(streams: count), turns = Turns()
+        let streams = (0..<count).map { _ in Stream() }
+        var unanswered = Array(repeating: 0, count: count)  // sent or waiting
+        var now = 0.0, linkFree = 0.0, shortest = Double.infinity, queued = 0.0, excess = 0
+        var inFlight: [(stream: Int, issued: Double, answered: Double)] = []
+
+        func send(_ stream: Int) {
+            switch link {
+            case .queue:
+                linkFree = max(now + base, linkFree) + perAnswer
+                inFlight.append((stream, now, linkFree))
+            case .sum:
+                inFlight.append((stream, now, now + base + Double(inFlight.count + 1) * perAnswer))
+            }
+        }
+        while now < end {
+            for stream in turns.given { send(stream) }
+            let allowance = control.allowance
+            while let stream = streams.indices.min(by: { unanswered[$0] < unanswered[$1] }),
+                  unanswered[stream] < allowance {
+                unanswered[stream] += 1
+                if control.ask(for: ObjectIdentifier(streams[stream]), turn: { turns.add(stream, $0) }) { send(stream) }
+            }
+            if now > end / 2 { excess = max(excess, inFlight.count - control.limit) }
+            let next = inFlight.indices.min { inFlight[$0].answered < inFlight[$1].answered }!
+            let request = inFlight.remove(at: next)
+            unanswered[request.stream] -= 1
+            now = request.answered
+            let latency = request.answered - request.issued
+            shortest = min(shortest, latency)
+            if now > end / 2 { queued = max(queued, latency - shortest) }
+            // Every stream is at its allowance all the time.
+            control.answered(latency: .seconds(latency), saturated: true)
+            control.giveBack()
+        }
+        return (control.limit, queued, excess)
+    }
+
+    @Test(arguments: Link.allCases) func manyStreamsKeepASlowLinkResponsive(_ link: Link) {
+        let result = runMany(link, streams: 32, megabits: 20, seconds: 60)
+        #expect(result.queued <= 0.100, "limit \(result.limit)")
+        #expect(result.excess <= 0)
+    }
+
+    @Test(arguments: Link.allCases) func manyStreamsFillAFastLink(_ link: Link) {
+        #expect(runMany(link, streams: 32, megabits: 1000, seconds: 3).limit >= 64)
     }
 
     @Test(arguments: Link.allCases) func slowLinkSettlesWithAShortQueue(_ link: Link) {
