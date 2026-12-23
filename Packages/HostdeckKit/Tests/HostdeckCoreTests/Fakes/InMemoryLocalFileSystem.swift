@@ -248,6 +248,15 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
             }
             s.nodes[source] = nil
             s.nodes[destination] = node
+            // A folder moves with what is in it.
+            for (key, child) in s.nodes where key.hasPrefix(source + "/") {
+                s.nodes[key] = nil
+                s.nodes[destination + key.dropFirst(source.count)] = child
+            }
+            for (key, mode) in s.directoryModes where key == source || key.hasPrefix(source + "/") {
+                s.directoryModes[key] = nil
+                s.directoryModes[destination + key.dropFirst(source.count)] = mode
+            }
         }
     }
 

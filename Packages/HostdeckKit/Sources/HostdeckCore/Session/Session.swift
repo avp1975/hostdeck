@@ -326,7 +326,7 @@ public final class Session: Identifiable {
 
     /// The installed connection's file system for the editors' and Quick Look's file reads and
     /// writes (ahead of queued transfers); `.connectionLost` unless connected.
-    func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem {
+    public func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem {
         guard state == .connected, !isClosed, let connection else { throw .connectionLost }
         return try await connection.editingFileSystem()
     }

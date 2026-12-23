@@ -6,20 +6,20 @@ import Foundation
 ///
 /// The file is `<uuid>.json` next to the copy's folder `<uuid>`: outside the folder that is
 /// watched for saves.
-struct EditRecord: Codable, Equatable, Sendable {
+public struct EditRecord: Codable, Equatable, Sendable {
     /// The format of the file; a record with another one is not read.
     static let version = 1
 
     var serverID: UUID
-    var serverName: String
-    var address: String
+    public internal(set) var serverName: String
+    public internal(set) var address: String
     /// The address leaves out a default port, so it alone does not tell SFTP from FTP.
-    var proto: ServerProtocol
+    public internal(set) var proto: ServerProtocol
     /// As listed; shown.
-    var path: String
+    public internal(set) var path: String
     /// What is written (a symlink's target).
     var targetPath: String
-    var name: String
+    public internal(set) var name: String
     /// The server's file at the download or the last upload.
     var size: UInt64?
     var modified: Date?
@@ -28,6 +28,14 @@ struct EditRecord: Codable, Equatable, Sendable {
     var opened: Date
     /// The file may have been truncated by an upload that has not ended completely.
     var writeStarted: Bool
+
+    /// After a complete upload; `written` is the server's file then.
+    mutating func noteUploaded(_ upload: EditCopy.Upload, as written: RemoteFileSnapshot) {
+        hash = upload.hash ?? hash
+        size = written.size
+        modified = written.modified
+        writeStarted = false
+    }
 
     static func url(forCopyFolder folder: URL) -> URL {
         folder.deletingLastPathComponent()

@@ -116,6 +116,7 @@
 
 /* Changing permissions, owner and group */
 "Invalid user or group name." = "Invalid user or group name.";
+"It is not known which server this file came from." = "It is not known which server this file came from.";
 "The owner and group cannot be changed over FTP." = "The owner and group cannot be changed over FTP.";
 "This account cannot run commands on the server, so the owner and group cannot be changed." = "This account cannot run commands on the server, so the owner and group cannot be changed.";
 "Symbolic links are left unchanged (changing one would change the item it points to)." = "Symbolic links are left unchanged (changing one would change the item it points to).";

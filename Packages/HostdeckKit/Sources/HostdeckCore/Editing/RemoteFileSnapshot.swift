@@ -10,6 +10,11 @@ public struct RemoteFileSnapshot: Sendable, Equatable {
         modified = item.modified
     }
 
+    init(size: UInt64?, modified: Date?) {
+        self.size = size
+        self.modified = modified
+    }
+
     /// Sizes must be equal (both nil counts as equal). Dates are compared to the second (SFTP v3 has second
     /// resolution); if either date is unknown, only sizes are compared.
     public func matches(_ current: RemoteItem) -> Bool {

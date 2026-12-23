@@ -169,9 +169,9 @@ public final class EditSession: Identifiable {
         let url = folder.appendingPathComponent(item.name, isDirectory: false)
         let hash: Data
         do {
-            try Self.makeFolder(cacheRoot, local)
-            try Self.makeFolder(sessionFolder, local)
-            try Self.makeFolder(folder, local)
+            try EditCopy.makeFolder(cacheRoot, local)
+            try EditCopy.makeFolder(sessionFolder, local)
+            try EditCopy.makeFolder(folder, local)
         } catch {
             throw .other(error.message)
         }
@@ -200,19 +200,6 @@ public final class EditSession: Identifiable {
             Task { @MainActor [weak self] in self?.localChanged() }
         }
         return url
-    }
-
-    /// Creates `url` (and missing parents) with mode 0700; an existing folder is left as it is.
-    private static func makeFolder(_ url: URL, _ local: LocalFileSystem) throws(LocalFileError) {
-        if local.exists(url) { return }
-        let parent = url.deletingLastPathComponent()
-        if parent.path(percentEncoded: false) != url.path(percentEncoded: false) { try makeFolder(parent, local) }
-        do {
-            try local.createDirectory(url)
-        } catch where error.reason == .alreadyExists {
-            return
-        }
-        try local.setPermissions(folderMode, for: url)
     }
 
     private func removeCopy(_ folder: URL) {
@@ -314,8 +301,8 @@ public final class EditSession: Identifiable {
     }
 
     /// The content differs from what was last downloaded or uploaded (waits for a running
-    /// upload first). A copy that is gone counts as unchanged; one that cannot be read, as
-    /// changed.
+    /// upload first). After a write that may have been cut short this is true whatever the copy
+    /// holds. A copy that is gone counts as unchanged; one that cannot be read, as changed.
     public func hasUnuploadedChanges() async -> Bool {
         await waitUntilIdle()
         guard !stopped, let url = localURL else { return false }
@@ -433,15 +420,12 @@ public final class EditSession: Identifiable {
             }
         }
 
-        // Noted before the file is truncated, so that it is known after a crash.
-        let wasStarted = record?.writeStarted ?? false
-        await updateRecord { $0.writeStarted = true }
-        let result = await EditCopy.upload(url, local: local, to: targetPath, on: fs)
-        if result.truncationRuledOut(at: targetPath) {
-            await updateRecord { $0.writeStarted = wasStarted }
-        } else {
-            serverCopyMayBeIncomplete = result.failure != nil
+        let result = await EditCopy.upload(
+            url, local: local, to: targetPath, on: fs, wasStarted: record?.writeStarted ?? false
+        ) { started in
+            await updateRecord { $0.writeStarted = started }
         }
+        if !result.truncationRuledOut { serverCopyMayBeIncomplete = result.failure != nil }
         switch result.failure {
         case .remote(let error)?:
             fail(error)
@@ -453,16 +437,9 @@ public final class EditSession: Identifiable {
             break
         }
         baseHash = result.hash
-        let written = (try? await fs.stat(targetPath))
-            ?? RemoteItem(path: targetPath, name: item.name, kind: .file, size: result.size)
-        let writtenSnapshot = RemoteFileSnapshot(written)
-        snapshot = writtenSnapshot
-        await updateRecord {
-            $0.hash = result.hash ?? $0.hash
-            $0.size = writtenSnapshot.size
-            $0.modified = writtenSnapshot.modified
-            $0.writeStarted = false
-        }
+        let written = await EditCopy.writtenSnapshot(of: result, at: targetPath, on: fs)
+        snapshot = written
+        await updateRecord { $0.noteUploaded(result, as: written) }
         setState(.uploaded(Date()))
         session.noteRemoteChange(in: RemotePath.parent(item.path))
     }
@@ -524,7 +501,6 @@ public final class EditSession: Identifiable {
         }
         baseHash = hash
         self.snapshot = RemoteFileSnapshot(current)
-        serverCopyMayBeIncomplete = false
         // After the copy is replaced: with a crash in between, the copy counts as edited.
         await updateRecord {
             $0.hash = hash
@@ -535,8 +511,9 @@ public final class EditSession: Identifiable {
     }
 }
 
-/// The copy's file work, off the main actor.
-private enum EditCopy {
+/// The file work on a copy, off the main actor; also for copies left by an earlier run
+/// (`LeftoverEdits`).
+enum EditCopy {
     enum Hash {
         case hash(Data)
         case missing
@@ -554,10 +531,11 @@ private enum EditCopy {
         var failure: Failure?
         var hash: Data?
         var size: UInt64 = 0
+        let path: String
 
         /// The server's file is surely as it was: it was never asked to open it, or it said no.
         /// Without an answer (a lost connection, say) it may have truncated the file.
-        func truncationRuledOut(at path: String) -> Bool {
+        var truncationRuledOut: Bool {
             guard !opened else { return false }
             switch failure {
             case .local?: return true
@@ -570,6 +548,19 @@ private enum EditCopy {
             case nil: return false
             }
         }
+    }
+
+    /// Creates `url` (and missing parents) with mode 0700; an existing folder is left as it is.
+    static func makeFolder(_ url: URL, _ local: LocalFileSystem) throws(LocalFileError) {
+        if local.exists(url) { return }
+        let parent = url.deletingLastPathComponent()
+        if parent.path(percentEncoded: false) != url.path(percentEncoded: false) { try makeFolder(parent, local) }
+        do {
+            try local.createDirectory(url)
+        } catch where error.reason == .alreadyExists {
+            return
+        }
+        try local.setPermissions(EditSession.folderMode, for: url)
     }
 
     @concurrent
@@ -666,10 +657,32 @@ private enum EditCopy {
         return Data(hasher.finalize())
     }
 
-    /// Writes the copy over the remote file in place; every stream is closed on every path.
+    /// Writes the copy over the remote file in place. `note` keeps the record's `writeStarted`:
+    /// true before the server's file may be truncated, so that it is known after a crash; back
+    /// to `wasStarted` when it surely was not. After a complete write the caller updates the
+    /// whole record (`EditRecord.noteUploaded`).
+    @MainActor
+    static func upload(_ url: URL, local: LocalFileSystem, to path: String, on fs: RemoteFileSystem,
+                       wasStarted: Bool, note: @MainActor (Bool) async -> Void) async -> Upload {
+        await note(true)
+        let result = await write(url, local: local, to: path, on: fs)
+        if result.truncationRuledOut { await note(wasStarted) }
+        return result
+    }
+
+    /// The server's size and date after a complete upload; only the size when it does not say.
+    static func writtenSnapshot(of upload: Upload, at path: String, on fs: RemoteFileSystem) async -> RemoteFileSnapshot {
+        guard let written = try? await fs.stat(path) else {
+            return RemoteFileSnapshot(size: upload.size, modified: nil)
+        }
+        return RemoteFileSnapshot(written)
+    }
+
+    /// Every stream is closed on every path.
     @concurrent
-    static func upload(_ url: URL, local: LocalFileSystem, to path: String, on fs: RemoteFileSystem) async -> Upload {
-        var result = Upload()
+    private static func write(_ url: URL, local: LocalFileSystem, to path: String,
+                              on fs: RemoteFileSystem) async -> Upload {
+        var result = Upload(path: path)
         let reader: LocalFileReader
         do {
             reader = try local.openRead(url)

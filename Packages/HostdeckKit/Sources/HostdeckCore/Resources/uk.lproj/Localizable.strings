@@ -116,6 +116,7 @@
 
 /* Changing permissions, owner and group */
 "Invalid user or group name." = "Неприпустиме ім’я користувача або групи.";
+"It is not known which server this file came from." = "Невідомо, з якого сервера цей файл.";
 "The owner and group cannot be changed over FTP." = "Через FTP не можна змінити власника й групу.";
 "This account cannot run commands on the server, so the owner and group cannot be changed." = "Цей обліковий запис не може виконувати команди на сервері, тому власника й групу змінити не можна.";
 "Symbolic links are left unchanged (changing one would change the item it points to)." = "Символьні посилання не змінюються (зміна посилання змінила б те, на що воно вказує).";
