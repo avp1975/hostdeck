@@ -3,11 +3,10 @@ import Foundation
 import HostdeckCore
 import NIOCore
 
-/// Request pipelining for file streams: up to `depth` READ or WRITE requests are in flight on the
-/// SFTP channel at once (they are matched to answers by request id), so a transfer is not paced
-/// by one round trip per chunk. Bounded, so a transfer does not flood the shared SSH connection.
+/// Request pipelining for file streams: several READ or WRITE requests are in flight on the SFTP
+/// channel at once (they are matched to answers by request id), so a transfer is not paced by one
+/// round trip per chunk. How many is up to `SFTPFlightControl`; these are their sizes.
 enum SFTPPipeline {
-    static let depth = 8
     /// Bytes asked for by one READ (servers may answer with less).
     static let readChunk: UInt32 = 32 * 1024
     /// Bytes sent by one WRITE. Citadel's `SFTPFile.write` cuts its data into 32 000-byte
@@ -32,9 +31,10 @@ private func closedError(_ path: String) -> RemoteError {
 
 // MARK: - Reader
 
-/// Reads a file through a long pool lease, keeping up to `SFTPPipeline.depth` READ requests in
-/// flight ahead of the caller. Answers are consumed in file order; a short answer is followed by
-/// a request for the rest of its range, and only an empty answer (EOF) ends the file.
+/// Reads a file through a long pool lease, keeping as many READ requests in flight ahead of the
+/// caller as the flight control allows. Answers are consumed in file order; a short answer is
+/// followed by a request for the rest of its range, and only an empty answer (EOF) ends the file.
+/// It holds at most the answers of those requests and the rest of one that was partly returned.
 actor SFTPFileReader: RemoteFileReader {
     private struct Request {
         let offset: UInt64
@@ -45,6 +45,7 @@ actor SFTPFileReader: RemoteFileReader {
     nonisolated let size: UInt64?
     private let file: SFTPOpenFile
     private let lease: SFTPLease
+    private let flight: SFTPStreamFlight
     private let path: String
     private let user: String
 
@@ -61,9 +62,10 @@ actor SFTPFileReader: RemoteFileReader {
     /// The most READ requests that were in flight at once (tests: the pipeline is used).
     private(set) var peakInFlight = 0
 
-    init(file: SFTPOpenFile, lease: SFTPLease, size: UInt64?, path: String, user: String) {
+    init(file: SFTPOpenFile, lease: SFTPLease, control: SFTPFlightControl, size: UInt64?, path: String, user: String) {
         self.file = file
         self.lease = lease
+        self.flight = SFTPStreamFlight(control: control)
         self.size = size
         self.path = path
         self.user = user
@@ -72,9 +74,10 @@ actor SFTPFileReader: RemoteFileReader {
     deinit {
         // Dropped without close(): finish in the background so the handle and lease are freed.
         guard shutdown == nil else { return }
-        let pending = requests.map(\.task), file = file, lease = lease
+        let pending = requests.map(\.task), file = file, lease = lease, flight = flight
         Task {
             for task in pending { _ = await task.result }
+            flight.end()
             try? await file.file.close()
             await lease.release()
         }
@@ -139,7 +142,7 @@ actor SFTPFileReader: RemoteFileReader {
     /// Tops the pipeline up. With a known size it stops one request past the end (the request
     /// that sees EOF); a file that has grown is then read one request at a time.
     private func fill() {
-        while requests.count < SFTPPipeline.depth, !atEnd {
+        while requests.count < flight.allowance, !atEnd {
             if let size, nextOffset > size, !requests.isEmpty { break }
             let offset = nextOffset
             nextOffset += UInt64(SFTPPipeline.readChunk)
@@ -151,7 +154,7 @@ actor SFTPFileReader: RemoteFileReader {
 
     private func issue(_ offset: UInt64, _ length: UInt32) -> Task<ByteBuffer, Error> {
         let file = self.file
-        return Task { try await file.file.read(from: offset, length: length) }
+        return flight.send { try await file.file.read(from: offset, length: length) }
     }
 
     /// Poisons the reader with `error` (the first one wins), closes it and returns the error.
@@ -168,10 +171,11 @@ actor SFTPFileReader: RemoteFileReader {
             await shutdown.value
             return
         }
-        let pending = requests.map(\.task), file = file, lease = lease
+        let pending = requests.map(\.task), file = file, lease = lease, flight = flight
         requests = []
         let task = Task {
             for task in pending { _ = await task.result }
+            flight.end()
             try? await file.file.close()
             await lease.release(failure: cause)
         }
@@ -182,12 +186,14 @@ actor SFTPFileReader: RemoteFileReader {
 
 // MARK: - Writer
 
-/// Writes a file through a long pool lease, keeping up to `SFTPPipeline.depth` WRITE requests
-/// (each at its own offset) in flight. `write` returns once its data is sent or queued; the
-/// oldest answer is awaited only when the window is full, and `close()` awaits all of them.
+/// Writes a file through a long pool lease, keeping as many WRITE requests (each at its own
+/// offset) in flight as the flight control allows. `write` returns once its data is sent or
+/// queued; the oldest answer is awaited only when the window is full, and `close()` awaits all
+/// of them.
 actor SFTPFileWriter: RemoteFileWriter {
     private let file: SFTPOpenFile
     private let lease: SFTPLease
+    private let flight: SFTPStreamFlight
     private let path: String
     private let user: String
 
@@ -202,18 +208,20 @@ actor SFTPFileWriter: RemoteFileWriter {
     /// The most WRITE requests that were in flight at once (tests: the pipeline is used).
     private(set) var peakInFlight = 0
 
-    init(file: SFTPOpenFile, lease: SFTPLease, path: String, user: String) {
+    init(file: SFTPOpenFile, lease: SFTPLease, control: SFTPFlightControl, path: String, user: String) {
         self.file = file
         self.lease = lease
+        self.flight = SFTPStreamFlight(control: control)
         self.path = path
         self.user = user
     }
 
     deinit {
         guard shutdown == nil else { return }
-        let pending = inFlight, file = file, lease = lease
+        let pending = inFlight, file = file, lease = lease, flight = flight
         Task {
             for task in pending { _ = await task.result }
+            flight.end()
             try? await file.file.close()
             await lease.release()
         }
@@ -229,7 +237,7 @@ actor SFTPFileWriter: RemoteFileWriter {
         var start = data.startIndex
         while start < data.endIndex {
             if Task.isCancelled { throw await fail(.cancelled, cause: nil) }
-            if inFlight.count >= SFTPPipeline.depth {
+            if inFlight.count >= flight.allowance {
                 let oldest = inFlight[0]
                 let result = await oldest.result
                 if let failure { throw failure }
@@ -247,7 +255,7 @@ actor SFTPFileWriter: RemoteFileWriter {
             let at = offset
             offset += UInt64(end - start)
             let file = self.file
-            inFlight.append(Task { try await file.file.write(chunk, at: at) })
+            inFlight.append(flight.send { try await file.file.write(chunk, at: at) })
             peakInFlight = max(peakInFlight, inFlight.count)
             start = end
         }
@@ -276,13 +284,14 @@ actor SFTPFileWriter: RemoteFileWriter {
     /// calls wait for the first). Returns the first error of a write or of the close.
     private func finish(cause: Error?) async -> Error? {
         if let shutdown { return await shutdown.value }
-        let pending = inFlight, file = file, lease = lease
+        let pending = inFlight, file = file, lease = lease, flight = flight
         inFlight = []
         let task = Task<Error?, Never> {
             var first: Error?
             for task in pending {
                 if case .failure(let error) = await task.result, first == nil { first = error }
             }
+            flight.end()
             do { try await file.file.close() } catch { if first == nil { first = error } }
             await lease.release(failure: cause ?? first)
             return first
@@ -299,7 +308,7 @@ extension SFTPFileSystem {
         try Self.requireAbsolute(path)
         let (lease, file, attributes) = try await open(path, action: .read, flags: .read, attributes: .none,
                                                        check: .mustBeRegular)
-        return SFTPFileReader(file: file, lease: lease, size: attributes?.size, path: path, user: user)
+        return SFTPFileReader(file: file, lease: lease, control: flight, size: attributes?.size, path: path, user: user)
     }
 
     public func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter {
@@ -312,7 +321,7 @@ extension SFTPFileSystem {
             do {
                 let (lease, file, _) = try await open(path, action: .write, flags: [.write, .create, .forceCreate],
                                                       attributes: attributes, check: .none)
-                return SFTPFileWriter(file: file, lease: lease, path: path, user: user)
+                return SFTPFileWriter(file: file, lease: lease, control: flight, path: path, user: user)
             } catch {
                 // SFTP v3 has no "already exists" status; OpenSSH answers a plain failure.
                 if case .other = error, await exists(path) { throw .alreadyExists(path: path) }
@@ -322,7 +331,7 @@ extension SFTPFileSystem {
             // O_TRUNC on the existing inode keeps its permissions and owner.
             let (lease, file, _) = try await open(path, action: .write, flags: [.write, .create, .truncate],
                                                   attributes: attributes, check: .regularIfExists)
-            return SFTPFileWriter(file: file, lease: lease, path: path, user: user)
+            return SFTPFileWriter(file: file, lease: lease, control: flight, path: path, user: user)
         }
     }
 

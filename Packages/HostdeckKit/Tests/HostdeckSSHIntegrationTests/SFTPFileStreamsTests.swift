@@ -101,7 +101,8 @@ final class SFTPFileStreamsTests {
             hasher.update(data: chunk)
             total += chunk.count
         }
-        #expect(await (reader as? SFTPFileReader)?.peakInFlight == 8)
+        let peak = try #require(await (reader as? SFTPFileReader)?.peakInFlight)
+        #expect(peak >= 8 && peak <= 64)
         await reader.close()
         #expect(total == 8 << 20)
         #expect(hasher.finalize().map { String(format: "%02x", $0) }.joined() == String(expected))
@@ -249,7 +250,8 @@ final class SFTPFileStreamsTests {
             let elapsed = ContinuousClock.now - start
             print("writeThroughputIsPipelined: 8 MiB written in \(elapsed)")
             #expect(elapsed < .seconds(4))
-            #expect(await (writer as? SFTPFileWriter)?.peakInFlight == 8)
+            let peak = try #require(await (writer as? SFTPFileWriter)?.peakInFlight)
+            #expect(peak >= 8 && peak <= 64)
             #expect(try await fs.stat(path).size == UInt64(8 << 20))
             #expect(try await readAll(fs, path, maxLength: 1 << 20) == data)
         }

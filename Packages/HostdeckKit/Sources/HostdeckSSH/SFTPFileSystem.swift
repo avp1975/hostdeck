@@ -17,6 +17,8 @@ public final class SFTPFileSystem: RemoteFileSystem {
 
     public let user: String
     let pool: SFTPClientPool<SFTPClient>
+    /// Shared by the file streams opened here.
+    let flight = SFTPFlightControl()
 
     init(user: String, recycleAfter: Int = SFTPFileSystem.defaultRecycleAfter,
          open: @escaping @Sendable () async throws -> SFTPClient) {

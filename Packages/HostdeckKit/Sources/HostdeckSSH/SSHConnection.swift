@@ -288,6 +288,8 @@ public final class SSHConnection: RemoteConnection {
 
         try await channel.eventLoop.submit {
             let sshHandler = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+            // Room for the answers to every READ request that may be on its way.
+            sshHandler.setReceiveWindow(8 << 20, forSubsystem: "sftp")
             try channel.pipeline.syncOperations.addHandler(
                 ConnectionObserver(authenticated: authenticated, signIn: signIn), position: .after(sshHandler))
         }.get()
