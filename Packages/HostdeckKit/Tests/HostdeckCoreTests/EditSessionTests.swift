@@ -702,6 +702,56 @@ final class ManualFileWatcher: FileWatcher {
         edit.stop()
     }
 
+    /// Until it is complete the file has a name of ours, and no record: a crash leaves nothing
+    /// that looks like an edit.
+    @Test func finalNameDoesNotExistDuringTheDownload() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        s.fs.setDelay(.read, path, .seconds(1))
+        let start = Task { try await edit.start() }
+        #expect(await waitUntil { s.fs.openReaders == 1 })
+        let files = s.local.allPaths.filter { s.local.content($0) != nil }
+        #expect(files.count == 1)
+        let file = try #require(files.first)
+        let name = (file as NSString).lastPathComponent
+        #expect(name.hasPrefix(".hostdeck-") && name.hasSuffix(".download"))
+        #expect(try s.local.attributes(URL(filePath: file)).permissions == 0o600)
+        #expect(edit.localURL == nil)
+
+        let url = try await start.value
+        #expect(try s.local.list(url.deletingLastPathComponent()) == ["a.txt"])
+        #expect(try s.local.attributes(url).permissions == 0o600)
+        edit.stop()
+    }
+
+    /// The record is on disk before the file gets its final name.
+    @Test func recordIsWrittenBeforeTheFinalName() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let seen = Mutex<[String]>([])
+        let local = s.local
+        local.setBeforeMove { to in
+            if to.hasSuffix("/a.txt") { seen.withLock { $0 = local.allPaths.filter { local.content($0) != nil } } }
+        }
+        let url = try await edit.start()
+        let paths = seen.withLock { $0 }
+        #expect(paths.count == 2)
+        #expect(paths.contains(recordURL(url).path(percentEncoded: false)))
+        #expect(paths.contains { $0.hasSuffix(".download") })
+        edit.stop()
+    }
+
+    @Test func failedRenameLeavesNothing() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        s.local.setMoveError(suffix: "/a.txt", LocalFileError("no rename"))
+        await #expect(throws: RemoteError.other("no rename")) { try await edit.start() }
+        #expect(s.local.allPaths.filter { s.local.content($0) != nil }.isEmpty)
+        #expect(try s.local.list(cacheRoot.appendingPathComponent(s.session.id.uuidString)).isEmpty)
+        #expect(edit.localURL == nil)
+        #expect(s.watcher.folders.isEmpty)
+    }
+
     @Test func uploadUpdatesTheRecord() async throws {
         let s = try await stand()
         let edit = editSession(s)

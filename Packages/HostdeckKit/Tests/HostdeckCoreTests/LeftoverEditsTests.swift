@@ -187,6 +187,26 @@ import Testing
         #expect(!local.exists(gone.session))
     }
 
+    /// A crash while a file was being opened: during the download, after it, and after the record
+    /// was written but before the file got its name. No app has seen the file.
+    @Test(arguments: ["hel", "hello\n"], [false, true])
+    func unfinishedOpeningIsNoEdit(_ text: String, _ hasRecord: Bool) async throws {
+        let copy = hasRecord ? try copy(nil) : emptyFolder()
+        local.addFile(key(copy.folder) + "/.hostdeck-1.download", Data(text.utf8), permissions: 0o600)
+        #expect(await scanned().edits.isEmpty)
+        #expect(!local.exists(copy.session))
+    }
+
+    /// The file was deleted by its app, which may save it again.
+    @Test func goneCopyKeepsItsFolderForAWeek() async throws {
+        let copy = try copy(nil)
+        #expect(await scanned().edits.isEmpty)
+        #expect(local.exists(copy.folder))
+        #expect(local.exists(copy.record))
+        #expect(await scanned(now: Date().addingTimeInterval(8 * 86_400)).edits.isEmpty)
+        #expect(!local.exists(copy.session))
+    }
+
     @Test func recordWithoutItsFolderAndEmptyFoldersAreRemoved() async throws {
         let copy = try copy("hello\n")
         try local.removeItem(copy.folder)

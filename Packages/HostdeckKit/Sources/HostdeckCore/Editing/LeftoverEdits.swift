@@ -312,7 +312,8 @@ private struct Scan: Sendable {
         guard let all = try? local.list(folder) else {
             return entry(folder, name: record?.name ?? folder.lastPathComponent, record, dateOf: [], in: folder)
         }
-        for name in all where name != record?.name && Self.isTemporary(name, "download") {
+        let downloads = all.filter { $0 != record?.name && Self.isTemporary($0, "download") }
+        for name in downloads {
             try? local.removeItem(folder.appendingPathComponent(name, isDirectory: false))
         }
         let names = all.filter { !Self.isOurs($0, copyName: record?.name) }
@@ -336,7 +337,12 @@ private struct Scan: Sendable {
             if !names.isEmpty || record.writeStarted {
                 return entry(folder, name: record.name, record, dateOf: names, in: folder)
             }
-            removeIfOld(folder, recordURL, record)
+            if downloads.isEmpty {
+                removeIfOld(folder, recordURL, record)
+            } else {
+                // Cut off while the file was being opened: no app has seen it.
+                remove(folder, recordURL)
+            }
             return nil
         }
         let copy = folder.appendingPathComponent(record.name, isDirectory: false)

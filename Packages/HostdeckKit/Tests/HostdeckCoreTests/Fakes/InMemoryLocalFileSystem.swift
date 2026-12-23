@@ -18,6 +18,7 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         var peakOpenReaders = 0
         var writeErrors: [String: LocalFileError] = [:]
         var moveErrors: [String: LocalFileError] = [:]
+        var beforeMove: (@Sendable (_ to: String) -> Void)?
         /// Folders whose mode was set (0755 otherwise).
         var directoryModes: [String: UInt16] = [:]
     }
@@ -64,6 +65,11 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
     /// `moveItem` to a path ending in `suffix` throws this.
     func setMoveError(suffix: String, _ error: LocalFileError?) {
         state.withLock { $0.moveErrors[suffix] = error }
+    }
+
+    /// Called with the new path before every `moveItem`, while nothing has moved yet.
+    func setBeforeMove(_ action: (@Sendable (_ to: String) -> Void)?) {
+        state.withLock { $0.beforeMove = action }
     }
 
     private func addParents(_ path: String) {
@@ -239,6 +245,7 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
 
     func moveItem(_ from: URL, to: URL, replacing: Bool) throws(LocalFileError) {
         let source = Self.key(from), destination = Self.key(to)
+        state.withLock { $0.beforeMove }?(destination)
         try state.withLock { s throws(LocalFileError) in
             if let error = s.moveErrors.first(where: { destination.hasSuffix($0.key) })?.value { throw error }
             guard let node = s.nodes[source] else { throw Self.notFound(source) }

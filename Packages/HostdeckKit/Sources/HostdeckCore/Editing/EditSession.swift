@@ -152,6 +152,9 @@ public final class EditSession: Identifiable {
     /// Downloads the file (a symlink's target) into `<cacheRoot>/<session-id>/<uuid>/<name>`,
     /// remembers the server's size and date and the content's hash, and starts watching.
     /// Cancelling the calling task stops the download (`.cancelled`, nothing left behind).
+    ///
+    /// The file gets its name only when it is complete and its record is written: a crash before
+    /// that leaves nothing that the next launch could take for an edit.
     public func start() async throws(RemoteError) -> URL {
         if let localURL { return localURL }
         guard let session, !stopped else { throw .cancelled }
@@ -167,6 +170,7 @@ public final class EditSession: Identifiable {
         let sessionFolder = cacheRoot.appendingPathComponent(sessionID.uuidString, isDirectory: true)
         let folder = sessionFolder.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let url = folder.appendingPathComponent(item.name, isDirectory: false)
+        let temporary = EditCopy.temporaryDownload(in: folder)
         let hash: Data
         do {
             try EditCopy.makeFolder(cacheRoot, local)
@@ -176,7 +180,7 @@ public final class EditSession: Identifiable {
             throw .other(error.message)
         }
         do {
-            hash = try await EditCopy.download(target, from: fs, to: url, local: local)
+            hash = try await EditCopy.download(target, from: fs, to: temporary, local: local)
         } catch {
             try? local.removeItem(folder)
             throw error
@@ -190,6 +194,12 @@ public final class EditSession: Identifiable {
         guard !stopped else {
             removeCopy(folder)
             throw .cancelled
+        }
+        do {
+            try local.moveItem(temporary, to: url, replacing: true)
+        } catch {
+            removeCopy(folder)
+            throw .other(error.message)
         }
         self.record = record
         targetPath = target
@@ -480,7 +490,7 @@ public final class EditSession: Identifiable {
               let fs = try? await session.editingFileSystem(),
               let current = try? await fs.stat(targetPath), current.kind == .file,
               let snapshot, !snapshot.matches(current) else { return }
-        let temporary = folder.appendingPathComponent(".hostdeck-\(UUID().uuidString).download", isDirectory: false)
+        let temporary = EditCopy.temporaryDownload(in: folder)
         let hash: Data
         do {
             hash = try await EditCopy.download(targetPath, from: fs, to: temporary, local: local)
@@ -548,6 +558,11 @@ enum EditCopy {
             case nil: return false
             }
         }
+    }
+
+    /// Where a file is downloaded before it gets its name: never taken for a copy.
+    static func temporaryDownload(in folder: URL) -> URL {
+        folder.appendingPathComponent(".hostdeck-\(UUID().uuidString).download", isDirectory: false)
     }
 
     /// Creates `url` (and missing parents) with mode 0700; an existing folder is left as it is.
