@@ -32,6 +32,9 @@ public enum SSHChildChannelOptions {
     
     /// - seealso: `UsernameOption`.
     public static let username: SSHChildChannelOptions.Types.UsernameOption = .init()
+
+    /// - seealso: `ReceiveWindowOption`.
+    public static let receiveWindow: SSHChildChannelOptions.Types.ReceiveWindowOption = .init()
 }
 
 public extension SSHChildChannelOptions {
@@ -71,6 +74,16 @@ public extension SSHChildChannelOptions.Types {
     public struct UsernameOption: ChannelOption {
         public typealias Value = String?
         
+        public init() {}
+    }
+
+    /// `ReceiveWindowOption` is the number of bytes the remote peer may send on this channel before they are read.
+    ///
+    /// Set in the channel's initializer, it is the window the channel opens with. Set later, the peer is told with a
+    /// window adjust. The window only grows: a value that is not above the current one changes nothing.
+    struct ReceiveWindowOption: ChannelOption, NIOSSHSendable {
+        public typealias Value = UInt32
+
         public init() {}
     }
 }

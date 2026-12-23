@@ -213,6 +213,10 @@ public final class SSHConnection: RemoteConnection {
         return channel
     }
 
+    /// How much a server may send on an SFTP channel, or on the channel that carries a connection
+    /// through a jump server, before it is read.
+    private static let receiveWindow: UInt32 = 8 << 20
+
     /// A `direct-tcpip` channel of `parent` to `server`: the jump server resolves the name and
     /// connects. Refused forwarding is the jump server's failure; any other refusal means the
     /// jump server could not reach `server`.
@@ -230,7 +234,11 @@ public final class SSHConnection: RemoteConnection {
             do {
                 let channel = try await client.value.createDirectTCPIPChannel(using: target) { channel in
                     // Nothing is read until our observer sits in the pipeline.
-                    channel.setOption(ChannelOptions.autoRead, value: false)
+                    channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
+                        // The whole inner connection runs in this channel, SFTP with its large
+                        // window included, so it must not be the narrower of the two.
+                        channel.setOption(SSHChildChannelOptions.receiveWindow, value: receiveWindow)
+                    }
                 }
                 _ = attempt.setChannel(channel)
                 connected.succeed(channel)
@@ -289,7 +297,7 @@ public final class SSHConnection: RemoteConnection {
         try await channel.eventLoop.submit {
             let sshHandler = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
             // Room for the answers to every READ request that may be on its way.
-            sshHandler.setReceiveWindow(8 << 20, forSubsystem: "sftp")
+            sshHandler.setReceiveWindow(receiveWindow, forSubsystem: "sftp")
             try channel.pipeline.syncOperations.addHandler(
                 ConnectionObserver(authenticated: authenticated, signIn: signIn), position: .after(sshHandler))
         }.get()

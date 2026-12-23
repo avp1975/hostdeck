@@ -38,11 +38,15 @@ final class ReceiveWindowTests: XCTestCase {
         let channel = try XCTUnwrap(childChannel)
 
         let open = try self.channelOpen(harness.flushedMessages.last)
+        try self.confirm(open, harness)
+        return (channel, open.senderChannel)
+    }
+
+    private func confirm(_ open: SSHMessage.ChannelOpenMessage, _ harness: Harness) throws {
         try harness.multiplexer.receiveMessage(.channelOpenConfirmation(.init(recipientChannel: open.senderChannel,
                                                                               senderChannel: 1,
                                                                               initialWindowSize: self.defaultWindow,
                                                                               maximumPacketSize: 1 << 15)))
-        return (channel, open.senderChannel)
     }
 
     private func channelOpen(_ message: SSHMessage?) throws -> SSHMessage.ChannelOpenMessage {
@@ -217,6 +221,136 @@ final class ReceiveWindowTests: XCTestCase {
         channel.close(promise: nil)
         channel.triggerUserOutboundEvent(SSHChannelRequestEvent.SubsystemRequest(subsystem: "sftp", wantReply: true), promise: nil)
         XCTAssertEqual(self.windowAdjusts(harness), [])
+    }
+
+    // MARK: The channel option
+
+    private func window(_ channel: Channel) throws -> UInt32 {
+        try channel.getOption(SSHChildChannelOptions.receiveWindow).wait()
+    }
+
+    func testWindowSetInTheInitializerIsTheOneTheChannelOpensWith() throws {
+        let harness = self.harness()
+        defer { harness.finish() }
+
+        var childChannel: Channel?
+        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
+            childChannel = channel
+            return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
+                channel.setOption(SSHChildChannelOptions.receiveWindow, value: self.raisedWindow)
+            }
+        }
+        let channel = try XCTUnwrap(childChannel)
+        XCTAssertEqual(harness.flushedMessages.count, 1)
+        let open = try self.channelOpen(harness.flushedMessages.last)
+        XCTAssertEqual(open.initialWindowSize, self.raisedWindow)
+        XCTAssertEqual(try self.window(channel), self.raisedWindow)
+
+        try self.confirm(open, harness)
+        // Far more than the default window, none of it read.
+        for _ in 0 ..< 8 {
+            try harness.multiplexer.receiveMessage(self.data(open.senderChannel, count: 1 << 15))
+        }
+        XCTAssertTrue(channel.isActive)
+        XCTAssertEqual(self.windowAdjusts(harness), [])
+    }
+
+    func testWindowSetInTheInitializerOfAnInboundChannelIsConfirmed() throws {
+        let harness = self.harness { channel, _ in
+            channel.setOption(SSHChildChannelOptions.receiveWindow, value: self.raisedWindow)
+        }
+        defer { harness.finish() }
+
+        try harness.multiplexer.receiveMessage(.channelOpen(.init(type: .session,
+                                                                  senderChannel: 2,
+                                                                  initialWindowSize: self.defaultWindow,
+                                                                  maximumPacketSize: 1 << 15)))
+        guard case .some(.channelOpenConfirmation(let confirmation)) = harness.flushedMessages.first else {
+            return XCTFail("No channel open confirmation was sent")
+        }
+        XCTAssertEqual(confirmation.initialWindowSize, self.raisedWindow)
+        XCTAssertEqual(self.windowAdjusts(harness), [])
+    }
+
+    func testWindowSetOnAnOpenChannelIsAdjustedOnce() throws {
+        let harness = self.harness()
+        defer { harness.finish() }
+
+        let (channel, localID) = try self.openChannel(harness)
+        let (other, otherID) = try self.openChannel(harness)
+        XCTAssertEqual(try self.window(channel), self.defaultWindow)
+
+        let sent = harness.flushedMessages.count
+        try channel.setOption(SSHChildChannelOptions.receiveWindow, value: self.raisedWindow).wait()
+        XCTAssertEqual(harness.flushedMessages.count, sent + 1)
+        guard case .some(.channelWindowAdjust(let adjust)) = harness.flushedMessages.last else {
+            return XCTFail("Expected an adjust, got \(harness.flushedMessages)")
+        }
+        XCTAssertEqual(adjust.recipientChannel, 1)
+        XCTAssertEqual(adjust.bytesToAdd, self.raisedWindow - self.defaultWindow)
+        XCTAssertEqual(try self.window(channel), self.raisedWindow)
+
+        // The same again, less than that, and less than the default.
+        for value in [self.raisedWindow, self.defaultWindow, 1] {
+            try channel.setOption(SSHChildChannelOptions.receiveWindow, value: value).wait()
+        }
+        XCTAssertEqual(harness.flushedMessages.count, sent + 1)
+        XCTAssertEqual(try self.window(channel), self.raisedWindow)
+
+        // The other channel still ends when its peer sends more than the default.
+        XCTAssertEqual(try self.window(other), self.defaultWindow)
+        for _ in 0 ..< 5 {
+            try harness.multiplexer.receiveMessage(self.data(localID, count: 1 << 15))
+            try harness.multiplexer.receiveMessage(self.data(otherID, count: 1 << 15))
+        }
+        XCTAssertTrue(channel.isActive)
+        XCTAssertFalse(other.isActive)
+    }
+
+    func testSmallerWindowInTheInitializerChangesNothing() throws {
+        let harness = self.harness()
+        defer { harness.finish() }
+
+        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
+            channel.setOption(SSHChildChannelOptions.receiveWindow, value: self.defaultWindow - 1)
+        }
+        let open = try self.channelOpen(harness.flushedMessages.last)
+        XCTAssertEqual(open.initialWindowSize, self.defaultWindow)
+    }
+
+    /// The peer has seen the open message but not confirmed it, so it takes no adjust yet.
+    func testWindowSetWhileTheChannelOpensIsAdjustedOnceItIsOpen() throws {
+        let harness = self.harness()
+        defer { harness.finish() }
+
+        var childChannel: Channel?
+        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
+            childChannel = channel
+            return channel.setOption(ChannelOptions.autoRead, value: false)
+        }
+        let channel = try XCTUnwrap(childChannel)
+        let open = try self.channelOpen(harness.flushedMessages.last)
+        XCTAssertEqual(open.initialWindowSize, self.defaultWindow)
+
+        try channel.setOption(SSHChildChannelOptions.receiveWindow, value: self.raisedWindow / 2).wait()
+        try channel.setOption(SSHChildChannelOptions.receiveWindow, value: self.raisedWindow).wait()
+        XCTAssertEqual(harness.flushedMessages.count, 1)
+        XCTAssertEqual(try self.window(channel), self.raisedWindow)
+
+        try self.confirm(open, harness)
+        XCTAssertEqual(self.windowAdjusts(harness), [self.raisedWindow - self.defaultWindow])
+    }
+
+    func testWindowOptionOnAClosedChannelSendsNothing() throws {
+        let harness = self.harness()
+        defer { harness.finish() }
+
+        let (channel, _) = try self.openChannel(harness)
+        channel.close(promise: nil)
+        let sent = harness.flushedMessages.count
+        try channel.setOption(SSHChildChannelOptions.receiveWindow, value: self.raisedWindow).wait()
+        XCTAssertEqual(harness.flushedMessages.count, sent)
+        XCTAssertEqual(try self.window(channel), self.defaultWindow)
     }
 
     func testRaiseTargetKeepsBufferedBytesAccounted() throws {

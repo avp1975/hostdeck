@@ -1,6 +1,7 @@
 import Foundation
 import HostdeckCore
 import HostdeckTestSupport
+import NIOSSH
 import Testing
 @testable import HostdeckSSH
 
@@ -223,6 +224,28 @@ final class SignInConnectionTests {
         defer { opening.cancel() }
         try await eventually { ended.count == 1 }
         return ended.all[0]
+    }
+
+    /// The jump server may send as much on the inner connection's channel as the target may on its
+    /// SFTP channel, so a transfer is not held back between the two.
+    @Test func innerConnectionHasALargeWindow() async throws {
+        let target = MemorySFTPServer(size: 4 << 20), jump = try await SignInServer.start { _ in .accept }
+        let port = try await target.start()
+        let connection = try await SSHConnection.open(
+            server: Server(host: "127.0.0.1", port: port, user: "u"), credentials: Credentials(password: "p"),
+            via: [ConnectionHop(server: Server(host: "127.0.0.1", port: jump.port, user: "jump"),
+                                credentials: Credentials(password: "unused"), decide: { _, _ in true })],
+            knownHosts: knownHosts.store, decide: { _, _ in true })
+        #expect(try await connection.channel.getOption(SSHChildChannelOptions.receiveWindow).get() == 8 << 20)
+
+        let reader = try await connection.makeFileSystem().openRead("/file")
+        var total = 0
+        while case let chunk = try await reader.read(maxLength: 1 << 20), !chunk.isEmpty { total += chunk.count }
+        await reader.close()
+        #expect(total == 4 << 20)
+        await connection.close()
+        await target.stop()
+        await jump.stop()
     }
 
     @Test func targetHangsUpWhileAsking() async throws {

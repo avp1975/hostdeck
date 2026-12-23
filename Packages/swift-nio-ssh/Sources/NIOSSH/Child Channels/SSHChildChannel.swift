@@ -33,6 +33,9 @@ final class SSHChildChannel {
 
     private var windowManager: ChildChannelWindowManager
 
+    /// By how much the receive window was raised between the channel open message and its confirmation.
+    private var unsentWindowIncrement: UInt32 = 0
+
     /// If close0 was called but the channel could not synchronously close (because it's currently
     /// active), the promise is stored here until it can be fulfilled.
     private var pendingClosePromise: EventLoopPromise<Void>?
@@ -210,6 +213,9 @@ extension SSHChildChannel: Channel, ChannelCore {
             self.autoRead = value as! Bool
         case _ as ChannelOptions.Types.AllowRemoteHalfClosureOption:
             self.allowRemoteHalfClosure = value as! Bool
+        case _ as SSHChildChannelOptions.Types.ReceiveWindowOption:
+            self.raiseReceiveWindow(to: value as! UInt32)
+            self.writePendingToMultiplexer()
         default:
             fatalError("setting option \(option) on SSHChildChannel not supported")
         }
@@ -231,6 +237,8 @@ extension SSHChildChannel: Channel, ChannelCore {
             return self.peerMaxMessageSize as! Option.Value
         case _ as SSHChildChannelOptions.Types.UsernameOption:
             return multiplexer.username as! Option.Value
+        case _ as SSHChildChannelOptions.Types.ReceiveWindowOption:
+            return self.windowManager.targetWindowSize as! Option.Value
         case _ as ChannelOptions.Types.AutoReadOption:
             return self.autoRead as! Option.Value
         case _ as ChannelOptions.Types.AllowRemoteHalfClosureOption:
@@ -419,15 +427,26 @@ extension SSHChildChannel: Channel, ChannelCore {
     }
 
     private func raiseReceiveWindow(forSubsystem name: String) {
-        // The request may have failed and closed the channel, which then takes no window adjust.
-        guard !self.didClose, self.state.canSendWindowAdjust,
-              let window = self.multiplexer.receiveWindow(forSubsystem: name),
+        if let window = self.multiplexer.receiveWindow(forSubsystem: name) {
+            self.raiseReceiveWindow(to: window)
+        }
+    }
+
+    private func raiseReceiveWindow(to window: UInt32) {
+        // A closing channel takes no window adjust.
+        guard !self.didClose, self.state.canSendWindowAdjust || self.state.isOpening,
               let increment = self.windowManager.raiseTarget(to: window)
         else {
             return
         }
 
-        self.sendWindowAdjust(increment)
+        if self.state.canSendWindowAdjust {
+            self.sendWindowAdjust(increment)
+        } else if self.state.isWaitingForConfirmation {
+            // The open message named the smaller window, and the peer takes no adjust before it has confirmed.
+            self.unsentWindowIncrement += increment.rawValue
+        }
+        // Otherwise the message that opens the channel is still to come and carries the new window.
     }
 
     private func sendWindowAdjust(_ increment: ChildChannelWindowManager.Increment) {
@@ -474,6 +493,10 @@ extension SSHChildChannel: Channel, ChannelCore {
             return
         }
 
+        if self.unsentWindowIncrement > 0 {
+            self.sendWindowAdjust(.init(rawValue: self.unsentWindowIncrement))
+            self.unsentWindowIncrement = 0
+        }
         self.notifyChannelActive()
         if !self.writabilityManager.isWritable {
             self.changeWritability(to: false)

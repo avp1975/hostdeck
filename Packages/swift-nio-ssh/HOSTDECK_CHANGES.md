@@ -31,6 +31,8 @@ its tests; the example programs, benchmarks and documentation plugin of the orig
   largest whole packet the parser takes, so a server sending that much ended the connection.
 - `NIOSSHHandler.setReceiveWindow(_:forSubsystem:)` gives the channels of a subsystem a larger receive
   window. It is set by name because Citadel creates the SFTP channel itself.
+- The channel option `SSHChildChannelOptions.receiveWindow` gives one channel a larger receive window:
+  from the start when it is set in the channel's initializer, with a window adjust when set later.
 
 SwiftPM warns about a "conflicting identity for swift-nio-ssh": Citadel names the origin's address,
 and this folder takes its place. The warning is expected.

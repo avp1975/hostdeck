@@ -609,6 +609,22 @@ extension ChildChannelStateMachine {
         }
     }
 
+    /// Whether the channel is not open yet, on either side.
+    var isOpening: Bool {
+        switch self.state {
+        case .idle, .requestedLocally, .requestedRemotely:
+            return true
+        case .active, .halfClosedLocal, .halfClosedRemote, .quiescent, .closedLocally, .closedRemotely, .closed:
+            return false
+        }
+    }
+
+    /// Whether our channel open message was sent and not answered yet.
+    var isWaitingForConfirmation: Bool {
+        if case .requestedLocally = self.state { return true }
+        return false
+    }
+
     var isActiveOnChannel: Bool {
         switch self.state {
         case .active, .halfClosedLocal, .halfClosedRemote, .quiescent, .closedLocally, .closedRemotely:
