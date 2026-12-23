@@ -182,6 +182,8 @@ public final class Session: Identifiable {
     public private(set) var editSessions: [String: EditSession] = [:]
     /// First downloads of «Open With…» still running, by remote path.
     @ObservationIgnored private var editorDownloads: [String: Task<EditSession?, Never>] = [:]
+    /// Writes that closing the tab waits for (`finishBeforeClosing`).
+    @ObservationIgnored private var writes: [UUID: Task<Void, Never>] = [:]
     /// The tab's folder of copies and the disk it is on, once a copy was made.
     @ObservationIgnored private var editorFolder: (url: URL, local: LocalFileSystem)?
 
@@ -948,8 +950,19 @@ public final class Session: Identifiable {
         }
     }
 
-    /// Ends external editing in this tab (closing it, quitting): downloads stop, a running upload
-    /// ends, every copy is stopped and the tab's folder of copies removed.
+    /// `write` writes a file over this tab's connection from outside its own edits: closing the
+    /// tab or quitting lets it end first, as it does an upload of a copy.
+    public func finishBeforeClosing(_ write: Task<some Sendable, Never>) {
+        let id = UUID()
+        writes[id] = Task { [weak self] in
+            _ = await write.value
+            self?.writes[id] = nil
+        }
+    }
+
+    /// Ends external editing in this tab (closing it, quitting): downloads stop, running uploads
+    /// (also those given to `finishBeforeClosing`) end, every copy is stopped and the tab's folder
+    /// of copies removed.
     public func closeEditors() async {
         let downloads = Array(editorDownloads.values)
         for download in downloads { download.cancel() }
@@ -957,6 +970,7 @@ public final class Session: Identifiable {
         let edits = Array(editSessions.values)
         editSessions = [:]
         for edit in edits { await edit.close() }
+        for write in Array(writes.values) { await write.value }
         if let folder = editorFolder, folder.local.exists(folder.url) {
             try? folder.local.removeItem(folder.url)
         }

@@ -89,8 +89,10 @@ extension AppModel {
         editorQuestions[key] = (session.id, task)
     }
 
-    /// Withdraws the open server-change questions of tab `id` (nil = every tab).
+    /// Withdraws the open server-change questions of tab `id` (nil = every tab), also those about
+    /// edits left by an earlier run.
     func withdrawEditorQuestions(in id: UUID?) {
+        cancelLeftoverUploads(in: id)
         for (key, question) in editorQuestions where id == nil || question.session == id {
             question.task.cancel()
             editorQuestions[key] = nil
@@ -195,9 +197,11 @@ extension AppModel {
         for edit in held { edit.resumeUploads() }
     }
 
-    /// Quitting: every tab's copies are closed (a running upload ends first) and removed.
+    /// Quitting: every tab's copies are closed (a running upload ends first) and removed. A
+    /// running upload of an edit left by an earlier run ends too, also when its tab was closed.
     func closeAllExternalEditors() async {
         withdrawEditorQuestions(in: nil)
         for session in manager.sessions { await session.closeEditors() }
+        for upload in leftoverUploads.values where upload.isWriting { await upload.task.value }
     }
 }

@@ -69,6 +69,7 @@ enum FileShortcut: CaseIterable {
 /// only the file table turns it into quick look (`FileTableView.FileTable`).
 struct FileCommands: Commands {
     let model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     private var shown: FileBrowserController? { model.shownBrowser }
     private var keyboardElsewhere: Bool {
@@ -110,6 +111,11 @@ struct FileCommands: Commands {
             Divider()
             Button("Import from SSH Config…") { model.importSSHConfigFromMenu() }
                 .disabled(!model.canEditCatalog)
+            Button("Edits Not Uploaded…") {
+                model.showLeftoverEdits()
+                openMainWindow(model, openWindow)
+            }
+                .disabled(!model.canShowLeftoverEdits)
             Divider()
             Button("Quick Look") { browser?.quickLook() }
                 .disabled(!(browser?.canQuickLook ?? false))

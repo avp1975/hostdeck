@@ -4,7 +4,8 @@ import SwiftUI
 
 /// The servers screen: the filter in the toolbar over a table of the saved servers' group tree,
 /// quick connect by an address typed in the filter (`user@host[:port]`, `ftps://user@host/path`),
-/// and a status line with the number of servers.
+/// and a status line with the number of servers. A strip above the table tells of edits that an
+/// earlier run did not upload.
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: ServersRow?
@@ -51,6 +52,10 @@ struct ConnectView: View {
                 Label("The server list was not loaded — editing is disabled.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 8)
+            }
+            if !model.leftoverEdits.edits.isEmpty {
+                LeftoverEditsStrip(count: model.leftoverEdits.edits.count)
+                Divider()
             }
             ServersTable(
                 content: content, selection: $selection, model: model,

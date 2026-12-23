@@ -65,6 +65,13 @@ final class AppModel {
     @ObservationIgnored var isReviewingExternalEdits = false
     /// Uploads paused by a quit review that said to go on, until quitting ends or is called off.
     @ObservationIgnored var quitUploadHold: [EditSession] = []
+    /// Edits of files opened in other apps that an earlier run did not upload (see
+    /// `AppModel+LeftoverEdits`).
+    let leftoverEdits = LeftoverEdits(
+        root: AppModel.externalEditRoot, oldRoot: AppModel.legacyExternalEditRoot, local: RealLocalFileSystem(),
+        trash: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) })
+    /// Those being uploaded, from the click until it is over.
+    var leftoverUploads: [LeftoverEdit.ID: LeftoverUpload] = [:]
     /// A short non-modal message shown at the bottom of the tab; it hides itself.
     var hint: String?
     var hintSystemImage = "doc.on.clipboard"
@@ -177,6 +184,7 @@ final class AppModel {
             self.recentFolders.record(serverID: session.server.id, path: session.path)
         }
         setUpExternalEditing()
+        findLeftoverEdits()
         quickLooks.preferredEditor = { [weak self] in self?.preferences.openWithAppURL }
         syncShowHiddenByDefault()
         syncTerminalFont()
@@ -366,13 +374,17 @@ final class AppModel {
     /// who started on the connect screen goes back there instead of landing on some other tab.
     /// `initialPassword`: quick connect's password from the address, for this tab only.
     /// `startFolder`: a new tab opens this folder in place of the server's start folder.
-    func connect(_ server: Server, forceNew: Bool, initialPassword: String? = nil, startFolder: String? = nil) {
+    /// The task ends with the first attempt of a new tab and gives the server's tab, if it is open.
+    @discardableResult
+    func connect(_ server: Server, forceNew: Bool, initialPassword: String? = nil,
+                 startFolder: String? = nil) -> Task<Session?, Never> {
         let fromConnectScreen = shownSession == nil
         showingConnect = false
-        Task {
+        return Task {
             let opened = await open(
                 server, forceNew: forceNew, initialPassword: initialPassword, startFolder: startFolder)
-            if fromConnectScreen, !opened { showingConnect = true }
+            if fromConnectScreen, opened == nil { showingConnect = true }
+            return opened
         }
     }
 
@@ -384,29 +396,30 @@ final class AppModel {
         Task {
             var opened = false
             for server in servers {
-                if await open(server, forceNew: false) { opened = true }
+                if await open(server, forceNew: false) != nil { opened = true }
             }
             if fromConnectScreen, !opened { showingConnect = true }
         }
     }
 
     /// Selects a tab with exactly `server` (unless `forceNew`) or opens a new one.
-    /// Returns whether a tab for it is open afterwards.
+    /// Returns its tab if one is open afterwards.
     private func open(_ server: Server, forceNew: Bool, initialPassword: String? = nil,
-                      startFolder: String? = nil) async -> Bool {
+                      startFolder: String? = nil) async -> Session? {
         if !forceNew, let same = manager.sessions.first(where: { $0.server.sameConnection(as: server) }) {
             manager.selectedID = same.id
-            return true
+            return same
         }
         let before = Set(manager.sessions.map(\.id))
         await manager.connect(server, forceNew: true, initialPassword: initialPassword, startFolder: startFolder)
-        let opened = manager.sessions.first { !before.contains($0.id) }
+        // Tabs of other servers may have been opened meanwhile.
+        let opened = manager.sessions.first { !before.contains($0.id) && $0.server.id == server.id }
         // Only a connection the user started counts (not an automatic reconnect), and only for
         // saved servers: a quick connect has a new id every time.
         if let opened, opened.state == .connected, catalog?.tree.server(server.id) != nil {
             recentServers.record(server.id)
         }
-        return opened != nil
+        return opened
     }
 
     /// Quick connect from the search field: a server that is not saved anywhere, SFTP unless the
@@ -565,11 +578,11 @@ final class AppModel {
     /// A closed tab is still cleaning up (its transfers removing partial files).
     var hasClosingTabs: Bool { !closingTabs.isEmpty }
 
-    /// Before quitting: files open in other apps are closed (a running upload ends first, not
-    /// bounded: it is never cut off) and their copies removed. Then every open tab cancels its
-    /// jobs and waits (3 s at most, all tabs at once) until their partial files are cleaned up;
-    /// tabs already closing finish their cleanup. That wait is bounded by `limit`, in case a
-    /// connection never closes.
+    /// Before quitting: files open in other apps are closed (a running upload, also of an edit
+    /// left by an earlier run, ends first, not bounded: it is never cut off) and their copies
+    /// removed. Then every open tab cancels its jobs and waits (3 s at most, all tabs at once)
+    /// until their partial files are cleaned up; tabs already closing finish their cleanup. That
+    /// wait is bounded by `limit`, in case a connection never closes.
     func prepareToQuit(limit: Duration = .seconds(5)) async {
         await closeAllExternalEditors()
         let waits = manager.sessions.map { session in

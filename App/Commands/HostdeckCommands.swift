@@ -198,7 +198,7 @@ private func showPalette(_ model: AppModel, _ openWindow: OpenWindowAction) {
 
 /// Opens the main window if it is closed or minimized.
 @MainActor
-private func openMainWindow(_ model: AppModel, _ openWindow: OpenWindowAction) {
+func openMainWindow(_ model: AppModel, _ openWindow: OpenWindowAction) {
     if model.mainWindow?.isVisible != true { openWindow(id: "main") }
 }
 

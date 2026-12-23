@@ -5334,6 +5334,218 @@
           }
         }
       }
+    },
+    "Show…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показати…"
+          }
+        }
+      }
+    },
+    "Show in Finder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показати у Finder"
+          }
+        }
+      }
+    },
+    "Uploading…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантаження…"
+          }
+        }
+      }
+    },
+    "Move to Trash…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перемістити до Смітника…"
+          }
+        }
+      }
+    },
+    "Move to Trash" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перемістити до Смітника"
+          }
+        }
+      }
+    },
+    "Edits Not Uploaded…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Невивантажені зміни…"
+          }
+        }
+      }
+    },
+    "Edits Not Uploaded" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Невивантажені зміни"
+          }
+        }
+      }
+    },
+    "These files were edited in other apps, but the edits did not reach the server." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ці файли змінено в інших програмах, але зміни не потрапили на сервер."
+          }
+        }
+      }
+    },
+    "The file on the server stays as it is." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл на сервері залишиться без змін."
+          }
+        }
+      }
+    },
+    "Move the edit of “%@” to the Trash?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перемістити зміни у «%@» до Смітника?"
+          }
+        }
+      }
+    },
+    "Could not move the edit of “%@” to the Trash" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося перемістити зміни у «%@» до Смітника"
+          }
+        }
+      }
+    },
+    "Server unknown" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер невідомий"
+          }
+        }
+      }
+    },
+    "There is no edited copy to upload. Check its folder for other files." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає зміненої копії для вивантаження. Перегляньте інші файли в її папці."
+          }
+        }
+      }
+    },
+    "The server list was not loaded" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Список серверів не завантажено"
+          }
+        }
+      }
+    },
+    "The server is no longer in the list" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервера вже немає у списку"
+          }
+        }
+      }
+    },
+    "The server in the list now has another address or protocol" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер у списку тепер має іншу адресу або протокол"
+          }
+        }
+      }
+    },
+    "Edits to %lld files were not uploaded to the server" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Edits to %lld file were not uploaded to the server"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Edits to %lld files were not uploaded to the server"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Зміни в %lld файлі не вивантажено на сервер"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Зміни в %lld файлах не вивантажено на сервер"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Зміни в %lld файлах не вивантажено на сервер"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Зміни в %lld файлу не вивантажено на сервер"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -414,6 +414,32 @@ final class ManualFileWatcher: FileWatcher {
         #expect(s.session.editSessions.isEmpty)
     }
 
+    /// So does a write from outside the tab's own edits; the tab itself goes at once.
+    @Test func closingTabWaitsForAWriteFromOutside() async throws {
+        let s = try await stand()
+        s.fs.setDelay(.write, path, .milliseconds(300))
+        let fs = try await s.session.editingFileSystem(), path = path
+        let write = Task { () -> Bool in
+            do {
+                let writer = try await fs.openWrite(path, mode: .overwrite, permissions: nil)
+                try await writer.write(Data("late\n".utf8))
+                try await writer.close()
+                return true
+            } catch {
+                return false
+            }
+        }
+        s.session.finishBeforeClosing(write)
+        #expect(await waitUntil { s.fs.openWriters == 1 })
+        let closing = Task { await s.manager.close(s.session.id) }
+        #expect(await waitUntil { s.manager.sessions.isEmpty })
+        #expect(s.fs.openWriters == 1)
+        await closing.value
+        #expect(s.fs.openWriters == 0)
+        #expect(await write.value)
+        #expect(s.fs.content(at: path) == Data("late\n".utf8))
+    }
+
     /// A re-download («Open With…» again after the server's file changed) is not a write:
     /// closing the tab cancels it instead of waiting for a big file to download again. The
     /// copy is left as it was (old content and snapshot); the download's stream is closed.

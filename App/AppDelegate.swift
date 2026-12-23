@@ -55,7 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// are not uploaded yet asks "Changes to "name" have not been uploaded yet" (in the main
     /// window): quitting waits with `.terminateCancel` and starts again once they are all
     /// answered; "Cancel" in any of them stays in the app. Quitting then waits for running
-    /// uploads of those files and removes their copies.
+    /// uploads of those files and removes their copies; also for a running upload of an edit left
+    /// by an earlier run.
     ///
     /// Once quitting is decided, the quick-look windows (all clean by then) are closed and no
     /// new one opens: a ⌘S during the wait would be cut off when the app exits.
@@ -87,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model.releaseQuitUploadHold()  // paused by the review of this quit
                 return .terminateCancel
             }
-        } else if !model.hasClosingTabs && !hasEditors {
+        } else if !model.hasClosingTabs && !hasEditors && !model.isWritingLeftovers {
             return .terminateNow
         }
         isTerminating = true

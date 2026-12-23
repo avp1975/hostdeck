@@ -49,6 +49,11 @@ struct SnippetQuestionsRequest: Identifiable {
     let context: AppModel.SnippetContext
 }
 
+/// Opens `LeftoverEditsSheet`.
+struct LeftoverEditsRequest: Identifiable {
+    let id = UUID()
+}
+
 /// Sheets the user opens. A pending prompt waits until such a sheet is closed.
 enum LocalSheet: Identifiable {
     case editor(EditorRequest)
@@ -56,6 +61,7 @@ enum LocalSheet: Identifiable {
     case permissions(PermissionsRequest)
     case goToFolder(GoToFolderRequest)
     case snippetQuestions(SnippetQuestionsRequest)
+    case leftoverEdits(LeftoverEditsRequest)
 
     var id: UUID {
         switch self {
@@ -64,6 +70,7 @@ enum LocalSheet: Identifiable {
         case .permissions(let request): request.id
         case .goToFolder(let request): request.id
         case .snippetQuestions(let request): request.id
+        case .leftoverEdits(let request): request.id
         }
     }
 }
