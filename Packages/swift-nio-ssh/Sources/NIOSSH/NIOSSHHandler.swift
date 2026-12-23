@@ -268,6 +268,25 @@ extension NIOSSHHandler {
     }
 }
 
+// MARK: Receive windows
+
+extension NIOSSHHandler {
+    /// Lets channels of a subsystem receive more before the peer has to wait for them to be read.
+    ///
+    /// A channel that sends an ``SSHChannelRequestEvent/SubsystemRequest`` with this name after this call
+    /// raises its window to `bytes` right after the request. A value not above the window the channel
+    /// already has changes nothing.
+    ///
+    /// This function is **not** thread-safe: it may only be called from on the channel.
+    ///
+    /// - parameters:
+    ///     - bytes: The window size.
+    ///     - name: The name of the subsystem.
+    public func setReceiveWindow(_ bytes: UInt32, forSubsystem name: String) {
+        self.multiplexer?.setReceiveWindow(bytes, forSubsystem: name)
+    }
+}
+
 // MARK: Create a global request
 
 extension NIOSSHHandler {

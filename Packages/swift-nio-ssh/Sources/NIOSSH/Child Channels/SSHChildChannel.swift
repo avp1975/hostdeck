@@ -412,7 +412,27 @@ extension SSHChildChannel: Channel, ChannelCore {
         }
 
         self.processOutboundMessage(message, promise: promise)
+        if let request = event as? SSHChannelRequestEvent.SubsystemRequest {
+            self.raiseReceiveWindow(forSubsystem: request.subsystem)
+        }
         self.writePendingToMultiplexer()
+    }
+
+    private func raiseReceiveWindow(forSubsystem name: String) {
+        // The request may have failed and closed the channel, which then takes no window adjust.
+        guard !self.didClose, self.state.canSendWindowAdjust,
+              let window = self.multiplexer.receiveWindow(forSubsystem: name),
+              let increment = self.windowManager.raiseTarget(to: window)
+        else {
+            return
+        }
+
+        self.sendWindowAdjust(increment)
+    }
+
+    private func sendWindowAdjust(_ increment: ChildChannelWindowManager.Increment) {
+        let update = SSHMessage.ChannelWindowAdjustMessage(recipientChannel: self.state.remoteChannelIdentifier!, bytesToAdd: UInt32(increment))
+        self.processOutboundMessage(.channelWindowAdjust(update), promise: nil)
     }
 
     public func channelRead0(_: NIOAny) {
@@ -477,7 +497,7 @@ extension SSHChildChannel: Channel, ChannelCore {
             let message = SSHMessage.ChannelOpenConfirmationMessage(recipientChannel: self.state.remoteChannelIdentifier!,
                                                                     senderChannel: self.state.localChannelIdentifier,
                                                                     initialWindowSize: self.windowManager.targetWindowSize,
-                                                                    maximumPacketSize: UInt32(self.multiplexer.maximumPacketSize)) // This is a weirdly hard-coded choice.
+                                                                    maximumPacketSize: self.multiplexer.advertisedPacketSize)
             self.processOutboundMessage(.channelOpenConfirmation(message), promise: nil)
             self.writePendingToMultiplexer()
         } else if !self.state.isClosed {
@@ -485,7 +505,7 @@ extension SSHChildChannel: Channel, ChannelCore {
             let message = SSHMessage.ChannelOpenMessage(type: .init(self.type!),
                                                         senderChannel: self.state.localChannelIdentifier,
                                                         initialWindowSize: self.windowManager.targetWindowSize,
-                                                        maximumPacketSize: UInt32(self.multiplexer.maximumPacketSize))
+                                                        maximumPacketSize: self.multiplexer.advertisedPacketSize)
             self.processOutboundMessage(.channelOpen(message), promise: nil)
             self.writePendingToMultiplexer()
         } else {
@@ -671,8 +691,7 @@ private extension SSHChildChannel {
             // not be asked for more data.
             if !self.didClose, self.state.canSendWindowAdjust,
                let increment = self.windowManager.unbufferBytes(data.data.readableBytes) {
-                let update = SSHMessage.ChannelWindowAdjustMessage(recipientChannel: self.state.remoteChannelIdentifier!, bytesToAdd: UInt32(increment))
-                self.processOutboundMessage(.channelWindowAdjust(update), promise: nil)
+                self.sendWindowAdjust(increment)
             }
             self.pipeline.fireChannelRead(NIOAny(data))
 

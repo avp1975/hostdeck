@@ -234,7 +234,7 @@ final class ChildChannelMultiplexerTests: XCTestCase {
     func assertChannelOpen(_ message: SSHMessage?) -> UInt32? {
         switch message {
         case .some(.channelOpen(let message)):
-            XCTAssertEqual(message.maximumPacketSize, UInt32(SSHPacketParser.defaultMaximumPacketSize))
+            XCTAssertEqual(message.maximumPacketSize, 32768)
             XCTAssertEqual(message.initialWindowSize, UInt32(SSHPacketParser.defaultMaximumPacketSize))
             return message.senderChannel
 
@@ -249,7 +249,7 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         switch message {
         case .some(.channelOpenConfirmation(let message)):
             XCTAssertEqual(message.recipientChannel, recipientChannel)
-            XCTAssertEqual(message.maximumPacketSize, UInt32(SSHPacketParser.defaultMaximumPacketSize))
+            XCTAssertEqual(message.maximumPacketSize, 32768)
             XCTAssertEqual(message.initialWindowSize, UInt32(SSHPacketParser.defaultMaximumPacketSize))
             return message.senderChannel
 

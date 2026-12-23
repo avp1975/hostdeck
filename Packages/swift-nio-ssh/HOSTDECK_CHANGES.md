@@ -27,6 +27,10 @@ its tests; the example programs, benchmarks and documentation plugin of the orig
 - The number of prompts and responses in a message is checked against the message's size before
   anything is allocated for them.
 - The text of an error never holds the answers, only their number.
+- A channel asks the peer for packets of at most 32768 bytes of data. It asked for as much as the
+  largest whole packet the parser takes, so a server sending that much ended the connection.
+- `NIOSSHHandler.setReceiveWindow(_:forSubsystem:)` gives the channels of a subsystem a larger receive
+  window. It is set by name because Citadel creates the SFTP channel itself.
 
 SwiftPM warns about a "conflicting identity for swift-nio-ssh": Citadel names the origin's address,
 and this folder takes its place. The warning is expected.

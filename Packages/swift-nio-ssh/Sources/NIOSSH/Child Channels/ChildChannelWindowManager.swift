@@ -42,6 +42,20 @@ extension ChildChannelWindowManager {
         self.currentWindowSize = newWindowSize
     }
 
+    /// Raises the target window, returning what the remote peer has to be given for it.
+    /// A target that is not above the current one changes nothing.
+    mutating func raiseTarget(to newTarget: UInt32) -> Increment? {
+        guard newTarget > self.targetWindowSize else {
+            return nil
+        }
+
+        // The current window grows by as much as the target, so bytes not yet delivered stay accounted for.
+        let increment = newTarget - self.targetWindowSize
+        self.targetWindowSize = newTarget
+        self.currentWindowSize += increment
+        return Increment(rawValue: increment)
+    }
+
     mutating func unbufferBytes(_ bytes: Int) -> Increment? {
         let bytes = UInt32(bytes)
 

@@ -36,6 +36,9 @@ final class SSHChannelMultiplexer {
 
     internal let maximumPacketSize: Int
 
+    /// The receive windows asked for, by subsystem name.
+    private var subsystemReceiveWindows: [String: UInt32] = [:]
+
     init(delegate: SSHMultiplexerDelegate, allocator: ByteBufferAllocator, childChannelInitializer: SSHChildChannel.Initializer?, maximumPacketSize: Int = 1 << 17) {
         self.channels = [:]
         self.channels.reserveCapacity(8)
@@ -54,6 +57,26 @@ final class SSHChannelMultiplexer {
         self.delegate = nil
         self.childChannelInitializer = nil
         self.canCreateNewChannels = false
+    }
+}
+
+// MARK: Sizes advertised to the peer
+
+extension SSHChannelMultiplexer {
+    /// The largest channel data message a channel asks the peer for.
+    ///
+    /// Smaller than `maximumPacketSize`, because that limits a whole packet: a message with that much data
+    /// would exceed it by its header, padding and tag, and the parser would end the connection.
+    var advertisedPacketSize: UInt32 {
+        UInt32(min(self.maximumPacketSize, 1 << 15))
+    }
+
+    func setReceiveWindow(_ bytes: UInt32, forSubsystem name: String) {
+        self.subsystemReceiveWindows[name] = bytes
+    }
+
+    func receiveWindow(forSubsystem name: String) -> UInt32? {
+        self.subsystemReceiveWindows[name]
     }
 }
 
