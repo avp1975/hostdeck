@@ -43,6 +43,8 @@ public enum ExternalEditorEvent {
 ///
 /// - A save is uploaded `debounce` after the copy last changed, and only if its content (hash)
 ///   differs from what was last downloaded or uploaded.
+/// - After a write that may have been cut short, the copy counts as not uploaded whatever it
+///   holds, and nothing is downloaded over it.
 /// - Before writing, the server's size and date must still match `snapshot`; otherwise the state
 ///   is `.conflict` and nothing is written until `resolveConflict(overwrite: true)`.
 /// - The file is written over in place (`openWrite(.overwrite)`), so its mode and owner stay.
@@ -71,8 +73,9 @@ public final class EditSession: Identifiable {
     public private(set) var localURL: URL?
     /// The server's size and date at the download or the last upload.
     public private(set) var snapshot: RemoteFileSnapshot?
-    /// An upload truncated the file and then failed: the server's copy may be cut short. The
-    /// next upload still checks the server (and asks); the UI says why the file may differ.
+    /// An upload may have truncated the file and did not end completely: the server's copy may
+    /// be cut short. The next upload still checks the server (and asks); the UI says why the
+    /// file may differ.
     public private(set) var serverCopyMayBeIncomplete = false
     /// Checks, uploads or a refresh are running or queued.
     public var isBusy: Bool { pendingJobs > 0 }
@@ -180,7 +183,7 @@ public final class EditSession: Identifiable {
         }
         let server = session.server
         let record = EditRecord(
-            serverID: server.id, serverName: server.displayName, address: server.address,
+            serverID: server.id, serverName: server.displayName, address: server.address, proto: server.proto,
             path: item.path, targetPath: target, name: item.name, size: current.size, modified: current.modified,
             hash: hash, opened: Date(), writeStarted: false)
         if !stopped { await EditCopy.write(record, to: EditRecord.url(forCopyFolder: folder), local: local) }
@@ -218,7 +221,7 @@ public final class EditSession: Identifiable {
     }
 
     /// Changes the record and writes it. A failure is not reported: the copy and its upload do
-    /// not depend on it, and a later launch asks about a record that is behind.
+    /// not depend on it.
     private func updateRecord(_ change: (inout EditRecord) -> Void) async {
         guard !stopped, var changed = record, let folder else { return }
         change(&changed)
@@ -317,7 +320,7 @@ public final class EditSession: Identifiable {
         await waitUntilIdle()
         guard !stopped, let url = localURL else { return false }
         switch await EditCopy.hash(url, local: local) {
-        case .hash(let hash): return hash != baseHash
+        case .hash(let hash): return serverCopyMayBeIncomplete || hash != baseHash
         case .missing: return false
         case .unreadable: return true
         }
@@ -399,7 +402,8 @@ public final class EditSession: Identifiable {
             setState(.failed(message))
             return
         }
-        guard hash != baseHash else {
+        // The old text is not on the server any more after a write that was cut short.
+        guard hash != baseHash || serverCopyMayBeIncomplete else {
             switch state {
             case .waitingForConnection, .conflict, .failed: setState(.idle)
             default: break
@@ -433,10 +437,10 @@ public final class EditSession: Identifiable {
         let wasStarted = record?.writeStarted ?? false
         await updateRecord { $0.writeStarted = true }
         let result = await EditCopy.upload(url, local: local, to: targetPath, on: fs)
-        if result.opened {
-            serverCopyMayBeIncomplete = result.failure != nil
+        if result.truncationRuledOut(at: targetPath) {
+            await updateRecord { $0.writeStarted = wasStarted }
         } else {
-            await updateRecord { $0.writeStarted = wasStarted }  // nothing was truncated
+            serverCopyMayBeIncomplete = result.failure != nil
         }
         switch result.failure {
         case .remote(let error)?:
@@ -493,7 +497,8 @@ public final class EditSession: Identifiable {
     }
 
     private func refresh() async {
-        guard !Task.isCancelled, !stopped, !closing, pauses == 0, let url = localURL, let folder, let session,
+        guard !Task.isCancelled, !stopped, !closing, pauses == 0, !serverCopyMayBeIncomplete,
+              let url = localURL, let folder, let session,
               case .hash(let before) = await EditCopy.hash(url, local: local), before == baseHash,
               let fs = try? await session.editingFileSystem(),
               let current = try? await fs.stat(targetPath), current.kind == .file,
@@ -549,6 +554,22 @@ private enum EditCopy {
         var failure: Failure?
         var hash: Data?
         var size: UInt64 = 0
+
+        /// The server's file is surely as it was: it was never asked to open it, or it said no.
+        /// Without an answer (a lost connection, say) it may have truncated the file.
+        func truncationRuledOut(at path: String) -> Bool {
+            guard !opened else { return false }
+            switch failure {
+            case .local?: return true
+            case .remote(let error)?:
+                switch error {
+                case .permissionDenied, .notFound: return true
+                // Not a case of its own, so compared as a whole.
+                default: return error == .notRegularFile(path)
+                }
+            case nil: return false
+            }
+        }
     }
 
     @concurrent
@@ -575,10 +596,15 @@ private enum EditCopy {
         return .hash(Data(hasher.finalize()))
     }
 
-    /// A record that cannot be written is left as it was (or missing).
+    /// A record that cannot be written is removed: a copy without one is always shown at the
+    /// next launch, while a stale one could match the server's file by chance.
     @concurrent
     static func write(_ record: EditRecord, to url: URL, local: LocalFileSystem) async {
-        try? record.write(to: url, local: local)
+        do {
+            try record.write(to: url, local: local)
+        } catch {
+            try? local.removeItem(url)
+        }
     }
 
     /// A new file at `url` (mode 0600) with the remote file's content; returns its hash. A file

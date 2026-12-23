@@ -679,6 +679,7 @@ final class ManualFileWatcher: FileWatcher {
         #expect(record.serverID == s.session.server.id)
         #expect(record.serverName == "k")
         #expect(record.address == "u@k.example")
+        #expect(record.proto == .sftp)
         #expect(record.path == path)
         #expect(record.targetPath == path)
         #expect(record.name == "a.txt")
@@ -692,7 +693,7 @@ final class ManualFileWatcher: FileWatcher {
         // Nothing but these: no password, passphrase or key.
         let data = try #require(s.local.content(file.path(percentEncoded: false)))
         let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(Set(json.keys) == ["version", "serverID", "serverName", "address", "path", "targetPath", "name",
+        #expect(Set(json.keys) == ["version", "serverID", "serverName", "address", "proto", "path", "targetPath", "name",
                                    "size", "modified", "hash", "opened", "writeStarted"])
         #expect(json["version"] as? Int == 1)
         // No temporary file is left beside it.
@@ -761,6 +762,131 @@ final class ManualFileWatcher: FileWatcher {
         _ = await edit.uploadNow()
         #expect(!edit.serverCopyMayBeIncomplete)
         #expect(noted(url, s.local)?.writeStarted == false)
+        edit.stop()
+    }
+
+    /// Refusals that are certain: the server's file is as it was.
+    @Test func missingOrSpecialFileDoesNotSayWriteStarted() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        save("mine\n", at: url, in: s.local)
+        for error in [RemoteError.notFound(path: path), .notRegularFile(path)] {
+            s.fs.setError(.write, path, error)
+            #expect(await edit.uploadNow() == .failed(error.userMessage))
+            #expect(!edit.serverCopyMayBeIncomplete)
+            #expect(noted(url, s.local)?.writeStarted == false)
+        }
+        edit.stop()
+    }
+
+    /// Already on disk while the server's file is being opened (the open truncates it).
+    @Test func recordSaysWriteStartedBeforeTheFileIsOpened() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.clearCalls()
+        s.fs.setOpenDelay(path, .seconds(2))
+
+        save("hello world\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { !s.fs.calls(.write).isEmpty })
+        #expect(s.fs.openWriters == 0)
+        #expect(noted(url, s.local)?.writeStarted == true)
+        #expect(await waitUntil { isUploaded(edit.state) && !edit.isBusy })
+        edit.stop()
+    }
+
+    /// The answer to the open was lost: the server may have truncated the file.
+    @Test func lostOpenLeavesWriteStarted() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.setError(.write, path, .connectionLost)
+
+        save("mine\n", at: url, in: s.local)
+        _ = await edit.uploadNow()
+        #expect(edit.serverCopyMayBeIncomplete)
+        #expect(noted(url, s.local)?.writeStarted == true)
+
+        // A later refusal does not take back what the lost open may have done.
+        s.fs.setError(.write, path, .permissionDenied(action: .write, path: path, user: "u"))
+        _ = await edit.uploadNow()
+        #expect(edit.serverCopyMayBeIncomplete)
+        #expect(noted(url, s.local)?.writeStarted == true)
+        edit.stop()
+    }
+
+    /// After a write that was cut short, the old text is not "unchanged": the server no longer
+    /// has it.
+    @Test func oldTextSavedAfterACutOffWriteIsUploaded() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.setDropAfter(.write, path, bytes: 3)
+        save("a much longer text\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) && !edit.isBusy })
+        await edit.resolveConflict(overwrite: false)
+        s.fs.setDropAfter(.write, path, bytes: nil)
+        s.fs.clearCalls()
+
+        save("hello\n", at: url, in: s.local)  // as downloaded
+        #expect(await edit.hasUnuploadedChanges())
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) && !edit.isBusy })
+        // The open question is not asked again and again.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(s.fs.calls(.stat).count == 1)
+        #expect(s.fs.calls(.write).isEmpty)
+        guard case .conflict = await edit.uploadNow() else {
+            Issue.record("expected .conflict")
+            return
+        }
+
+        await edit.resolveConflict(overwrite: true)
+        #expect(s.fs.content(at: path) == Data("hello\n".utf8))
+        #expect(s.fs.calls(.write) == ["write \(path)"])
+        #expect(!(await edit.hasUnuploadedChanges()))
+        #expect(noted(url, s.local)?.writeStarted == false)
+        edit.stop()
+    }
+
+    /// «Open With…» again after a cut-off write: the server's short file is not downloaded over
+    /// the copy, even when the copy holds the old text again.
+    @Test func reopenAfterACutOffWriteKeepsTheCopy() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        s.fs.setDropAfter(.write, path, bytes: 3)
+        save("a much longer text\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) && !edit.isBusy })
+        save("hello\n", at: url, in: s.local)
+        s.fs.clearCalls()
+
+        await s.session.openInEditor(s.item, app: nil)
+        #expect(s.fs.calls(.read).isEmpty)
+        #expect(s.local.content(url.path(percentEncoded: false)) == Data("hello\n".utf8))
+        #expect(edit.serverCopyMayBeIncomplete)
+        withExtendedLifetime(s.manager) {}
+    }
+
+    /// A stale record could match the server's file by chance; a copy without one is always
+    /// shown.
+    @Test func failedRecordUpdateRemovesTheRecord() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        #expect(s.local.exists(recordURL(url)))
+        s.local.setMoveError(suffix: ".json", LocalFileError("Not enough disk space."))
+
+        save("hello world\n", at: url, in: s.local)
+        #expect(await edit.uploadNow() == .done)
+        #expect(!s.local.exists(recordURL(url)))
+        #expect(try s.local.list(url.deletingLastPathComponent().deletingLastPathComponent())
+            == [url.deletingLastPathComponent().lastPathComponent])
         edit.stop()
     }
 

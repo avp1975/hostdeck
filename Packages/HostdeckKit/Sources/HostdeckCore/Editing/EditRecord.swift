@@ -13,6 +13,8 @@ struct EditRecord: Codable, Equatable, Sendable {
     var serverID: UUID
     var serverName: String
     var address: String
+    /// The address leaves out a default port, so it alone does not tell SFTP from FTP.
+    var proto: ServerProtocol
     /// As listed; shown.
     var path: String
     /// What is written (a symlink's target).
@@ -24,7 +26,7 @@ struct EditRecord: Codable, Equatable, Sendable {
     /// SHA-256 of the content last downloaded or uploaded.
     var hash: Data
     var opened: Date
-    /// An upload has truncated the file and has not ended.
+    /// The file may have been truncated by an upload that has not ended completely.
     var writeStarted: Bool
 
     static func url(forCopyFolder folder: URL) -> URL {

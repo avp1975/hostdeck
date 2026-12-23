@@ -6,7 +6,7 @@ import Testing
 /// The note kept beside a copy of a file opened in another app.
 @MainActor @Suite(.english) struct EditRecordTests {
     private func sample() -> EditRecord {
-        EditRecord(serverID: UUID(), serverName: "web", address: "u@web.example:2222", path: "/srv/link",
+        EditRecord(serverID: UUID(), serverName: "web", address: "u@web.example:2222", proto: .ftps, path: "/srv/link",
                    targetPath: "/srv/a.txt", name: "link", size: 42,
                    modified: Date(timeIntervalSince1970: 1_700_000_000.123456), hash: Data(repeating: 7, count: 32),
                    opened: Date(timeIntervalSinceReferenceDate: 800_000_000.654321), writeStarted: true)
