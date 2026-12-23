@@ -611,6 +611,22 @@ import Testing
         #expect(fs.calls.isEmpty)
     }
 
+    /// Whatever the server answers then: nothing is asked or reported about an edit that is gone.
+    @Test(arguments: ["same", "changed", "missing"])
+    func editMovedToTheTrashDuringTheCheckIsGone(_ onServer: String) async throws {
+        try copy("mine\n")
+        serve(onServer == "changed" ? "theirs\n" : "hello\n")
+        if onServer == "missing" { fs.setListing("/srv", []) }
+        fs.setDelay(.stat, path, .milliseconds(300))
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        let upload = Task { await found.upload(edit, on: fs) }
+        #expect(await waitUntil { !fs.calls(.stat).isEmpty })
+        try found.moveToTrash(edit)
+        #expect(await upload.value == .gone)
+        #expect(fs.calls(.write).isEmpty)
+    }
+
     @Test func copyMissingAfterItsUploadStaysListed() async throws {
         let copy = try copy("mine\n")
         serve()

@@ -151,7 +151,9 @@ public final class LeftoverEdits {
         let hash: Data
         switch await EditCopy.hash(url, local: local) {
         case .hash(let value): hash = value
-        case .missing: return .failed(RemoteError.notFound(path: url.path(percentEncoded: false)).userMessage)
+        case .missing:
+            guard index(id) != nil else { return .gone }
+            return .failed(RemoteError.notFound(path: url.path(percentEncoded: false)).userMessage)
         case .unreadable(let message): return .failed(message)
         }
 
@@ -160,8 +162,9 @@ public final class LeftoverEdits {
         do {
             current = try await fs.stat(path)
         } catch {
-            return .failed(error.userMessage)
+            return index(id) == nil ? .gone : .failed(error.userMessage)
         }
+        guard index(id) != nil else { return .gone }  // moved to the Trash meanwhile
         if let replacing {
             // With an unknown date the size decides, or the question would never end.
             guard RemoteFileSnapshot(replacing).matches(current) else { return .conflict(current) }
@@ -373,7 +376,8 @@ private struct Scan: Sendable {
             if downloads.isEmpty {
                 removeIfOld(folder, recordURL, record)
             } else {
-                // Cut off while the file was being opened: no app has seen it.
+                // The run ended during a download: the file's first opening, or a refresh of an
+                // unedited copy that an app was just replacing. Nothing complete is left to keep.
                 Self.removeCopyFolder(folder, unedited: nil, local)
             }
             return nil
