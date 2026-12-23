@@ -18,6 +18,7 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         var peakOpenReaders = 0
         var writeErrors: [String: LocalFileError] = [:]
         var moveErrors: [String: LocalFileError] = [:]
+        var afterList: (@Sendable (_ path: String) -> Void)?
         var beforeMove: (@Sendable (_ to: String) -> Void)?
         /// Folders whose mode was set (0755 otherwise).
         var directoryModes: [String: UInt16] = [:]
@@ -67,6 +68,11 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         state.withLock { $0.moveErrors[suffix] = error }
     }
 
+    /// Called with the folder after every `list` has its names, before it returns them.
+    func setAfterList(_ action: (@Sendable (_ path: String) -> Void)?) {
+        state.withLock { $0.afterList = action }
+    }
+
     /// Called with the new path before every `moveItem`, while nothing has moved yet.
     func setBeforeMove(_ action: (@Sendable (_ to: String) -> Void)?) {
         state.withLock { $0.beforeMove = action }
@@ -106,10 +112,12 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
 
     func list(_ url: URL) throws(LocalFileError) -> [String] {
         let path = try resolvedDirectory(Self.key(url))
-        return state.withLock { s in
-            s.nodes.keys.filter { $0 != path && ($0 as NSString).deletingLastPathComponent == path }
-                .map { ($0 as NSString).lastPathComponent }
+        let (names, afterList) = state.withLock { s in
+            (s.nodes.keys.filter { $0 != path && ($0 as NSString).deletingLastPathComponent == path }
+                .map { ($0 as NSString).lastPathComponent }, s.afterList)
         }
+        afterList?(path)
+        return names
     }
 
     private func resolvedDirectory(_ path: String) throws(LocalFileError) -> String {

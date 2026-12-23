@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 @testable import HostdeckCore
 
@@ -102,6 +103,7 @@ import Testing
         #expect(edit.serverSnapshot?.size == 6)
         #expect(edit.serverSnapshot?.modified == openedAt)
         #expect(!edit.previousWriteMayBeCutShort)
+        #expect(edit.isUploadable)
     }
 
     @Test func newestEditComesFirstAlsoForOnePath() async throws {
@@ -130,6 +132,7 @@ import Testing
         #expect(key(edit.copy) == key(copy.folder))
         #expect(edit.name == "a.txt")
         #expect(edit.edited == Date(timeIntervalSince1970: 3_000))
+        #expect(!edit.isUploadable)
     }
 
     @Test func copyWithoutARecordIsFound() async throws {
@@ -140,9 +143,10 @@ import Testing
         #expect(key(edit.copy) == key(copy.file))
         #expect(edit.name == "b.conf")
         #expect(edit.record == nil)
+        #expect(!edit.isUploadable)
         #expect(edit.serverSnapshot == nil)
         #expect(found.availability(edit, in: ServerTree(roots: [.server(server)])) == .unknownServer)
-        guard case .failed = await found.upload(edit, on: fs, overwrite: true) else {
+        guard case .failed = await found.upload(edit, on: fs) else {
             Issue.record("uploaded a file of an unknown server")
             return
         }
@@ -157,9 +161,81 @@ import Testing
         let found = await scanned(now: Date().addingTimeInterval(365 * 86_400))
         let edit = try #require(found.edits.first)
         #expect(edit.record == nil)
-        _ = await found.upload(edit, on: fs, overwrite: true)
+        _ = await found.upload(edit, on: fs)
         #expect(local.content(key(copy.record)) == Data(json.utf8))
         #expect(local.exists(copy.file))
+    }
+
+    @Test func severalFilesWithoutARecordAreFoundAsAFolder() async throws {
+        let copy = emptyFolder()
+        local.addFile(key(copy.folder) + "/a.txt", Data("x".utf8), modified: Date(timeIntervalSince1970: 1_000))
+        local.addFile(key(copy.folder) + "/b.txt", Data("y".utf8), modified: Date(timeIntervalSince1970: 2_000))
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        #expect(found.edits.count == 1)
+        #expect(key(edit.copy) == key(copy.folder))
+        #expect(edit.name == "b.txt")
+        #expect(edit.edited == Date(timeIntervalSince1970: 2_000))
+        #expect(!edit.isUploadable)
+        try found.moveToTrash(edit)
+        #expect(trashed.names == ["a.txt", "b.txt"])
+        #expect(!local.exists(copy.session))
+    }
+
+    /// An editor's swap file or a «Save As» beside an unedited copy is never deleted for good.
+    @Test func otherFilesBesideAnUneditedCopyAreFound() async throws {
+        let copy = try copy("hello\n")
+        serve()
+        let swap = key(copy.folder) + "/.a.txt.swp"
+        local.addFile(swap, Data("unsaved".utf8), modified: Date(timeIntervalSince1970: 4_000))
+        local.addFile(key(copy.folder) + "/.DS_Store", Data("x".utf8))
+        let found = await scanned(now: Date().addingTimeInterval(365 * 86_400))
+        let edit = try #require(found.edits.first)
+        #expect(key(edit.copy) == key(copy.folder))
+        #expect(edit.name == "a.txt")
+        #expect(edit.edited == Date(timeIntervalSince1970: 4_000))
+        #expect(!edit.isUploadable)
+        #expect(local.exists(swap))
+
+        let before = noted(copy)
+        for agreed in [nil, FakeFileSystem.file(path)] {
+            guard case .failed = await found.upload(edit, on: fs, replacing: agreed) else {
+                Issue.record("uploaded a folder")
+                return
+            }
+        }
+        #expect(fs.calls.isEmpty)
+        #expect(noted(copy) == before)
+        #expect(found.edits == [edit])
+
+        try found.moveToTrash(edit)
+        #expect(trashed.names == [".a.txt.swp", "a.txt"])
+        #expect(!local.exists(copy.session))
+    }
+
+    @Test func otherFilesAreFoundAfterAnUpload() async throws {
+        let copy = try copy("mine\n")
+        serve()
+        local.addFile(key(copy.folder) + "/b.txt", Data("saved as".utf8))
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        #expect(edit.isUploadable)
+        #expect(await found.upload(edit, on: fs) == .done)
+        #expect(await scanned(now: Date().addingTimeInterval(8 * 86_400)).edits.map { key($0.copy) } == [key(copy.folder)])
+        #expect(local.exists(copy.file))
+    }
+
+    /// A file that appears after the folder was looked at keeps the folder.
+    @Test func fileSavedDuringTheScanIsNotDeleted() async throws {
+        let copy = try copy("hello\n")
+        let local = local, folder = key(copy.folder), added = Mutex(false)
+        local.setAfterList { path in
+            guard path == folder, added.withLock({ was in defer { was = true }; return !was }) else { return }
+            local.addFile(folder + "/b.txt", Data("late".utf8))
+        }
+        _ = await scanned(now: Date().addingTimeInterval(8 * 86_400))
+        #expect(local.exists(folder + "/b.txt"))
+        #expect(local.exists(copy.record))
     }
 
     @Test func uneditedCopyIsKeptForAWeek() async throws {
@@ -225,21 +301,33 @@ import Testing
         #expect(local.exists(key(root) + "/folder/b.txt"))
     }
 
-    /// The folders are listed before the first suspension.
+    /// The folders are listed before the first suspension, and only once.
     @Test func copiesOpenedAfterTheStartAreNotIncluded() async throws {
         try copy("mine\n")
+        let listed = Mutex(0)
+        let rootKey = key(root), opened = key(emptyFolder(in: URL(filePath: "/later")).folder)
+        let later = opened.replacingOccurrences(of: "/later", with: rootKey) + "/a.txt"
+        let local = local
+        local.setAfterList { path in
+            guard path == rootKey else { return }
+            listed.withLock { $0 += 1 }
+            local.addFile(later, Data("opened now\n".utf8))
+        }
         let found = leftovers()
         var started = false
         let scan = Task {
             started = true
-            await found.scan()  // on the same actor: no suspension before its own first one
+            await found.scan()
         }
         while !started { await Task.yield() }
-        try copy("opened now\n")
+        // The actor is free again: the scan is past its first suspension.
+        #expect(listed.withLock { $0 } == 1)
         await scan.value
         #expect(found.edits.count == 1)
+        #expect(local.exists(later))
         await found.scan()  // only once
         #expect(found.edits.count == 1)
+        #expect(listed.withLock { $0 } == 1)
     }
 
     @Test func oldRootIsMovedAndRemoved() async throws {
@@ -264,6 +352,48 @@ import Testing
         #expect(local.exists(stuck.file))
         #expect(!local.exists(moved.file))
         #expect(local.exists(oldRoot))
+    }
+
+    @Test func sameSessionInBothRootsIsListedFromBoth() async throws {
+        let session = UUID()
+        let new = try copy("new\n", session: session), old = try copy("old\n", in: oldRoot, session: session)
+        let edits = await scanned(old: true).edits
+        #expect(Set(edits.map { key($0.copy) }) == [key(new.file), key(old.file)])
+        #expect(local.exists(new.file))
+        #expect(local.exists(old.file))
+        #expect(local.exists(old.record))
+    }
+
+    /// A link is not a folder of ours: what it leads to is neither moved, listed nor cleaned.
+    @Test func linksOnDiskAreLeftAlone() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hostdeck-leftover-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let disk = RealLocalFileSystem(), files = FileManager.default
+        let root = base.appendingPathComponent("new", isDirectory: true)
+        let old = base.appendingPathComponent("old", isDirectory: true)
+        let elsewhere = base.appendingPathComponent("elsewhere", isDirectory: true)
+        let foreign = elsewhere.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        for folder in [root, old, foreign] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data("x".utf8).write(to: foreign.appendingPathComponent("a.txt"))
+        let temporary = elsewhere.appendingPathComponent(".hostdeck-1.record")
+        try Data("x".utf8).write(to: temporary)
+        let links = [root, old].map { $0.appendingPathComponent(UUID().uuidString, isDirectory: false) }
+        for link in links { try files.createSymbolicLink(at: link, withDestinationURL: elsewhere) }
+        // A link in place of a copy's folder that leads nowhere: its record stays too.
+        let session = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: session, withIntermediateDirectories: true)
+        let broken = session.appendingPathComponent(UUID().uuidString, isDirectory: false)
+        try files.createSymbolicLink(at: broken, withDestinationURL: base.appendingPathComponent("nowhere"))
+        let record = EditRecord.url(forCopyFolder: broken)
+        try Data("{}".utf8).write(to: record)
+
+        let found = LeftoverEdits(root: root, oldRoot: old, local: disk, trash: { _ in })
+        await found.scan()
+        #expect(found.edits.isEmpty)
+        for url in links + [broken, record, temporary, foreign.appendingPathComponent("a.txt")] {
+            #expect(disk.exists(url), "\(url.lastPathComponent)")
+        }
     }
 
     /// Moving, listing, the ages and the Trash on a real disk.
@@ -340,7 +470,7 @@ import Testing
         serve()
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        #expect(await found.upload(edit, on: fs, overwrite: false) == .done)
+        #expect(await found.upload(edit, on: fs) == .done)
         #expect(fs.content(at: path) == Data("mine, longer\n".utf8))
         #expect(found.edits.isEmpty)
         #expect(local.exists(copy.file))
@@ -361,7 +491,7 @@ import Testing
         serve("theirs, longer\n")
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        guard case .conflict(let current) = await found.upload(edit, on: fs, overwrite: false) else {
+        guard case .conflict(let current) = await found.upload(edit, on: fs) else {
             Issue.record("no conflict")
             return
         }
@@ -370,7 +500,7 @@ import Testing
         #expect(noted(copy)?.writeStarted == false)
         #expect(found.edits == [edit])
 
-        #expect(await found.upload(edit, on: fs, overwrite: true) == .done)
+        #expect(await found.upload(edit, on: fs, replacing: current) == .done)
         #expect(fs.content(at: path) == Data("mine\n".utf8))
     }
 
@@ -379,7 +509,7 @@ import Testing
         serve()
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        guard case .conflict = await found.upload(edit, on: fs, overwrite: false) else {
+        guard case .conflict = await found.upload(edit, on: fs) else {
             Issue.record("no conflict")
             return
         }
@@ -391,11 +521,112 @@ import Testing
         serve()
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        guard case .conflict = await found.upload(edit, on: fs, overwrite: false) else {
+        guard case .conflict = await found.upload(edit, on: fs) else {
             Issue.record("no conflict")
             return
         }
         #expect(fs.calls(.write).isEmpty)
+    }
+
+    @Test func unknownDateOnTheServerAsks() async throws {
+        try copy("mine\n")
+        serve()
+        var item = try #require(fs.listing("/srv")?.first)
+        item.modified = nil
+        fs.setListing("/srv", [item])
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        #expect(await found.upload(edit, on: fs) == .conflict(item))
+        #expect(fs.calls(.write).isEmpty)
+        // The same size is all there is to go by once the person has agreed.
+        #expect(await found.upload(edit, on: fs, replacing: item) == .done)
+    }
+
+    /// Agreed to replace one version; the server has another one by now.
+    @Test func anotherServerChangeAfterTheAnswerAsksAgain() async throws {
+        try copy("mine\n")
+        serve("theirs, longer\n")
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        guard case .conflict(let first) = await found.upload(edit, on: fs) else {
+            Issue.record("no conflict")
+            return
+        }
+        serve("THEIRS, LONGER\n", modified: openedAt.addingTimeInterval(60))  // same size
+        guard case .conflict(let second) = await found.upload(edit, on: fs, replacing: first) else {
+            Issue.record("no second conflict")
+            return
+        }
+        #expect(second.modified == openedAt.addingTimeInterval(60))
+        #expect(fs.calls(.write).isEmpty)
+        #expect(await found.upload(edit, on: fs, replacing: second) == .done)
+        #expect(fs.content(at: path) == Data("mine\n".utf8))
+    }
+
+    /// Changed back to the downloaded text while the question was open.
+    @Test func agreedOverwriteWritesTheOldTextToo() async throws {
+        let copy = try copy("mine\n")
+        serve("theirs, longer\n")
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        local.addFile(key(copy.file), Data("hello\n".utf8))
+        guard case .conflict(let current) = await found.upload(edit, on: fs) else {
+            Issue.record("said done though the server has another text")
+            return
+        }
+        #expect(await found.upload(edit, on: fs, replacing: current) == .done)
+        #expect(fs.content(at: path) == Data("hello\n".utf8))
+    }
+
+    @Test func oldTextOfAnUnchangedServerFileNeedsNoWrite() async throws {
+        let copy = try copy("mine\n")
+        serve()
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        local.addFile(key(copy.file), Data("hello\n".utf8))
+        #expect(await found.upload(edit, on: fs) == .done)
+        #expect(fs.calls(.write).isEmpty)
+        #expect(found.edits.isEmpty)
+    }
+
+    @Test func oneEditUploadedTwiceAtOnceIsWrittenOnce() async throws {
+        try copy("mine\n")
+        serve()
+        fs.setDelay(.write, path, .milliseconds(200))
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        async let one = found.upload(edit, on: fs)
+        async let two = found.upload(edit, on: fs)
+        #expect(await [one, two] == [.done, .done])
+        #expect(fs.calls(.write).count == 1)
+    }
+
+    @Test func editMovedToTheTrashIsGone() async throws {
+        try copy("mine\n")
+        serve()
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        try found.moveToTrash(edit)
+        #expect(await found.upload(edit, on: fs) == .gone)
+        #expect(fs.calls.isEmpty)
+    }
+
+    @Test func copyMissingAfterItsUploadStaysListed() async throws {
+        let copy = try copy("mine\n")
+        serve()
+        fs.setDelay(.write, path, .seconds(1))
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        let upload = Task { await found.upload(edit, on: fs) }
+        #expect(await waitUntil { fs.openWriters == 1 })
+        try local.removeItem(copy.file)  // its app is about to put a new one there
+        #expect(await upload.value == .done)
+        #expect(found.edits.map(\.id) == [edit.id])
+
+        local.addFile(key(copy.file), Data("newer\n".utf8))
+        fs.setDelay(.write, path, nil)
+        #expect(await found.upload(try #require(found.edits.first), on: fs) == .done)
+        #expect(fs.content(at: path) == Data("newer\n".utf8))
     }
 
     @Test func twoEditsOfOnePathDoNotOverwriteEachOther() async throws {
@@ -407,8 +638,8 @@ import Testing
         let first = found.edits[0], second = found.edits[1]
         fs.setDelay(.write, path, .milliseconds(200))
         // At once: the second waits for the first, then sees that the file changed.
-        async let one = found.upload(first, on: fs, overwrite: false)
-        async let two = found.upload(second, on: fs, overwrite: false)
+        async let one = found.upload(first, on: fs)
+        async let two = found.upload(second, on: fs)
         let outcomes = await [one, two]
         #expect(outcomes.filter { $0 == .done }.count == 1)
         #expect(found.edits.count == 1)
@@ -421,8 +652,8 @@ import Testing
         fs.setListing("/srv", [])
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        for overwrite in [false, true] {
-            #expect(await found.upload(edit, on: fs, overwrite: overwrite)
+        for agreed in [nil, FakeFileSystem.file(path)] {
+            #expect(await found.upload(edit, on: fs, replacing: agreed)
                 == .failed(RemoteError.notFound(path: path).userMessage))
         }
         #expect(fs.calls(.write).isEmpty)
@@ -437,7 +668,7 @@ import Testing
         fs.disconnected = true
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        #expect(await found.upload(edit, on: fs, overwrite: false) == .failed(RemoteError.connectionLost.userMessage))
+        #expect(await found.upload(edit, on: fs) == .failed(RemoteError.connectionLost.userMessage))
         #expect(found.edits == [edit])
         #expect(noted(copy) == edit.record)
     }
@@ -449,9 +680,22 @@ import Testing
         fs.setError(.write, path, refusal)
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        #expect(await found.upload(edit, on: fs, overwrite: false) == .failed(refusal.userMessage))
+        #expect(await found.upload(edit, on: fs) == .failed(refusal.userMessage))
         #expect(noted(copy)?.writeStarted == false)
         #expect(found.edits == [edit])
+    }
+
+    @Test func refusedOpenKeepsAnEarlierWriteStarted() async throws {
+        let copy = try copy("mine\n") { $0.writeStarted = true }
+        serve()
+        let refusal = RemoteError.permissionDenied(action: .write, path: path, user: "u")
+        fs.setError(.write, path, refusal)
+        let found = await scanned()
+        let edit = try #require(found.edits.first)
+        let current = try #require(fs.listing("/srv")?.first)
+        #expect(await found.upload(edit, on: fs, replacing: current) == .failed(refusal.userMessage))
+        #expect(noted(copy)?.writeStarted == true)
+        #expect(found.edits.first?.previousWriteMayBeCutShort == true)
     }
 
     @Test func cutOffWriteLeavesWriteStarted() async throws {
@@ -460,7 +704,7 @@ import Testing
         fs.setDropAfter(.write, path, bytes: 3)
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        #expect(await found.upload(edit, on: fs, overwrite: false) == .failed(RemoteError.connectionLost.userMessage))
+        #expect(await found.upload(edit, on: fs) == .failed(RemoteError.connectionLost.userMessage))
         #expect(noted(copy)?.writeStarted == true)
         #expect(noted(copy)?.hash == sha("hello\n"))
         #expect(found.edits.first?.id == edit.id)
@@ -473,7 +717,7 @@ import Testing
         fs.setDelay(.write, path, .seconds(1))
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        let upload = Task { await found.upload(edit, on: fs, overwrite: false) }
+        let upload = Task { await found.upload(edit, on: fs) }
         #expect(await waitUntil { fs.openWriters == 1 })
         #expect(noted(copy)?.writeStarted == true)
         upload.cancel()  // a write is never cut off
@@ -487,7 +731,7 @@ import Testing
         fs.setDelay(.write, path, .seconds(1))
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        let upload = Task { await found.upload(edit, on: fs, overwrite: false) }
+        let upload = Task { await found.upload(edit, on: fs) }
         #expect(await waitUntil { fs.openWriters == 1 })
         local.addFile(key(copy.file), Data("newer\n".utf8), modified: Date(timeIntervalSince1970: 1_800_000_000))
         #expect(await upload.value == .done)
@@ -498,7 +742,7 @@ import Testing
 
         fs.setDelay(.write, path, nil)
         let again = try #require(found.edits.first)
-        #expect(await found.upload(again, on: fs, overwrite: false) == .done)
+        #expect(await found.upload(again, on: fs) == .done)
         #expect(fs.content(at: path) == Data("newer\n".utf8))
         #expect(found.edits.isEmpty)
     }
@@ -509,7 +753,7 @@ import Testing
         let found = await scanned()
         let edit = try #require(found.edits.first)
         try local.removeItem(copy.file)
-        guard case .failed = await found.upload(edit, on: fs, overwrite: true) else {
+        guard case .failed = await found.upload(edit, on: fs) else {
             Issue.record("uploaded a file that is gone")
             return
         }
@@ -538,6 +782,22 @@ import Testing
         #expect(!local.exists(copy.session))
     }
 
+    /// A file that appears while the others are moved to the Trash is not deleted.
+    @Test func fileSavedDuringTheTrashIsNotDeleted() async throws {
+        let copy = try copy("mine\n")
+        let found = await scanned()
+        let local = local, folder = key(copy.folder), added = Mutex(false)
+        local.setAfterList { path in
+            guard path == folder, added.withLock({ was in defer { was = true }; return !was }) else { return }
+            local.addFile(folder + "/b.txt", Data("late".utf8))
+        }
+        try found.moveToTrash(try #require(found.edits.first))
+        #expect(trashed.names == ["a.txt"])
+        #expect(found.edits.isEmpty)
+        #expect(local.exists(folder + "/b.txt"))
+        #expect(await scanned().edits.count == 1)
+    }
+
     @Test func refusedTrashKeepsTheEdit() async throws {
         let copy = try copy("mine\n")
         let found = await scanned()
@@ -555,7 +815,7 @@ import Testing
         fs.setDelay(.write, path, .seconds(1))
         let found = await scanned()
         let edit = try #require(found.edits.first)
-        let upload = Task { await found.upload(edit, on: fs, overwrite: false) }
+        let upload = Task { await found.upload(edit, on: fs) }
         #expect(await waitUntil { fs.openWriters == 1 })
         try found.moveToTrash(edit)
         #expect(await upload.value == .done)

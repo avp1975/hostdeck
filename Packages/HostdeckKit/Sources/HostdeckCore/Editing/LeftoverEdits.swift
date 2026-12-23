@@ -5,15 +5,20 @@ import Observation
 /// this Mac.
 public struct LeftoverEdit: Identifiable, Equatable, Sendable {
     public let id: UUID
-    /// The file, or its folder when the file itself is gone (or cannot be told from others).
+    /// The file; or its folder when only other files in it matter: the copy itself is gone, has
+    /// no edits, or cannot be told from them.
     public let copy: URL
     public let name: String
     /// Where the copy came from; nil: not known.
     public let record: EditRecord?
-    /// The copy's modification date.
+    /// The modification date of the copy, or of the newest of those other files.
     public let edited: Date?
     /// `<session-id>/<uuid>`.
     let folder: URL
+
+    /// `copy` is an edited file and it is known where it came from. Without this there is nothing
+    /// to upload.
+    public var isUploadable: Bool { record != nil && copy != folder }
 
     /// The server's file at the download or the last upload, for the server-change question.
     public var serverSnapshot: RemoteFileSnapshot? {
@@ -27,8 +32,9 @@ public struct LeftoverEdit: Identifiable, Equatable, Sendable {
 /// The copies of remote files opened in other apps (`EditSession`) that are still on disk after
 /// a run that ended abnormally.
 ///
-/// Edited copies are listed until they are uploaded or moved to the Trash. Unedited ones are
-/// kept for a week, since an app may still have them open, and then removed.
+/// Edited copies are listed until they are uploaded or moved to the Trash, and so are folders
+/// with other files an app put beside a copy. Unedited copies alone in their folder are kept for
+/// a week, since an app may still have them open, and then removed.
 @MainActor @Observable
 public final class LeftoverEdits {
     /// Newest first.
@@ -40,6 +46,8 @@ public final class LeftoverEdits {
     private let now: () -> Date
     private let trash: (URL) throws -> Void
     @ObservationIgnored private var scanned = false
+    /// Edits that have left the list because they were uploaded.
+    @ObservationIgnored private var uploaded: Set<LeftoverEdit.ID> = []
     /// The last upload to each file: uploads to one file run one after the other.
     @ObservationIgnored private var uploads: [Target: Task<Outcome, Never>] = [:]
 
@@ -99,11 +107,14 @@ public final class LeftoverEdits {
 
     public enum Outcome: Equatable, Sendable {
         /// What the copy held is on the server. The edit has left `edits`, unless the copy
-        /// changed while it was uploaded: then it is listed with the newer change.
+        /// changed (or was missing, as between an app's delete and write) right after it was
+        /// uploaded.
         case done
         /// The server's file (this one) may not be the one that was edited; nothing was written.
-        /// Ask, then call `upload` with `overwrite: true`.
+        /// Ask, then call `upload` with it as `replacing`.
         case conflict(RemoteItem)
+        /// The edit is no longer listed and was not uploaded: it was moved to the Trash.
+        case gone
         case failed(String)
     }
 
@@ -111,15 +122,21 @@ public final class LeftoverEdits {
     /// The copy itself stays on disk, unedited now: an app that still has it open may save into
     /// it again, and the next launch shows that. Cancelling the calling task does not cut the
     /// write off.
-    public func upload(_ edit: LeftoverEdit, on fs: RemoteFileSystem, overwrite: Bool) async -> Outcome {
+    ///
+    /// `replacing`: the item of `.conflict` the person agreed to overwrite. If the server's file
+    /// has changed since, the answer is `.conflict` again.
+    public func upload(_ edit: LeftoverEdit, on fs: RemoteFileSystem, replacing: RemoteItem? = nil) async -> Outcome {
         guard let record = edit.record else {
             return .failed(loc("It is not known which server this file came from."))
+        }
+        guard edit.isUploadable else {
+            return .failed(loc("\(edit.copy.path(percentEncoded: false)) is a folder."))
         }
         let target = Target(server: record.serverID, path: record.targetPath)
         let previous = uploads[target]
         let task = Task { @MainActor [self] in
             _ = await previous?.value
-            return await send(edit.id, on: fs, overwrite: overwrite)
+            return await send(edit.id, on: fs, replacing: replacing)
         }
         uploads[target] = task
         return await task.value
@@ -127,23 +144,15 @@ public final class LeftoverEdits {
 
     private func index(_ id: LeftoverEdit.ID) -> Int? { edits.firstIndex { $0.id == id } }
 
-    private func send(_ id: LeftoverEdit.ID, on fs: RemoteFileSystem, overwrite: Bool) async -> Outcome {
-        // No longer listed: uploaded (or given up) while this call waited.
-        guard let i = index(id), let record = edits[i].record else { return .done }
-        let folder = edits[i].folder, path = record.targetPath
-        let url = folder.appendingPathComponent(record.name, isDirectory: false)
+    private func send(_ id: LeftoverEdit.ID, on fs: RemoteFileSystem, replacing: RemoteItem?) async -> Outcome {
+        guard let i = index(id), let record = edits[i].record else { return uploaded.contains(id) ? .done : .gone }
+        let url = edits[i].copy, path = record.targetPath
 
+        let hash: Data
         switch await EditCopy.hash(url, local: local) {
-        case .hash(let hash):
-            // Changed back meanwhile: the server has this text.
-            if hash == record.hash, !record.writeStarted {
-                edits.removeAll { $0.id == id }
-                return .done
-            }
-        case .missing:
-            return .failed(RemoteError.notFound(path: url.path(percentEncoded: false)).userMessage)
-        case .unreadable(let message):
-            return .failed(message)
+        case .hash(let value): hash = value
+        case .missing: return .failed(RemoteError.notFound(path: url.path(percentEncoded: false)).userMessage)
+        case .unreadable(let message): return .failed(message)
         }
 
         // Also before overwriting: opening a file that is gone would create it.
@@ -153,11 +162,18 @@ public final class LeftoverEdits {
         } catch {
             return .failed(error.userMessage)
         }
-        if !overwrite {
+        if let replacing {
+            // With an unknown date the size decides, or the question would never end.
+            guard RemoteFileSnapshot(replacing).matches(current) else { return .conflict(current) }
+        } else {
             // Sizes alone do not prove that the file is the same one.
             guard !record.writeStarted, record.modified != nil, current.modified != nil,
                   RemoteFileSnapshot(size: record.size, modified: record.modified).matches(current)
             else { return .conflict(current) }
+            if hash == record.hash {  // changed back meanwhile: the server has this text
+                leaveUploaded(id)
+                return .done
+            }
         }
 
         let result = await EditCopy.upload(url, local: local, to: path, on: fs, wasStarted: record.writeStarted) { started in
@@ -171,20 +187,21 @@ public final class LeftoverEdits {
         let written = await EditCopy.writtenSnapshot(of: result, at: path, on: fs)
         await updateRecord(of: id) { $0.noteUploaded(result, as: written) }
 
-        let savedAgain = switch await EditCopy.hash(url, local: local) {
-        case .hash(let hash): hash != result.hash
-        case .missing: false
-        case .unreadable: true
-        }
-        if savedAgain {
-            replace(id) { edit in
-                LeftoverEdit(id: id, copy: url, name: edit.name, record: edit.record,
-                             edited: (try? local.attributes(url))?.modified ?? edit.edited, folder: folder)
-            }
+        if case .hash(let now) = await EditCopy.hash(url, local: local), now == result.hash {
+            leaveUploaded(id)
         } else {
-            edits.removeAll { $0.id == id }
+            // Saved again during the upload, or being saved right now.
+            replace(id) {
+                LeftoverEdit(id: id, copy: url, name: $0.name, record: $0.record,
+                             edited: (try? local.attributes(url))?.modified ?? $0.edited, folder: $0.folder)
+            }
         }
         return .done
+    }
+
+    private func leaveUploaded(_ id: LeftoverEdit.ID) {
+        edits.removeAll { $0.id == id }
+        uploaded.insert(id)
     }
 
     private func replace(_ id: LeftoverEdit.ID, _ change: (LeftoverEdit) -> LeftoverEdit) {
@@ -197,16 +214,17 @@ public final class LeftoverEdits {
         guard let i = index(id), var record = edits[i].record else { return }
         change(&record)
         replace(id) { LeftoverEdit(id: id, copy: $0.copy, name: $0.name, record: record, edited: $0.edited, folder: $0.folder) }
-        let url = EditRecord.url(forCopyFolder: edits[i].folder)
+        let folder = edits[i].folder, url = EditRecord.url(forCopyFolder: folder)
         await EditCopy.write(record, to: url, local: local)
         // Moved to the Trash while it was being written: it must not come back.
-        if index(id) == nil { try? local.removeItem(url) }
+        if index(id) == nil, !local.exists(folder) { try? local.removeItem(url) }
     }
 
     // MARK: Trash
 
     /// Moves the copy to the Trash, after any other files an app left beside it (a backup, an
-    /// autosave), then removes our folder and record. When the Trash refuses, the edit stays.
+    /// autosave), then removes our folder and record. When the Trash refuses, the edit stays. A
+    /// file that appears meanwhile keeps the folder: the next launch lists it.
     public func moveToTrash(_ edit: LeftoverEdit) throws(LocalFileError) {
         guard index(edit.id) != nil else { return }
         let folder = edit.folder
@@ -218,8 +236,7 @@ public final class LeftoverEdits {
             throw LocalFileError(error.localizedDescription)
         }
         edits.removeAll { $0.id == edit.id }
-        if local.exists(folder) { try? local.removeItem(folder) }
-        try? local.removeItem(EditRecord.url(forCopyFolder: folder))
+        Scan.removeCopyFolder(folder, unedited: nil, local)
         Scan.removeIfEmpty(folder.deletingLastPathComponent(), local)
     }
 
@@ -245,11 +262,14 @@ private struct Scan: Sendable {
 
     func sessionFolders(in root: URL) -> [URL] {
         ((try? local.list(root)) ?? []).filter { UUID(uuidString: $0) != nil }
+            .filter { isFolder($0, in: root) }
             .map { root.appendingPathComponent($0, isDirectory: true) }
-            .filter(isFolder)
     }
 
-    private func isFolder(_ url: URL) -> Bool { (try? local.attributes(url))?.kind == .directory }
+    /// A folder itself, not a link to one: a path that ends in "/" would be followed.
+    private func isFolder(_ name: String, in parent: URL) -> Bool {
+        (try? local.attributes(parent.appendingPathComponent(name, isDirectory: false)))?.kind == .directory
+    }
 
     /// Files that hold nothing of the person's: our unfinished downloads and the Finder's notes.
     static func isOurs(_ name: String, copyName: String?) -> Bool {
@@ -267,6 +287,17 @@ private struct Scan: Sendable {
         try? local.removeItem(folder)
     }
 
+    /// Removes a copy's folder and its record, unless the folder holds anything besides our own
+    /// files and the copy named `unedited`. The record goes last: a copy without one would be
+    /// listed as an edit.
+    static func removeCopyFolder(_ folder: URL, unedited: String?, _ local: LocalFileSystem) {
+        if local.exists(folder) {
+            guard let names = try? local.list(folder), names.allSatisfy({ $0 == unedited || isOurs($0, copyName: nil) }),
+                  (try? local.removeItem(folder)) != nil else { return }
+        }
+        try? local.removeItem(EditRecord.url(forCopyFolder: folder))
+    }
+
     @concurrent
     func run(_ folders: [URL], old: [URL]) async -> [LeftoverEdit] {
         var found: [LeftoverEdit] = []
@@ -276,9 +307,9 @@ private struct Scan: Sendable {
                 if Self.isTemporary(name, "record") {
                     try? local.removeItem(url)
                 } else if name.hasSuffix(".json"), UUID(uuidString: String(name.dropLast(5))) != nil {
-                    let copy = folder.appendingPathComponent(String(name.dropLast(5)), isDirectory: true)
+                    let copy = folder.appendingPathComponent(String(name.dropLast(5)), isDirectory: false)
                     if !local.exists(copy) { try? local.removeItem(url) }
-                } else if UUID(uuidString: name) != nil, isFolder(url) {
+                } else if UUID(uuidString: name) != nil, isFolder(name, in: folder) {
                     let copy = folder.appendingPathComponent(name, isDirectory: true)
                     if let edit = await edit(in: copy) { found.append(edit) }
                 }
@@ -294,11 +325,13 @@ private struct Scan: Sendable {
 
     /// The folder's new place in `root`, or its old one when it cannot be moved.
     private func moved(_ folder: URL) -> URL {
-        let target = root.appendingPathComponent(folder.lastPathComponent, isDirectory: true)
+        let name = folder.lastPathComponent
         do {
             try EditCopy.makeFolder(root, local)
-            try local.moveItem(folder, to: target, replacing: false)
-            return target
+            // Without a "/" at the end, which would follow a link.
+            try local.moveItem(folder.deletingLastPathComponent().appendingPathComponent(name, isDirectory: false),
+                               to: root.appendingPathComponent(name, isDirectory: false), replacing: false)
+            return root.appendingPathComponent(name, isDirectory: true)
         } catch {
             return folder
         }
@@ -320,7 +353,7 @@ private struct Scan: Sendable {
 
         guard let record else {
             if names.isEmpty {
-                remove(folder, recordURL)
+                Self.removeCopyFolder(folder, unedited: nil, local)
                 return nil
             }
             // The only file, or the only one that is not hidden, is the copy.
@@ -341,12 +374,14 @@ private struct Scan: Sendable {
                 removeIfOld(folder, recordURL, record)
             } else {
                 // Cut off while the file was being opened: no app has seen it.
-                remove(folder, recordURL)
+                Self.removeCopyFolder(folder, unedited: nil, local)
             }
             return nil
         }
         let copy = folder.appendingPathComponent(record.name, isDirectory: false)
         if !record.writeStarted, case .hash(let hash) = await EditCopy.hash(copy, local: local), hash == record.hash {
+            let others = names.filter { $0 != record.name }
+            if !others.isEmpty { return entry(folder, name: record.name, record, dateOf: others, in: folder) }
             removeIfOld(folder, recordURL, record)
             return nil
         }
@@ -370,12 +405,6 @@ private struct Scan: Sendable {
     private func removeIfOld(_ folder: URL, _ recordURL: URL, _ record: EditRecord) {
         let used = [record.opened, (try? local.attributes(recordURL))?.modified, modified(record.name, in: folder)]
         guard let last = used.compactMap({ $0 }).max(), last < removeBefore else { return }
-        remove(folder, recordURL)
-    }
-
-    /// The record last: a copy without one would be listed as an edit.
-    private func remove(_ folder: URL, _ recordURL: URL) {
-        guard (try? local.removeItem(folder)) != nil else { return }
-        try? local.removeItem(recordURL)
+        Self.removeCopyFolder(folder, unedited: record.name, local)
     }
 }
