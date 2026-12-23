@@ -25,15 +25,17 @@ public enum RemotePath {
         return result
     }
 
-    /// Always single-quoted; `'` becomes `'\''`.
+    /// Always single-quoted; `'` becomes `'\''`. Compared literally: with a combining mark after it
+    /// a quote is another character to Swift, but not to the shell.
     public static func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
     }
 
     /// Single-quoted for fish, where `\\` and `\'` are escapes inside single quotes: `\`
     /// becomes `\\` and `'` becomes `\'`.
     public static func fishQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'") + "'"
+        "'" + s.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
+            .replacingOccurrences(of: "'", with: "\\'", options: .literal) + "'"
     }
 
     /// A typed path («Go to Folder…», «Start Folder»): absolute, `~` or `~/…` (with

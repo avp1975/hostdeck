@@ -30,6 +30,13 @@ struct RemotePathTests {
         #expect(RemotePath.shellQuote("a\nb") == "'a\nb'")
     }
 
+    /// A quote followed by a combining mark is one character to Swift, but still a quote to the
+    /// shell.
+    @Test func quotesWithCombiningMarksAreEscaped() {
+        #expect(Array(RemotePath.shellQuote("a'\u{301}; x").utf8) == Array("'a'\\''\u{301}; x'".utf8))
+        #expect(Array(RemotePath.fishQuote("a'\u{301}\\\u{301}").utf8) == Array("'a\\'\u{301}\\\\\u{301}'".utf8))
+    }
+
     /// In fish, `\\` and `\'` are escapes inside single quotes.
     @Test func fishQuoteEscapes() {
         #expect(RemotePath.fishQuote("it's") == #"'it\'s'"#)

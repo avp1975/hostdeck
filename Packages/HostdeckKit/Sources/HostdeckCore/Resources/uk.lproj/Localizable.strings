@@ -125,6 +125,7 @@
 "The owner or group was not changed: %@" = "Власника або групу не змінено: %@";
 "The owner or group was not changed (exit status %@)." = "Власника або групу не змінено (код завершення %@).";
 "The server refused to run the command." = "Сервер відмовився виконати команду.";
+"The server could not copy the item." = "Сервер не зміг скопіювати об’єкт.";
 "The server did not finish the change in time. The command may still be running on the server." = "Сервер не встиг завершити зміну. Команда, можливо, ще виконується на сервері.";
 "The command ended with exit status %@." = "Команда завершилася з кодом %@.";
 "The command needs selected files, but nothing is selected." = "Команді потрібні вибрані файли, але нічого не вибрано.";
