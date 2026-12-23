@@ -5,8 +5,9 @@ import Observation
 /// How a tab opens remote files in other apps («Open With…»). The app sets it on
 /// `SessionManager`; without it `Session.openInEditor` does nothing.
 public struct ExternalEditing {
-    /// Copies go to `<cacheRoot>/<session-id>/<uuid>/<name>`
-    /// (`~/Library/Caches/io.github.avp1975.hostdeck/Edit` in the app).
+    /// Copies go to `<cacheRoot>/<session-id>/<uuid>/<name>`, each with a record beside its
+    /// folder (`<uuid>.json`); in the app the root is
+    /// `~/Library/Application Support/Hostdeck/Edit`.
     public var cacheRoot: URL
     public var watcher: FileWatcher
     /// A save is uploaded once the copy has been quiet this long.
@@ -47,6 +48,8 @@ public enum ExternalEditorEvent {
 /// - The file is written over in place (`openWrite(.overwrite)`), so its mode and owner stay.
 /// - Without a connection the state is `.waitingForConnection`; the session calls
 ///   `connectionRestored()` after a reconnect and the copy is uploaded then.
+/// - A record beside the copy's folder says where the copy came from (`EditRecord`); it is
+///   removed with the copy. Failing to write it stops nothing.
 /// - Checks, uploads and refreshes run one at a time; changes during an upload lead to one more
 ///   check after it.
 @MainActor @Observable
@@ -89,6 +92,8 @@ public final class EditSession: Identifiable {
     @ObservationIgnored private var targetPath: String
     /// Hash of the copy's content as last downloaded or uploaded.
     @ObservationIgnored private var baseHash: Data?
+    /// What the record beside the copy's folder says (or should say, if it could not be written).
+    @ObservationIgnored private var record: EditRecord?
     @ObservationIgnored private var token: WatchToken?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     /// The last queued job; each job waits for the one before it.
@@ -173,10 +178,17 @@ public final class EditSession: Identifiable {
             try? local.removeItem(folder)
             throw error
         }
+        let server = session.server
+        let record = EditRecord(
+            serverID: server.id, serverName: server.displayName, address: server.address,
+            path: item.path, targetPath: target, name: item.name, size: current.size, modified: current.modified,
+            hash: hash, opened: Date(), writeStarted: false)
+        if !stopped { await EditCopy.write(record, to: EditRecord.url(forCopyFolder: folder), local: local) }
         guard !stopped else {
-            try? local.removeItem(folder)
+            removeCopy(folder)
             throw .cancelled
         }
+        self.record = record
         targetPath = target
         snapshot = RemoteFileSnapshot(current)
         baseHash = hash
@@ -200,8 +212,25 @@ public final class EditSession: Identifiable {
         try local.setPermissions(folderMode, for: url)
     }
 
-    /// Stops watching and removes the copy's folder. A job that is running finishes (its write is
-    /// never cut off); `close()` waits for it first.
+    private func removeCopy(_ folder: URL) {
+        try? local.removeItem(folder)
+        try? local.removeItem(EditRecord.url(forCopyFolder: folder))
+    }
+
+    /// Changes the record and writes it. A failure is not reported: the copy and its upload do
+    /// not depend on it, and a later launch asks about a record that is behind.
+    private func updateRecord(_ change: (inout EditRecord) -> Void) async {
+        guard !stopped, var changed = record, let folder else { return }
+        change(&changed)
+        record = changed
+        let url = EditRecord.url(forCopyFolder: folder)
+        await EditCopy.write(changed, to: url, local: local)
+        // Stopped while it was being written: it must not come back.
+        if stopped { try? local.removeItem(url) }
+    }
+
+    /// Stops watching and removes the copy's folder and record. A job that is running finishes
+    /// (its write is never cut off); `close()` waits for it first.
     public func stop() {
         guard !stopped else { return }
         stopped = true
@@ -209,7 +238,7 @@ public final class EditSession: Identifiable {
         debounceTask = nil
         token?.cancel()
         token = nil
-        if let folder { try? local.removeItem(folder) }
+        if let folder { removeCopy(folder) }
     }
 
     /// The tab is closing: no new job starts, a re-download is cancelled (the copy stays as it
@@ -400,8 +429,15 @@ public final class EditSession: Identifiable {
             }
         }
 
+        // Noted before the file is truncated, so that it is known after a crash.
+        let wasStarted = record?.writeStarted ?? false
+        await updateRecord { $0.writeStarted = true }
         let result = await EditCopy.upload(url, local: local, to: targetPath, on: fs)
-        if result.opened { serverCopyMayBeIncomplete = result.failure != nil }
+        if result.opened {
+            serverCopyMayBeIncomplete = result.failure != nil
+        } else {
+            await updateRecord { $0.writeStarted = wasStarted }  // nothing was truncated
+        }
         switch result.failure {
         case .remote(let error)?:
             fail(error)
@@ -415,7 +451,14 @@ public final class EditSession: Identifiable {
         baseHash = result.hash
         let written = (try? await fs.stat(targetPath))
             ?? RemoteItem(path: targetPath, name: item.name, kind: .file, size: result.size)
-        snapshot = RemoteFileSnapshot(written)
+        let writtenSnapshot = RemoteFileSnapshot(written)
+        snapshot = writtenSnapshot
+        await updateRecord {
+            $0.hash = result.hash ?? $0.hash
+            $0.size = writtenSnapshot.size
+            $0.modified = writtenSnapshot.modified
+            $0.writeStarted = false
+        }
         setState(.uploaded(Date()))
         session.noteRemoteChange(in: RemotePath.parent(item.path))
     }
@@ -477,6 +520,13 @@ public final class EditSession: Identifiable {
         baseHash = hash
         self.snapshot = RemoteFileSnapshot(current)
         serverCopyMayBeIncomplete = false
+        // After the copy is replaced: with a crash in between, the copy counts as edited.
+        await updateRecord {
+            $0.hash = hash
+            $0.size = current.size
+            $0.modified = current.modified
+            $0.writeStarted = false
+        }
     }
 }
 
@@ -523,6 +573,12 @@ private enum EditCopy {
             hasher.update(data: chunk)
         }
         return .hash(Data(hasher.finalize()))
+    }
+
+    /// A record that cannot be written is left as it was (or missing).
+    @concurrent
+    static func write(_ record: EditRecord, to url: URL, local: LocalFileSystem) async {
+        try? record.write(to: url, local: local)
     }
 
     /// A new file at `url` (mode 0600) with the remote file's content; returns its hash. A file

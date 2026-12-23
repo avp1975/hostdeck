@@ -4,9 +4,17 @@ import HostdeckCore
 /// "Open With…": files opened in other apps, their notices, and the questions about
 /// edits not uploaded yet when a tab closes or the app quits.
 extension AppModel {
-    /// `~/Library/Caches/io.github.avp1975.hostdeck/Edit`. Copies left by an earlier run that ended
+    /// `~/Library/Application Support/Hostdeck/Edit`. Copies left by an earlier run that ended
     /// abnormally are never removed here: they may hold the user's only copy of an edit.
-    static var externalEditCacheRoot: URL {
+    static var externalEditRoot: URL {
+        URL.applicationSupportDirectory
+            .appending(path: StorageNames.folderName, directoryHint: .isDirectory)
+            .appending(path: "Edit", directoryHint: .isDirectory)
+    }
+
+    /// `~/Library/Caches/io.github.avp1975.hostdeck/Edit`, where earlier versions kept the
+    /// copies; some may still be there.
+    static var legacyExternalEditRoot: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("io.github.avp1975.hostdeck", isDirectory: true)
             .appendingPathComponent("Edit", isDirectory: true)
@@ -14,12 +22,25 @@ extension AppModel {
 
     /// Called once from `init`.
     func setUpExternalEditing() {
+        Self.prepareExternalEditRoot()
         manager.externalEditing = ExternalEditing(
-            cacheRoot: Self.externalEditCacheRoot, watcher: DispatchSourceFileWatcher(),
+            cacheRoot: Self.externalEditRoot, watcher: DispatchSourceFileWatcher(),
             open: { [weak self] file, app in
                 await OpenWithMenu.open(file, in: app, preferred: self?.preferences.openWithAppURL)
             },
             report: { [weak self] session, event in self?.handle(event, from: session) })
+    }
+
+    /// Creates the folder of the copies (mode 0700) and keeps it out of backups: they are
+    /// server files, possibly with secrets. A failure is left to the first «Open With…», which
+    /// creates the folder itself or reports why it cannot.
+    private static func prepareExternalEditRoot() {
+        var root = externalEditRoot
+        try? FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? root.setResourceValues(values)
     }
 
     func openInEditor(_ item: RemoteItem, in session: Session, app: URL?) {

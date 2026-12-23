@@ -17,6 +17,7 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         var openReaders = 0
         var peakOpenReaders = 0
         var writeErrors: [String: LocalFileError] = [:]
+        var moveErrors: [String: LocalFileError] = [:]
         /// Folders whose mode was set (0755 otherwise).
         var directoryModes: [String: UInt16] = [:]
     }
@@ -58,6 +59,11 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
     /// `openWrite` and `write` of `path` throw this.
     func setWriteError(_ path: String, _ error: LocalFileError?) {
         state.withLock { $0.writeErrors[Self.normalize(path)] = error }
+    }
+
+    /// `moveItem` to a path ending in `suffix` throws this.
+    func setMoveError(suffix: String, _ error: LocalFileError?) {
+        state.withLock { $0.moveErrors[suffix] = error }
     }
 
     private func addParents(_ path: String) {
@@ -234,6 +240,7 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
     func moveItem(_ from: URL, to: URL, replacing: Bool) throws(LocalFileError) {
         let source = Self.key(from), destination = Self.key(to)
         try state.withLock { s throws(LocalFileError) in
+            if let error = s.moveErrors.first(where: { destination.hasSuffix($0.key) })?.value { throw error }
             guard let node = s.nodes[source] else { throw Self.notFound(source) }
             if let existing = s.nodes[destination] {
                 guard replacing else { throw LocalFileError("\(destination) already exists.", reason: .alreadyExists) }

@@ -27,8 +27,3 @@ enum UserFacing {
         }
     }
 }
-
-extension Server {
-    /// `user@host`, with `:port` only when it is not the protocol's default.
-    var address: String { port == proto.defaultPort ? "\(user)@\(host)" : "\(user)@\(host):\(port)" }
-}

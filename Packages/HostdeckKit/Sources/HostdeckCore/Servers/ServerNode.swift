@@ -137,6 +137,9 @@ public struct Server: Codable, Identifiable, Hashable, Sendable {
 
     /// The name, or `user@host` for an unnamed server.
     public var displayName: String { name.isEmpty ? "\(user)@\(host)" : name }
+
+    /// `user@host`, with `:port` only when it is not the protocol's default.
+    public var address: String { port == proto.defaultPort ? "\(user)@\(host)" : "\(user)@\(host):\(port)" }
 }
 
 public struct Folder: Codable, Identifiable, Hashable, Sendable {

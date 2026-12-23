@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -651,6 +652,201 @@ final class ManualFileWatcher: FileWatcher {
         await edit.resolveConflict(overwrite: true)
         #expect(s.fs.content(at: path) == Data("a much longer text\n".utf8))
         #expect(!edit.serverCopyMayBeIncomplete)
+        withExtendedLifetime(s.manager) {}
+    }
+
+    // MARK: The record beside the copy
+
+    private func recordURL(_ copy: URL) -> URL { EditRecord.url(forCopyFolder: copy.deletingLastPathComponent()) }
+
+    private func noted(_ copy: URL, _ local: InMemoryLocalFileSystem) -> EditRecord? {
+        EditRecord.read(recordURL(copy), local: local)
+    }
+
+    private func sha(_ text: String) -> Data { Data(SHA256.hash(data: Data(text.utf8))) }
+
+    @Test func openingWritesARecordBesideTheCopyFolder() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let before = Date()
+        let url = try await edit.start()
+
+        let file = recordURL(url)
+        let copyFolder = url.deletingLastPathComponent()
+        #expect(file.lastPathComponent == copyFolder.lastPathComponent + ".json")
+        #expect(file.deletingLastPathComponent().pathComponents == copyFolder.deletingLastPathComponent().pathComponents)
+        let record = try #require(noted(url, s.local))
+        #expect(record.serverID == s.session.server.id)
+        #expect(record.serverName == "k")
+        #expect(record.address == "u@k.example")
+        #expect(record.path == path)
+        #expect(record.targetPath == path)
+        #expect(record.name == "a.txt")
+        #expect(record.size == s.item.size)
+        #expect(record.modified == openedAt)
+        #expect(record.hash == sha("hello\n"))
+        #expect(record.opened >= before && record.opened <= Date())
+        #expect(!record.writeStarted)
+        #expect(try s.local.attributes(file).permissions == 0o600)
+
+        // Nothing but these: no password, passphrase or key.
+        let data = try #require(s.local.content(file.path(percentEncoded: false)))
+        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(Set(json.keys) == ["version", "serverID", "serverName", "address", "path", "targetPath", "name",
+                                   "size", "modified", "hash", "opened", "writeStarted"])
+        #expect(json["version"] as? Int == 1)
+        // No temporary file is left beside it.
+        #expect(try s.local.list(file.deletingLastPathComponent()).sorted()
+            == [copyFolder.lastPathComponent, file.lastPathComponent])
+        edit.stop()
+    }
+
+    @Test func uploadUpdatesTheRecord() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        let opened = try #require(noted(url, s.local)).opened
+
+        save("hello world\n", at: url, in: s.local)
+        #expect(await edit.uploadNow() == .done)
+
+        let record = try #require(noted(url, s.local))
+        #expect(record.hash == sha("hello world\n"))
+        #expect(record.size == 12)
+        #expect(record.modified == edit.snapshot?.modified)
+        #expect(record.opened == opened)
+        #expect(!record.writeStarted)
+        edit.stop()
+    }
+
+    @Test func recordSaysWriteStartedDuringAnUpload() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.setDelay(.write, path, .seconds(2))  // long enough to be seen on a busy machine
+
+        save("hello world\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { s.fs.openWriters == 1 })
+        #expect(noted(url, s.local)?.writeStarted == true)
+        #expect(noted(url, s.local)?.hash == sha("hello\n"))
+        #expect(await waitUntil { isUploaded(edit.state) && !edit.isBusy })
+        #expect(noted(url, s.local)?.writeStarted == false)
+        edit.stop()
+    }
+
+    @Test func failedWriteLeavesWriteStarted() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.setDropAfter(.write, path, bytes: 3)
+
+        save("a much longer text\n", at: url, in: s.local)
+        _ = await edit.uploadNow()
+        #expect(edit.serverCopyMayBeIncomplete)
+        #expect(noted(url, s.local)?.writeStarted == true)
+        #expect(noted(url, s.local)?.hash == sha("hello\n"))
+        #expect(noted(url, s.local)?.size == s.item.size)
+        edit.stop()
+    }
+
+    /// The server refused to open the file for writing: nothing was truncated.
+    @Test func refusedOpenDoesNotSayWriteStarted() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.setError(.write, path, .permissionDenied(action: .write, path: path, user: "u"))
+
+        save("mine\n", at: url, in: s.local)
+        _ = await edit.uploadNow()
+        #expect(!edit.serverCopyMayBeIncomplete)
+        #expect(noted(url, s.local)?.writeStarted == false)
+        edit.stop()
+    }
+
+    @Test func refreshUpdatesTheRecord() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let url = try #require(s.session.editSessions[path]?.localURL)
+
+        s.fs.setContent(Data("changed on server\n".utf8), at: path)
+        changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(120.25) }
+        await s.session.openInEditor(s.item, app: nil)
+
+        let record = try #require(noted(url, s.local))
+        #expect(record.hash == sha("changed on server\n"))
+        #expect(record.size == 18)
+        #expect(record.modified == openedAt.addingTimeInterval(120.25))
+        #expect(!record.writeStarted)
+        withExtendedLifetime(s.manager) {}
+    }
+
+    @Test func stopRemovesTheRecord() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        #expect(s.local.exists(recordURL(url)))
+        edit.stop()
+        #expect(!s.local.exists(recordURL(url)))
+    }
+
+    /// Stopped while an upload runs: the job does not bring the record back.
+    @Test func stopDuringUploadLeavesNoRecord() async throws {
+        let s = try await stand()
+        let edit = editSession(s)
+        let url = try await edit.start()
+        s.fs.setDelay(.write, path, .seconds(2))
+
+        save("hello world\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { s.fs.openWriters == 1 })
+        edit.stop()
+        #expect(await waitUntil { !edit.isBusy })
+        #expect(!s.local.exists(recordURL(url)))
+    }
+
+    @Test func closingEditorsRemovesTheRecord() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let url = try #require(s.session.editSessions[path]?.localURL)
+        #expect(s.local.exists(recordURL(url)))
+        await s.session.closeEditors()
+        #expect(!s.local.exists(recordURL(url)))
+        withExtendedLifetime(s.manager) {}
+    }
+
+    @Test func recordOfASymlinkKeepsBothPaths() async throws {
+        let s = try await stand()
+        let link = RemoteItem(path: "/srv/link.txt", name: "link.txt", kind: .symlink(target: .file))
+        s.fs.setListing(folder, (s.fs.listing(folder) ?? []) + [link])
+        s.fs.setRealpath(link.path, path)
+        let edit = EditSession(item: link, session: s.session, local: s.local, watcher: s.watcher,
+                               cacheRoot: cacheRoot, debounce: .zero)
+        let url = try await edit.start()
+
+        let record = try #require(noted(url, s.local))
+        #expect(record.path == "/srv/link.txt")
+        #expect(record.targetPath == path)
+        #expect(record.name == "link.txt")
+        edit.stop()
+    }
+
+    @Test func unwritableRecordStopsNeitherOpeningNorUploading() async throws {
+        let s = try await stand()
+        s.local.setMoveError(suffix: ".json", LocalFileError("Not enough disk space."))
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        #expect(s.log.calls.map(\.file) == [url])
+        #expect(!s.local.exists(recordURL(url)))
+        // The temporary file is removed.
+        #expect(try s.local.list(url.deletingLastPathComponent().deletingLastPathComponent())
+            == [url.deletingLastPathComponent().lastPathComponent])
+
+        save("hello world\n", at: url, in: s.local)
+        #expect(await edit.uploadNow() == .done)
+        #expect(s.fs.content(at: path) == Data("hello world\n".utf8))
+        #expect(!s.log.events.contains { $0.hasPrefix("openFailed") })
         withExtendedLifetime(s.manager) {}
     }
 }
