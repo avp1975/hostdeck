@@ -51,8 +51,10 @@ enum ServerCopy {
             throw error
         }
         let output = String(decoding: result.stdout, as: UTF8.self)
-        guard output.contains(ranMarker) else { return .noCommands }
-        switch output.split(separator: "\n").last.map(String.init) {
+        guard let ran = output.range(of: ranMarker) else { return .noCommands }
+        // The last one counts: a copy made anew (see `script`) has two.
+        let outcomes = [doneLine, takenLine, failedLine]
+        switch output[ran.upperBound...].split(separator: "\n").last(where: { outcomes.contains(String($0)) }).map(String.init) {
         case doneLine: return .done
         case takenLine: return .destinationTaken
         default:
@@ -65,24 +67,23 @@ enum ServerCopy {
         AttributeScript.wrapped(script, sudo: .none, marker: ranMarker)
     }
 
-    /// The POSIX script. Three parts work side by side:
+    /// The POSIX script. The processes at work and what each is for:
     ///
-    /// - the copying shell (the braces before the pipe) runs `cp`, waits for it, renames or
-    ///   removes the copy and prints the outcome;
-    /// - its `watch` prints a byte each second. Closing an SSH channel does not stop the command
-    ///   on the server; it only makes writing fail (SIGPIPE is ignored for that). Then, or when the
-    ///   main shell (`$$`) is gone, `watch` ends `cp`: TERM, and KILL two seconds later. The
-    ///   copying shell sees `cp` end and cleans up;
-    /// - the part after the pipe lets only the first lines of the errors through and swallows the
-    ///   rest, without a temporary file (the disk may be full). That the owner was not kept is no
-    ///   error for an ordinary user; busybox mentions it for every file.
+    /// - The main shell runs a round: the copying shell, with the errors of `cp` and `mv` piped
+    ///   through a filter that keeps the first lines and swallows the rest (no temporary file: the
+    ///   disk may be full). The round is over when nobody holds that pipe any more, so `cp` is gone
+    ///   too, however the copying shell ended; what is left of the copy is removed then.
+    /// - The copying shell (`copyingShell`) is a `sh` of its own, so `$$` is its number and
+    ///   `$PPID` the main shell's. It is the parent of `cp` and the only one that sends it signals:
+    ///   as long as it has not waited for `cp`, that number belongs to nobody else.
+    /// - Its watcher prints a byte each second. Closing an SSH channel does not stop the command on
+    ///   the server; it only makes writing fail. Then, or when the main shell is gone, the watcher
+    ///   tells the copying shell, again each second, until that ends it: the first two times `cp`
+    ///   gets TERM, then KILL.
     ///
-    /// A signal to the copying shell stops `cp` in the same way. The channel closes when nobody
-    /// holds its output any more, so `cp` and `sleep` never get it.
-    ///
-    /// `mv` moves INTO an existing folder. That is checked right before; should a folder appear
-    /// even after that, the copy is looked for inside it and removed. The clean-up opens the
-    /// folders of the copy that refuse it; `find` and `rm` do not follow links.
+    /// GNU `cp -p` run by root fails when a file system does not let it set the owner. When
+    /// nothing but that was wrong, a second round copies without `-p`: modes are kept (no umask),
+    /// times are not. An ordinary user's `cp` does not fail for the owner; busybox only mentions it.
     ///
     /// The tools' messages are English, but names in them are UTF-8 (in the C locale GNU tools
     /// write other letters as numbers).
@@ -90,92 +91,148 @@ enum ServerCopy {
         let temporary = argument(temporary)
         let name = temporary.unicodeScalars.split(separator: "/").last.map(String.init) ?? ""
         let quote = RemotePath.shellQuote
-        let tool = "env LC_ALL= LC_MESSAGES=C LC_CTYPE=C.UTF-8"
+        let functions = functions(replacingFile: replacingFile)
         return """
             s=\(quote(argument(source)))
             t=\(quote(temporary))
             d=\(quote(argument(destination)))
             n=\(quote(name))
-
+            c=\(quote(functions + copyingShell))
+            \(functions)
             """ + #"""
-            there() { [ -e "$1" ] || [ -L "$1" ]; }
-            taken() { \#(replacingFile ? #"[ -d "$d" ]"# : #"there "$d""#); }
-            say() { printf '\n%s\n' "$1"; }
-            alive() { printf . && kill -0 "$$"; }
-            clean() {
-              rm -rf -- "$t"
-              there "$t" || return 0
-              find "$t" -type d ! -perm -700 -exec chmod u+rwx {} \;
-              rm -rf -- "$t"
-            }
-            halt() {
-              stop=1
-              [ -z "$p" ] || kill -TERM "$p"
-              [ -z "$w" ] || kill -HUP "$w"
-            }
-            watch() {
-              gone=
-              trap 'kill "$!"; exit 0' TERM
-              trap 'gone=1; kill "$!"' HUP
-              while [ -z "$gone" ]; do
-                sleep 1 >/dev/null &
-                wait "$!"
-                alive || gone=1
-              done
-              kill -TERM "$p"
-              sleep 2 >/dev/null &
-              wait "$!"
-              kill -KILL "$p"
+            again() { return 9; }
+            round() {
+              sh -c "$c" sh "$1" "$s" "$t" "$d" "$n" 3>&1 >&4 4>&- 2>/dev/null </dev/null | {
+                e=$(grep -v -e "^cp: can't preserve ownership of " -e '^cp: failed to preserve ownership for ' | {
+                  head -n \#(errorLines) | head -c \#(errorBytes)
+                  cat >/dev/null
+                })
+                if [ "$e" = \#(copyFailed) ]; then
+                  again
+                else
+                  printf '%s\n' \#(errorsMarker) "${e%\#(copyFailed)}" >&2
+                fi
+              }
             }
             exec 4>&1
-            {
-              p= w= stop=
-              trap '' PIPE
-              trap halt HUP INT TERM
-              if taken; then
-                say \#(takenLine)
-              elif there "$t"; then
-                say \#(failedLine)
-              else
-                \#(tool) cp -RPp -- "$s" "$t" >/dev/null 2>&3 3>&- &
-                p=$!
-                watch 3>&- &
-                w=$!
-                [ -z "$stop" ] || halt
-                while :; do
-                  wait "$p"
-                  rc=$?
-                  [ "$rc" -gt 128 ] && kill -0 "$p" || break
-                done
-                kill -TERM "$w"
-                wait "$w"
-                trap '' HUP INT TERM
-                if [ "$rc" != 0 ] || [ -n "$stop" ] || ! alive; then
-                  clean
-                  say \#(failedLine)
-                elif taken; then
-                  clean
-                  say \#(takenLine)
-                elif \#(tool) mv -f -- "$t" "$d" 2>&3; then
-                  if there "$d/$n"; then
-                    t=$d/$n
-                    clean
-                    say \#(takenLine)
-                  else
-                    say \#(doneLine)
-                  fi
-                else
-                  clean
-                  say \#(failedLine)
-                fi
+            if taken; then
+              say \#(takenLine)
+            elif there "$t"; then
+              say \#(failedLine)
+            else
+              round -RPp
+              if [ "$?" = 9 ]; then
+                umask 0
+                round -RP
               fi
-            } 3>&1 >&4 4>&- 2>/dev/null </dev/null | {
-              printf '%s\n' \#(errorsMarker)
-              grep -v "can't preserve ownership of" 2>/dev/null | head -n \#(errorLines) | head -c \#(errorBytes)
-              cat >/dev/null
-            } >&2 4>&-
+              trap 'exec rm -rf -- "$t" 2>/dev/null' EXIT
+              unlock
+            fi
             """#
     }
+
+    /// Ends the errors of a `cp` that failed by itself (it was not stopped).
+    private static let copyFailed = "hostdeck-copy-cp-failed"
+
+    /// What both shells use. `unlock` opens the folders of the copy that would refuse `rm`; like
+    /// `rm`, `find` does not follow links.
+    private static func functions(replacingFile: Bool) -> String {
+        #"""
+        there() { [ -e "$1" ] || [ -L "$1" ]; }
+        taken() { \#(replacingFile ? #"[ -d "$d" ]"# : #"there "$d""#); }
+        say() { printf '\n%s\n' "$1"; }
+        unlock() { there "$t" && find "$t" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null; }
+
+        """#
+    }
+
+    /// The copying shell and, in `watch`, its watcher. Descriptor 3 takes the errors.
+    ///
+    /// - However this shell ends (a failed fork ends it too), its EXIT trap ends `cp` and the
+    ///   watcher and turns into `rm`: nothing of that needs a new process.
+    /// - The watcher is started first, so `cp` never runs without one. It leaves by itself only
+    ///   when it cannot go on (no `sleep`, no new process), and says so with USR2: `cp` is killed
+    ///   at once then, as there is nobody left to count seconds. A watcher that somebody else
+    ///   killed (137, 143) makes the copy count as stopped.
+    /// - USR1 ends the watcher, not TERM, which may be ignored since before the script; its `sleep`
+    ///   goes with it (`$!`, unless that is already `over`). It must not hold descriptor 3, or a
+    ///   round would not end without this shell; closed by `exec`, as dash keeps a duplicate for
+    ///   a redirection.
+    /// - `mv` moves INTO an existing folder. That is checked right before; should a folder appear
+    ///   even after that, the copy is looked for inside it and removed.
+    private static let copyingShell = #"""
+        o=$1 s=$2 t=$3 d=$4 n=$5
+        p= w= left= stop=0
+        alive() { printf . && kill -0 "$PPID"; }
+        halt() {
+          stop=$((stop + 1))
+          [ -n "$p" ] || return 0
+          if [ "$stop" -gt 2 ]; then kill -KILL "$p"; else kill -TERM "$p"; fi
+        }
+        finish() {
+          trap '' HUP INT TERM USR1 USR2
+          [ -z "$p" ] || { kill -KILL "$p"; wait "$p"; p=; }
+          if [ -n "$w" ]; then
+            kill -USR1 "$w"
+            wait "$w"
+            case $? in 137|143) stop=1;; esac
+            w=
+          fi
+        }
+        watch() {
+          exec 3>&-
+          gone= over=$!
+          wake() { [ "$!" = "$over" ] || kill -KILL "$!"; }
+          trap 'kill -USR2 "$$"' EXIT
+          trap 'trap - EXIT; wake; exit 0' USR1
+          trap 'gone=1; wake' USR2
+          while kill -0 "$$"; do
+            sleep 1 >/dev/null &
+            wait "$!"
+            r=$? over=$!
+            [ "$r" = 0 ] || [ -n "$gone" ] || exit 1
+            alive || gone=1
+            [ -z "$gone" ] || kill -USR1 "$$"
+          done
+          trap - EXIT
+        }
+        trap '' PIPE
+        trap 'finish; exec rm -rf -- "$t"' EXIT
+        trap 'halt; [ -z "$w" ] || kill -USR2 "$w"' HUP INT TERM
+        trap halt USR1
+        trap 'left=1 w= stop=2; halt' USR2
+        watch &
+        w=$!
+        [ -z "$left" ] || w=
+        \#(tool) cp "$o" -- "$s" "$t" >/dev/null 2>&3 3>&- &
+        p=$!
+        [ "$stop" = 0 ] || halt
+        while
+          i=$stop
+          wait "$p"
+          rc=$?
+          [ "$stop" != "$i" ]
+        do :; done
+        p=
+        finish
+        if [ "$rc" != 0 ] || [ "$stop" != 0 ] || ! alive; then
+          [ "$rc" != 1 ] || [ "$stop" != 0 ] || printf %s \#(copyFailed) >&3
+          say \#(failedLine)
+        elif taken; then
+          say \#(takenLine)
+        elif ! \#(tool) mv -f -- "$t" "$d" 2>&3; then
+          say \#(failedLine)
+        elif there "$d/$n"; then
+          t=$d/$n
+          say \#(takenLine)
+        else
+          say \#(doneLine)
+        fi
+        unlock
+        exit 0
+        """#
+
+    private static let tool = "env LC_ALL= LC_MESSAGES=C LC_CTYPE=C.UTF-8"
 
     /// `path` as an argument that is never taken for an option, and without the slashes at its end
     /// (with one, a link would mean the folder it points to).
@@ -189,7 +246,7 @@ enum ServerCopy {
     /// should see them: the temporary path becomes the one it stands for. A line that still has
     /// the temporary name in some other spelling is cut down to its reason.
     static func message(_ errors: String, source: String, temporary: String, destination: String) -> String {
-        guard let marker = errors.range(of: errorsMarker + "\n") else { return failedMessage }
+        guard let marker = errors.range(of: errorsMarker + "\n", options: .backwards) else { return failedMessage }
         var text = String(errors[marker.upperBound...])
         var stand = destination
         // `mv` runs only after a `cp` that succeeded: whatever that one mentioned does not matter.

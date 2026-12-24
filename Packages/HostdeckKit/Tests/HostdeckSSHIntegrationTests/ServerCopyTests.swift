@@ -5,7 +5,8 @@ import Testing
 
 /// `ServerCopy` against the stand. Every test works in its own folder in the account's home (or
 /// /config/rw) and removes it.
-@Suite("Copying on the server (stand)", .english, .enabled(if: itEnabled), .serialized)
+@Suite("Copying on the server (stand)", .english, .enabled(if: itEnabled), .serialized,
+       .timeLimit(.minutes(3)))
 final class ServerCopyTests {
     /// The servers and tools the script meets.
     enum Setup: CaseIterable {
@@ -96,13 +97,13 @@ final class ServerCopyTests {
     }
 
     /// The server's processes that belong to a copy in `place`: its `cp`, its shells (their
-    /// argument is the encoded script) and any `sleep` of the length the script uses.
+    /// arguments are the paths or the encoded script) and any `sleep` of the length the script uses.
     private func processes(_ place: Place) async throws -> [String] {
         let shells = String(ServerCopy.command("s='" + place.base).dropFirst(40).prefix(120))
         return try await sh(place.helper, "ps -eo pid,args 2>/dev/null || ps -o pid,args")
             .split(separator: "\n").map(String.init)
             .filter { line in
-                (line.contains("cp -RPp") && line.contains(place.base)) || line.contains(shells)
+                line.contains(place.base + "/") || line.contains(shells)
                     || line.hasSuffix("sleep 1") || line.hasSuffix("sleep 2")
             }
     }
@@ -245,6 +246,51 @@ final class ServerCopyTests {
         }
     }
 
+    /// The copying shell is killed: the command still ends (here with a `cp` that ends by itself)
+    /// and nothing is left.
+    @Test(arguments: Setup.allCases)
+    func killedCopyingShell(setup: Setup) async throws {
+        try await withPlace(setup) { place async throws in
+            try await sh(place.helper, "cd \(q(place.base)); mkdir -p a/0; cd a; (cd 0; seq 1 2000 | xargs touch); " +
+                         "for i in $(seq 1 20); do cp -Rl 0 $i; done")
+            let connection = place.connection, base = place.base
+            let task = Task {
+                try await ServerCopy.run(source: base + "/a", temporary: base + "/.copy-tmp", destination: base + "/b",
+                                         replacingFile: false, on: connection)
+            }
+            try await eventually { try await self.names(place).contains(".copy-tmp") }
+            let copying = try await processes(place).filter { $0.contains("cp -RPp") }
+            let cp = try #require(copying.first?.split(separator: " ").first)
+            try await sh(place.helper, "kill -KILL $(sed 's/.*) //' /proc/\(cp)/stat | cut -d ' ' -f 2)")
+            #expect(try await task.value == .failed(ServerCopy.failedMessage))
+            #expect(try await names(place) == ["a"])
+            try await eventually { try await self.processes(place).isEmpty }
+        }
+    }
+
+    /// The account may start only so many processes: wherever the script runs into that, it ends
+    /// at once, either with a whole copy or with nothing. (bash is left out: it tries again for a
+    /// quarter of a minute each time.)
+    @Test(arguments: [Setup.busybox, .debian])
+    func processLimit(setup: Setup) async throws {
+        try await withPlace(setup) { place async throws in
+            try await sh(place.helper, "mkdir \(q(place.base))/a; echo x > \(q(place.base))/a/f")
+            var failed = 0, done = 0
+            for limit in (1...40).reversed() {
+                let connection = RewrittenCommands(place.connection) { "ulimit -u \(limit); exec " + $0 }
+                let outcome = try await ServerCopy.run(
+                    source: place.base + "/a", temporary: place.base + "/.copy-tmp", destination: place.base + "/b",
+                    replacingFile: false, on: connection)
+                #expect(try await names(place) == (outcome == .done ? ["a", "b"] : ["a"]), "\(limit): \(outcome)")
+                try await eventually { try await self.processes(place).isEmpty }
+                if outcome == .noCommands { break }
+                if outcome == .done { done += 1 } else { failed += 1 }
+                try await sh(place.helper, "rm -rf \(q(place.base))/b")
+            }
+            #expect(done > 0 && failed > 2, "\(done) done, \(failed) failed")
+        }
+    }
+
     /// Accounts that get something else run than what was asked for: the SFTP server
     /// (`ForceCommand`) or a shell that only refuses. The stand has none, so the command is
     /// replaced on the way.
@@ -262,17 +308,18 @@ final class ServerCopyTests {
 }
 
 /// A connection whose commands are changed by `rewrite` before the server gets them.
+/// None may take longer than two minutes.
 private final class RewrittenCommands: RemoteConnection {
-    let connection: SSHConnection
+    let connection: any RemoteConnection
     private let rewrite: @Sendable (String) -> String
 
-    init(_ connection: SSHConnection, rewrite: @escaping @Sendable (String) -> String) {
+    init(_ connection: any RemoteConnection, rewrite: @escaping @Sendable (String) -> String) {
         self.connection = connection
         self.rewrite = rewrite
     }
 
     func runCommand(_ command: String, input: [UInt8], timeout: Duration) async throws(RemoteError) -> CommandResult {
-        try await connection.runCommand(rewrite(command), input: input, timeout: timeout)
+        try await connection.runCommand(rewrite(command), input: input, timeout: min(timeout, .seconds(120)))
     }
 
     var lastActivity: ContinuousClock.Instant? { connection.lastActivity }

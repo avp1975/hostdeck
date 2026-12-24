@@ -4,19 +4,20 @@ import Testing
 @testable import HostdeckCore
 
 /// `ServerCopy` with its commands run on this Mac, in a temporary folder that is removed again.
-@Suite("Copying on the server", .english, .serialized)
+@Suite("Copying on the server", .english, .serialized, .timeLimit(.minutes(2)))
 struct CopyScriptTests {
     private let q = RemotePath.shellQuote
 
-    /// Runs `body` with a fresh folder; afterwards the folder is removed, whatever modes are in it.
+    /// Runs `body` with a fresh folder; afterwards the folder is removed, whatever modes are in it,
+    /// and so is every process a failed test left in it.
     private func withFolder(_ body: (URL) async throws -> Void) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hostdeck-copy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { _ = try? sh("chmod -R u+rwx \(q(dir.path)); rm -rf \(q(dir.path))") }
+        defer { _ = try? sh("pkill -KILL -f \(dir.lastPathComponent.dropFirst(9)) || :; chmod -R u+rwx \(q(dir.path)); rm -rf \(q(dir.path))") }
         try await body(dir)
     }
 
-    /// Prepares and looks at files; fails the test on a non-zero status.
+    /// Prepares and looks at files; fails the test on a non-zero status. Ended after a minute.
     @discardableResult
     private func sh(_ script: String, in dir: URL? = nil) throws -> String {
         let process = Process()
@@ -26,6 +27,9 @@ struct CopyScriptTests {
         let out = Pipe()
         process.standardOutput = out
         try process.run()
+        let limit = DispatchWorkItem { kill(process.processIdentifier, SIGKILL) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: limit)
+        defer { limit.cancel() }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         // Not `waitUntilExit()`: it can miss the end of a process started on another thread.
         while process.isRunning { usleep(1000) }
@@ -55,15 +59,6 @@ struct CopyScriptTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         }
         return bin
-    }
-
-    /// A folder `big` whose copy takes many seconds: one small file under very many names.
-    private func makeBig(in dir: URL) throws {
-        try sh("""
-            mkdir big && head -c 65536 /dev/zero > big/0
-            i=0; while [ $i -lt 40 ]; do i=$((i+1)); mkdir big/d$i; done
-            perl -e 'for my $d (1..40) { for my $f (1..300) { link("big/0", "big/d$d/$f") or die $! } }'
-            """, in: dir)
     }
 
     /// The processes that have `text` in their arguments.
@@ -281,6 +276,42 @@ struct CopyScriptTests {
         }
     }
 
+    /// GNU `cp` run by root on a file system without owners: the copy is whole, but only its
+    /// messages tell that from a failure. The copy is made anew without the owner.
+    @Test func ownerRefusedToRootIsCopiedAgain() async throws {
+        try await withFolder { dir async throws in
+            try sh("umask 0; mkdir a; echo 1 > a/f; chmod 666 a/f; chmod 777 a", in: dir)
+            let log = dir.path + "/log"
+            let bin = try tools(["cp": """
+                umask >> \(q(log)); echo "$*" >> \(q(log)); /bin/cp "$@"
+                [ "$1" = -RP ] && exit 0
+                i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo "cp: failed to preserve ownership for '$4': Operation not permitted" >&2; done
+                exit 1
+                """], in: dir)
+            #expect(try await copy("a", to: "b", in: dir, tools: bin) == .done)
+            #expect(try names(dir) == ["a", "b", "log", "tools"])
+            #expect(try sh("stat -f %Lp b b/f", in: dir) == "777\n666\n")
+            let runs = try sh("cat log", in: dir).split(separator: "\n")
+            #expect(runs.count == 4 && runs[1].hasPrefix("-RPp ") && runs[2] == "0000" && runs[3].hasPrefix("-RP "))
+        }
+    }
+
+    /// One other error among those about the owner: a failure, told by that error, not repeated.
+    @Test func ownerRefusedAndAnotherErrorIsAFailure() async throws {
+        try await withFolder { dir async throws in
+            try sh("echo 1 > a", in: dir)
+            let bin = try tools(["cp": """
+                echo run >> \(q(dir.path + "/log")); /bin/cp "$@"
+                echo "cp: failed to preserve ownership for 'x': Operation not permitted" >&2
+                echo "cp: error writing 'y': No space left on device" >&2; exit 1
+                """], in: dir)
+            #expect(try await copy("a", to: "b", in: dir, tools: bin)
+                    == .failed("cp: error writing 'y': No space left on device"))
+            #expect(try names(dir) == ["a", "log", "tools"])
+            #expect(try sh("cat log", in: dir) == "run\n")
+        }
+    }
+
     @Test func messagesDoNotShowTheTemporaryName() {
         func message(_ errors: String) -> String {
             ServerCopy.message("noise of the login shell\n\(ServerCopy.errorsMarker)\n" + errors,
@@ -317,6 +348,14 @@ struct CopyScriptTests {
             .success(CommandResult(exitStatus: 137, stdout: Array("\(ServerCopy.ranMarker)\n...".utf8), stderr: []))
         }
         #expect(try await run() == .failed(ServerCopy.failedMessage))
+        // What a login shell writes after the outcome does not hide it.
+        for (line, outcome) in [("done", ServerCopy.Outcome.done), ("taken", .destinationTaken)] {
+            connection.commandHandler = { _ in
+                let output = "hi\n\(ServerCopy.ranMarker)\n..\nhostdeck-copy-failed\n.\nhostdeck-copy-\(line)\nbye\nbye\n"
+                return .success(CommandResult(exitStatus: 0, stdout: Array(output.utf8), stderr: []))
+            }
+            #expect(try await run() == outcome)
+        }
         for error in [RemoteError.connectionLost, .cancelled, .other("x")] {
             connection.commandHandler = { _ in .failure(error) }
             await #expect(throws: error) { try await run() }
@@ -337,13 +376,15 @@ struct CopyScriptTests {
     @Test(arguments: Stop.allCases)
     func stops(how: Stop) async throws {
         try await withFolder { dir async throws in
-            try makeBig(in: dir)
+            try sh("echo 1 > a", in: dir)
+            let bin = try tools(["cp": endlessCopy(in: dir, obeys: true)], in: dir)
             let command = ServerCopy.command(ServerCopy.script(
-                source: dir.path + "/big", temporary: dir.path + "/.copy-tmp", destination: dir.path + "/b",
+                source: dir.path + "/a", temporary: dir.path + "/.copy-tmp", destination: dir.path + "/b",
                 replacingFile: false))
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", "exec " + command]
+            process.environment = ["PATH": bin.path + ":/usr/bin:/bin"]
             let out = Pipe(), errors = Pipe()
             process.standardOutput = out
             process.standardError = errors
@@ -362,38 +403,151 @@ struct CopyScriptTests {
             case .terminate: process.terminate()
             case .kill: kill(process.processIdentifier, SIGKILL)
             case .terminateCopyingShell:
-                let cp = try #require(try processes(with: "cp -RPp").first { $0.contains(dir.path) }?
-                    .split(separator: " ").first)
-                let parent = try sh("ps -o ppid= -p \(cp)").trimmingCharacters(in: .whitespacesAndNewlines)
-                kill(try #require(pid_t(parent)), SIGTERM)
+                kill(try copyingShell(in: dir), SIGTERM)
             }
             let stopped = ContinuousClock.now
             try await eventually("cp to end") { try !processes(with: "cp -RPp").contains { $0.contains(dir.path) } }
             #expect(ContinuousClock.now - stopped < .seconds(3))
             try await eventually("the clean-up") {
-                try names(dir) == ["big"] && processes(with: String(command.dropFirst(40).prefix(400))).isEmpty
+                try names(dir) == ["a", "log", "tools"] && processes(with: String(command.dropFirst(40).prefix(400))).isEmpty
+                    && processes(with: dir.path).isEmpty
             }
             try await eventually("the shell to end") { !process.isRunning }
         }
     }
 
-    /// A `cp` that does not listen to TERM is killed.
-    @Test func stubbornCopyIsKilled() async throws {
+    /// A `cp` for `tools` that begins a copy, notes each TERM in `dir`/log and goes on until KILL,
+    /// or, with `obeys`, until the first TERM.
+    private func endlessCopy(in dir: URL, obeys: Bool = false) -> String {
+        """
+        trap 'echo TERM >> \(q(dir.path + "/log"))\(obeys ? "; exit 1" : "")' TERM
+        echo part > \(q(dir.path + "/.copy-tmp")); i=0; while [ $i -lt 600 ]; do i=$((i+1)); /bin/sleep 0.1; done
+        """
+    }
+
+    /// Starts a copy of `a` with the given tools; returns once it has begun.
+    private func startCopy(in dir: URL, tools bin: URL, prefix: String = "") async throws
+        -> Task<ServerCopy.Outcome, Error> {
+        try sh("echo 1 > a", in: dir)
+        let task = Task {
+            try await ServerCopy.run(source: dir.path + "/a", temporary: dir.path + "/.copy-tmp",
+                                     destination: dir.path + "/b", replacingFile: false,
+                                     on: LocalCommands(tools: bin, prefix: prefix))
+        }
+        try await eventually("the copy to run") { try names(dir).contains(".copy-tmp") }
+        return task
+    }
+
+    /// Waits until only `left` is in `dir` and no process of the copy is there any more.
+    private func cleanedUp(_ dir: URL, left: [String]) async throws {
+        try await eventually("the clean-up") { try names(dir) == left && processes(with: dir.path).isEmpty }
+    }
+
+    /// The number of the shell that started `cp`.
+    private func copyingShell(in dir: URL) throws -> pid_t {
+        let cp = try #require(try processes(with: "cp -RPp").first { $0.contains(dir.path) }?.split(separator: " ").first)
+        return try #require(pid_t(try sh("ps -o ppid= -p \(cp)").trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    /// The numbers of the processes `parent` started.
+    private func children(of parent: pid_t) throws -> [pid_t] {
+        try sh("ps -A -o pid=,ppid=").split(separator: "\n").compactMap { line in
+            let numbers = line.split(separator: " ").compactMap { pid_t($0) }
+            return numbers.count == 2 && numbers[1] == parent ? numbers[0] : nil
+        }
+    }
+
+    /// `cp` is asked to end first; one that does not listen is killed.
+    @Test(arguments: [true, false])
+    func copyIsAskedThenKilled(obeys: Bool) async throws {
         try await withFolder { dir async throws in
-            try sh("echo 1 > a", in: dir)
-            let id = UUID().uuidString
-            let bin = try tools(["cp": "trap '' TERM; : \(id); echo part > \(q(dir.path + "/.copy-tmp")); while :; do /bin/sleep 0.1; done"], in: dir)
-            let connection = LocalCommands(tools: bin)
-            let task = Task {
-                try await ServerCopy.run(source: dir.path + "/a", temporary: dir.path + "/.copy-tmp",
-                                         destination: dir.path + "/b", replacingFile: false, on: connection)
-            }
-            try await eventually("the copy to run") { try names(dir).contains(".copy-tmp") }
+            let task = try await startCopy(in: dir, tools: try tools(["cp": endlessCopy(in: dir, obeys: obeys)], in: dir))
             task.cancel()
             await #expect(throws: RemoteError.cancelled) { try await task.value }
-            try await eventually("the clean-up") {
-                try names(dir) == ["a", "tools"] && processes(with: bin.path + "/cp").isEmpty
+            try await cleanedUp(dir, left: ["a", "log", "tools"])
+            #expect(try sh("cat log", in: dir) == (obeys ? "TERM\n" : "TERM\nTERM\n"))
+        }
+    }
+
+    /// TERM ignored since before the script: a shell cannot listen to it again.
+    @Test(arguments: ["/bin/sh", "/bin/dash"])
+    func ignoredTerm(shell: String) async throws {
+        try await withFolder { dir async throws in
+            let bin = try tools([:], in: dir)
+            try sh("ln -s \(shell) tools/sh; echo 1 > a", in: dir)
+            let connection = LocalCommands(tools: bin, prefix: "trap '' TERM; ")
+            let started = ContinuousClock.now
+            let outcome = try await ServerCopy.run(source: dir.path + "/a", temporary: dir.path + "/.copy-tmp",
+                                                   destination: dir.path + "/b", replacingFile: false, on: connection)
+            #expect(outcome == .done)
+            #expect(ContinuousClock.now - started < .milliseconds(900))
+            try await cleanedUp(dir, left: ["a", "b", "tools"])
+
+            try sh("rm a b", in: dir)
+            _ = try tools(["cp": "echo part > \(q(dir.path + "/.copy-tmp")); exec /bin/sleep 50"], in: dir)
+            let task = try await startCopy(in: dir, tools: bin, prefix: "trap '' TERM; ")
+            task.cancel()
+            _ = await task.result
+            try await cleanedUp(dir, left: ["a", "tools"])
+        }
+    }
+
+    /// Without `sleep` nothing can be watched: the copy stops with an error.
+    @Test(arguments: ["exit 127", "exit 1", "kill -KILL $$"], ["/bin/sh", "/bin/dash"])
+    func noSleep(body: String, shell: String) async throws {
+        try await withFolder { dir async throws in
+            let bin = try tools(["sleep": "echo >> \(q(dir.path + "/tries")); " + body, "cp": endlessCopy(in: dir)], in: dir)
+            try sh("ln -s \(shell) tools/sh; echo 1 > a", in: dir)
+            #expect(try await copy("a", to: "b", in: dir, tools: bin) == .failed(ServerCopy.failedMessage))
+            #expect(try sh("cat tries", in: dir) == "\n")
+            try await cleanedUp(dir, left: ["a", "tools", "tries"])
+        }
+    }
+
+    /// KILL to the shell that waits for `cp`: nothing can stop `cp` safely then, but the command
+    /// ends with it, and the copy is removed.
+    @Test(arguments: ["/bin/sh", "/bin/dash", "/bin/bash"])
+    func killedCopyingShell(shell: String) async throws {
+        try await withFolder { dir async throws in
+            let go = dir.path + "/go"
+            let bin = try tools(["cp": "echo part > \(q(dir.path + "/.copy-tmp")); while ! [ -e \(q(go)) ]; do /bin/sleep 0.05; done"], in: dir)
+            try sh("ln -s \(shell) tools/sh", in: dir)
+            let task = try await startCopy(in: dir, tools: bin)
+            let parent = try copyingShell(in: dir)
+            let watcher = try #require(try children(of: parent).first { pid in
+                try !sh("ps -o args= -p \(pid)").contains("tools/cp")
+            })
+            // The watcher has the output, but not the errors that end the command.
+            func pipes(_ pid: pid_t) throws -> Set<Substring> {
+                Set(try sh("/usr/sbin/lsof -n -P -a -p \(pid) -d 0-255 -F tn").split(separator: "\n").filter { $0.hasPrefix("n->") })
             }
+            #expect(try pipes(parent).count == 2)
+            #expect(try pipes(watcher).count == 1)
+
+            kill(parent, SIGKILL)
+            try await eventually("the watcher to end") { kill(watcher, 0) != 0 }
+            try sh("echo > \(q(go))")
+            #expect(try await task.value == .failed(ServerCopy.failedMessage))
+            try await cleanedUp(dir, left: ["a", "go", "tools"])
+        }
+    }
+
+    /// A watcher somebody killed: whether anybody still wants the copy is not known.
+    @Test(arguments: ["/bin/sh", "/bin/dash"])
+    func killedWatcher(shell: String) async throws {
+        try await withFolder { dir async throws in
+            let go = dir.path + "/go"
+            let bin = try tools(["cp": "/bin/cp \"$@\"; while ! [ -e \(q(go)) ]; do /bin/sleep 0.05; done"], in: dir)
+            try sh("ln -s \(shell) tools/sh", in: dir)
+            let task = try await startCopy(in: dir, tools: bin)
+            let watcher = try #require(try children(of: copyingShell(in: dir)).first { pid in
+                try !sh("ps -o args= -p \(pid)").contains("tools/cp")
+            })
+            kill(watcher, SIGKILL)
+            try await Task.sleep(for: .milliseconds(100))
+            try sh("echo > \(q(go))")
+            #expect(try await task.value == .failed(ServerCopy.failedMessage))
+            try await cleanedUp(dir, left: ["a", "go", "tools"])
         }
     }
 
@@ -434,10 +588,13 @@ private final class LocalCommands: RemoteConnection {
     private let shell: String
     private let tools: URL?
     private let folder: URL?
+    private let prefix: String
     private let finished = Mutex<[CommandResult]>([])
 
     /// `tools`: a folder looked into before the system's. `folder`: where the commands start.
-    init(shell: String = "/bin/sh", tools: URL? = nil, folder: URL? = nil) {
+    /// `prefix`: run by the login shell first.
+    init(shell: String = "/bin/sh", tools: URL? = nil, folder: URL? = nil, prefix: String = "") {
+        self.prefix = prefix
         self.shell = shell
         self.tools = tools
         self.folder = folder
@@ -448,7 +605,7 @@ private final class LocalCommands: RemoteConnection {
     func runCommand(_ command: String, input: [UInt8], timeout: Duration) async throws(RemoteError) -> CommandResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
-        process.arguments = ["-c", command]
+        process.arguments = ["-c", prefix + command]
         process.environment = ["PATH": (tools.map { $0.path + ":" } ?? "") + "/usr/bin:/bin"]
         process.currentDirectoryURL = folder
         process.standardInput = FileHandle.nullDevice
@@ -458,7 +615,14 @@ private final class LocalCommands: RemoteConnection {
         do { try process.run() } catch { throw .other("\(error)") }
         try? out.pipe.fileHandleForWriting.close()
         try? errors.pipe.fileHandleForWriting.close()
+        let deadline = ContinuousClock.now + min(timeout, .seconds(60))
         while !(out.isClosed && errors.isClosed) {
+            guard ContinuousClock.now < deadline else {
+                process.terminate()
+                out.stop()
+                errors.stop()
+                throw .timeout
+            }
             do { try await Task.sleep(for: .milliseconds(5)) } catch {
                 out.stop()
                 errors.stop()
