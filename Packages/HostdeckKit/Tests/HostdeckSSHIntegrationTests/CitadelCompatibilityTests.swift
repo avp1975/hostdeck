@@ -6,12 +6,13 @@ import NIOSSH
 import Testing
 
 extension Stand {
-    func connect(_ auth: SSHAuthenticationMethod) async throws -> SSHClient {
+    func connect(_ auth: SSHAuthenticationMethod, group: MultiThreadedEventLoopGroup = .singleton) async throws -> SSHClient {
         try await SSHClient.connect(
             host: host, port: port,
             authenticationMethod: auth,
             hostKeyValidator: .acceptAnything(),  // allowed in integration tests only
-            reconnect: .never
+            reconnect: .never,
+            group: group
         )
     }
 }
@@ -35,12 +36,18 @@ struct CitadelCompatibilityTests {
     /// like current OpenSSH, accepts only `rsa-sha2-256/512`, so auth fails with
     /// `allAuthenticationOptionsFailed`. Recorded as a known issue so the suite stays green;
     /// when Citadel gains rsa-sha2 signing this will report an unexpected pass - remove the wrapper then.
+    ///
+    /// Citadel leaves the connection open when the login fails, and gives nothing to close it by. sshd
+    /// counts that against this Mac's address and soon refuses it. So the connection has threads of its
+    /// own: their end closes it.
     @Test func rsaLogin() async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         await withKnownIssue("Citadel signs RSA only with ssh-rsa (SHA-1); server requires rsa-sha2-*") {
             let key = try Insecure.RSA.PrivateKey(sshRsa: stand.keyData(stand.rsaKeyPath))
-            let client = try await stand.connect(.rsa(username: stand.user, privateKey: key))
+            let client = try await stand.connect(.rsa(username: stand.user, privateKey: key), group: group)
             try await client.close()
         }
+        try await group.shutdownGracefully()
     }
 
     @Test func encryptedEd25519Login() async throws {
