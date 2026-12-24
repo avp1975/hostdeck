@@ -154,6 +154,9 @@ enum ServerCopy {
     ///   when it cannot go on (no `sleep`, no new process), and says so with USR2: `cp` is killed
     ///   at once then, as there is nobody left to count seconds. A watcher that somebody else
     ///   killed (137, 143) makes the copy count as stopped.
+    /// - A signal to all processes of the script reaches the watcher (or its `sleep`) too: it stays,
+    ///   so that a `cp` which does not listen to TERM still gets KILL. It speaks up only after a
+    ///   whole second, however many signals come, so `cp` always has the time to end by itself.
     /// - USR1 ends the watcher, not TERM, which may be ignored since before the script; its `sleep`
     ///   goes with it (`$!`, unless that is already `over`). It must not hold descriptor 3, or a
     ///   round would not end without this shell; closed by `exec`, as dash keeps a duplicate for
@@ -162,7 +165,7 @@ enum ServerCopy {
     ///   even after that, the copy is looked for inside it and removed.
     private static let copyingShell = #"""
         o=$1 s=$2 t=$3 d=$4 n=$5
-        p= w= left= stop=0
+        p= w= left= stop=0 heard=
         alive() { printf . && kill -0 "$PPID"; }
         halt() {
           stop=$((stop + 1))
@@ -181,24 +184,31 @@ enum ServerCopy {
         }
         watch() {
           exec 3>&-
-          gone= over=$!
-          wake() { [ "$!" = "$over" ] || kill -KILL "$!"; }
+          gone= woken= over=$!
+          wake() { woken=1; [ "$!" = "$over" ] || kill -KILL "$!"; }
           trap 'kill -USR2 "$$"' EXIT
           trap 'trap - EXIT; wake; exit 0' USR1
-          trap 'gone=1; wake' USR2
+          trap 'gone=1; wake' HUP INT TERM USR2
           while kill -0 "$$"; do
             sleep 1 >/dev/null &
             wait "$!"
             r=$? over=$!
-            [ "$r" = 0 ] || [ -n "$gone" ] || exit 1
-            alive || gone=1
-            [ -z "$gone" ] || kill -USR1 "$$"
+            if [ "$r" = 0 ]; then
+              alive || gone=1
+              [ -z "$gone" ] || kill -USR1 "$$"
+            elif [ -n "$woken" ]; then
+              woken=
+            elif [ "$r" -gt 128 ] && [ -z "$gone" ]; then
+              gone=1
+            else
+              exit 1
+            fi
           done
           trap - EXIT
         }
         trap '' PIPE
         trap 'finish; exec rm -rf -- "$t"' EXIT
-        trap 'halt; [ -z "$w" ] || kill -USR2 "$w"' HUP INT TERM
+        trap 'heard=$heard.; [ "$stop" != 0 ] || halt; [ -z "$w" ] || kill -USR2 "$w"' HUP INT TERM
         trap halt USR1
         trap 'left=1 w= stop=2; halt' USR2
         watch &
@@ -208,10 +218,10 @@ enum ServerCopy {
         p=$!
         [ "$stop" = 0 ] || halt
         while
-          i=$stop
+          before=$stop$heard
           wait "$p"
           rc=$?
-          [ "$stop" != "$i" ]
+          [ "$stop$heard" != "$before" ]
         do :; done
         p=
         finish

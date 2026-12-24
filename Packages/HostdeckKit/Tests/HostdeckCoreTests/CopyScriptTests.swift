@@ -367,17 +367,20 @@ struct CopyScriptTests {
 
     enum Stop: CaseIterable {
         case closedOutput, hangUp, terminate, kill
+        /// Every process of the script at once, `cp` and `sleep` included.
+        case terminateAll
         /// The shell that waits for `cp`, one of those the main shell starts.
         case terminateCopyingShell
     }
 
     /// The copy ends, and so does everything it started, when nobody reads its output any more or
     /// the shell that runs it gets a signal.
-    @Test(arguments: Stop.allCases)
-    func stops(how: Stop) async throws {
+    @Test(arguments: Stop.allCases, ["/bin/sh", "/bin/dash"])
+    func stops(how: Stop, shell: String) async throws {
         try await withFolder { dir async throws in
             try sh("echo 1 > a", in: dir)
-            let bin = try tools(["cp": endlessCopy(in: dir, obeys: true)], in: dir)
+            let bin = try tools(["cp": endlessCopy(in: dir, obeys: how != .terminateAll)], in: dir)
+            try sh("ln -s \(shell) tools/sh", in: dir)
             let command = ServerCopy.command(ServerCopy.script(
                 source: dir.path + "/a", temporary: dir.path + "/.copy-tmp", destination: dir.path + "/b",
                 replacingFile: false))
@@ -400,18 +403,24 @@ struct CopyScriptTests {
                 try out.fileHandleForReading.close()
                 try errors.fileHandleForReading.close()
             case .hangUp: kill(process.processIdentifier, SIGHUP)
-            case .terminate: process.terminate()
+            case .terminate: kill(process.processIdentifier, SIGTERM)
+            case .terminateAll:
+                // The process this test started and its descendants, nothing else.
+                var own = [process.processIdentifier], next = 0
+                while next < own.count {
+                    own += try children(of: own[next])
+                    next += 1
+                }
+                for pid in own { kill(pid, SIGTERM) }
             case .kill: kill(process.processIdentifier, SIGKILL)
             case .terminateCopyingShell:
                 kill(try copyingShell(in: dir), SIGTERM)
             }
             let stopped = ContinuousClock.now
             try await eventually("cp to end") { try !processes(with: "cp -RPp").contains { $0.contains(dir.path) } }
-            #expect(ContinuousClock.now - stopped < .seconds(3))
-            try await eventually("the clean-up") {
-                try names(dir) == ["a", "log", "tools"] && processes(with: String(command.dropFirst(40).prefix(400))).isEmpty
-                    && processes(with: dir.path).isEmpty
-            }
+            #expect(ContinuousClock.now - stopped < .seconds(how == .terminateAll ? 5 : 3))
+            try await cleanedUp(dir, left: ["a", "log", "tools"])
+            #expect(try processes(with: String(command.dropFirst(40).prefix(400))).isEmpty)
             try await eventually("the shell to end") { !process.isRunning }
         }
     }
@@ -440,7 +449,12 @@ struct CopyScriptTests {
 
     /// Waits until only `left` is in `dir` and no process of the copy is there any more.
     private func cleanedUp(_ dir: URL, left: [String]) async throws {
-        try await eventually("the clean-up") { try names(dir) == left && processes(with: dir.path).isEmpty }
+        do {
+            try await eventually("the clean-up") { try names(dir) == left && processes(with: dir.path).isEmpty }
+        } catch {
+            Issue.record("left: \(try names(dir)), \(try processes(with: dir.path).map { $0.suffix(300) })")
+            throw error
+        }
     }
 
     /// The number of the shell that started `cp`.
@@ -499,7 +513,8 @@ struct CopyScriptTests {
             let bin = try tools(["sleep": "echo >> \(q(dir.path + "/tries")); " + body, "cp": endlessCopy(in: dir)], in: dir)
             try sh("ln -s \(shell) tools/sh; echo 1 > a", in: dir)
             #expect(try await copy("a", to: "b", in: dir, tools: bin) == .failed(ServerCopy.failedMessage))
-            #expect(try sh("cat tries", in: dir) == "\n")
+            // Never a busy loop; a `sleep` that was killed may have been hit by a stop meant for all.
+            #expect(try sh("cat tries", in: dir).count <= (body.hasPrefix("exit") ? 1 : 4))
             try await cleanedUp(dir, left: ["a", "tools", "tries"])
         }
     }
@@ -577,7 +592,7 @@ struct CopyScriptTests {
         let deadline = ContinuousClock.now + .seconds(15)
         while try !condition() {
             guard ContinuousClock.now < deadline else { throw TookTooLong(what: what) }
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(50))
         }
     }
 }
