@@ -2,8 +2,9 @@ import HostdeckCore
 import SwiftUI
 
 /// The toolbar indicator of the tab's transfers: a ring with the overall progress while
-/// something runs, a mark for finished jobs the user has not looked at yet. A click opens the
-/// list. Shown only when there is something to show (`FileBrowserController.showsTransfers`).
+/// something runs (a turning one while the progress is not known), a mark for finished jobs the
+/// user has not looked at yet. A click opens the list. Shown only when there is something to show
+/// (`FileBrowserController.showsTransfers`).
 struct TransfersButton: View {
     let browser: FileBrowserController
 
@@ -14,8 +15,8 @@ struct TransfersButton: View {
             Label {
                 Text("Transfers")
             } icon: {
-                if let progress = transfers.overallProgress {
-                    ProgressView(value: progress)
+                if transfers.activeCount > 0 {
+                    ProgressView(value: progress(transfers))
                         .progressViewStyle(.circular)
                         .controlSize(.small)
                 } else if browser.hasUnseenFailure {
@@ -27,12 +28,17 @@ struct TransfersButton: View {
             }
         }
         .help(help(transfers))
-        .accessibilityValue(transfers.overallProgress.map { "\(Int(($0 * 100).rounded())) %" } ?? "")
+        .accessibilityValue(progress(transfers).map { "\(Int(($0 * 100).rounded())) %" } ?? "")
         .popover(isPresented: $browser.isShowingTransfers, arrowEdge: .bottom) {
             TransfersList(transfers: transfers)
                 .onAppear { browser.markTransfersSeen() }
                 .onDisappear { browser.markTransfersSeen() }
         }
+    }
+
+    /// nil when nothing runs, or only jobs that cannot say how far they are.
+    private func progress(_ transfers: TransferManager) -> Double? {
+        transfers.jobs.contains { $0.isActive && !$0.isIndeterminate } ? transfers.overallProgress : nil
     }
 
     private func help(_ transfers: TransferManager) -> String {

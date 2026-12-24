@@ -45,6 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updates.start()
     }
 
+    /// Another app may have copied something meanwhile: files cut here are not cut any more then.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.clipboard.refresh()
+    }
+
     /// "Transfers in progress (N). Abort and quit?" — ↩ and Esc are "Cancel". On "Abort and Quit"
     /// every tab cancels its jobs and the app waits (bounded) for partial files to be removed
     /// before it quits. Tabs closed just before (still cleaning up) are waited for without a

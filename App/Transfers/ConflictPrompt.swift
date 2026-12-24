@@ -4,7 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// "A file named “name” already exists…" during a transfer. The safe answer is the default: ↩ is
-/// "Skip", Esc "Cancel Transfer"; "Replace", which overwrites, has no key.
+/// "Skip", Esc "Cancel Transfer"; "Replace", which overwrites, has no key and is missing where
+/// a folder is involved.
 /// `onAnswer(nil)` cancels the whole job.
 struct ConflictPrompt: View {
     let question: ConflictQuestion
@@ -17,12 +18,14 @@ struct ConflictPrompt: View {
 
     private var title: String {
         let name = FileBrowserController.displayName(question.name)
+        if !question.canReplace { return String(localized: "An item named “\(name)” already exists in the folder") }
         return question.direction == .upload
             ? String(localized: "A file named “\(name)” already exists on the server")
             : String(localized: "A file named “\(name)” already exists in the folder")
     }
 
     private var icon: NSImage {
+        if !question.canReplace { return NSWorkspace.shared.icon(for: .folder) }
         let ext = (question.name as NSString).pathExtension
         let type = ext.isEmpty ? UTType.data : (UTType(filenameExtension: ext) ?? .data)
         return NSWorkspace.shared.icon(for: type)
@@ -64,7 +67,9 @@ struct ConflictPrompt: View {
                     Button("Cancel Transfer") { onAnswer(nil) }
                         .keyboardShortcut(.cancelAction)
                     Spacer()
-                    Button("Replace") { answer(.replace) }
+                    if question.canReplace {
+                        Button("Replace") { answer(.replace) }
+                    }
                     Button("Keep Both") { answer(.keepBoth) }
                     Button("Skip") { answer(.skip) }
                         .keyboardShortcut(.defaultAction)

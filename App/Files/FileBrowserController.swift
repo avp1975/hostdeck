@@ -130,6 +130,13 @@ final class FileBrowserController {
     var canUpload: Bool { canOperate }
     /// "Download To…" (⇧⌘D) the selection.
     var canDownload: Bool { canOperate && !selectedItems.isEmpty }
+    /// ⌘X, ⌘C.
+    var canCutOrCopy: Bool { canOperate && !selectedItems.isEmpty }
+    /// ⌘V into the shown folder: files of this server (from any of its tabs) or, from Finder, of
+    /// this Mac.
+    var canPaste: Bool { canOperate && model?.clipboard.offer(for: session, to: session.path) != nil }
+    /// The rows shown as cut, by path.
+    var cutPaths: Set<ExactText> { model?.clipboard.cutPaths(on: session.server) ?? [] }
     /// Files dragged from Finder can be dropped: connected, a folder shown, no sheet or prompt
     /// up (an inline rename may be open: the reload after the upload waits for it).
     var canAcceptDrop: Bool {
@@ -408,9 +415,75 @@ final class FileBrowserController {
     func copyPath() {
         guard canCopyPath else { return }
         let paths = selectedItems.map(\.path)
-        let text = paths.isEmpty ? session.path : paths.joined(separator: "\n")
+        let text = FileClip.text(for: paths.isEmpty ? [session.path] : paths)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+        model?.clipboard.refresh()
+    }
+
+    // MARK: Cut, copy, paste
+
+    func cut() { putOnClipboard(cut: true) }
+    func copy() { putOnClipboard(cut: false) }
+
+    private func putOnClipboard(cut: Bool) {
+        guard canCutOrCopy else { return }
+        model?.clipboard.put(selectedItems, of: session.server, cut: cut)
+    }
+
+    /// Something else in the app may have taken the pasteboard.
+    func refreshClipboard() { model?.clipboard.refresh() }
+
+    /// Esc: the files cut on this server stay where they are. false when none are cut.
+    func cancelCut() -> Bool {
+        model?.clipboard.cancelCut(on: session.server) ?? false
+    }
+
+    /// Into the shown folder.
+    func paste() {
+        let folder = session.path
+        guard canOperate, let model, let offer = model.clipboard.offer(for: session, to: folder) else { return }
+        switch offer {
+        case .files:
+            upload(model.filePasteboard.fileURLs, to: folder)
+        case .items(let items, let move):
+            let before = session.items
+            followPaste(
+                model.clipboard.paste(items, move: move, to: folder, in: session),
+                of: items, move: move, to: folder, before: before)
+        }
+    }
+
+    /// Waits for the paste's end. Every tab of this server that shows the target folder or, after a
+    /// move, a folder the items were in lists it again, and the new items are selected here if their
+    /// folder is still shown.
+    private func followPaste(_ job: TransferJob, of items: [RemoteItem], move: Bool, to folder: String,
+                             before: [RemoteItem]) {
+        let session = session, model = model
+        var changed: Set<ExactText> = [ExactText(folder)]
+        if move { changed.formUnion(items.map { ExactText(RemotePath.parent($0.path)) }) }
+        Task { [weak self] in
+            await job.waitUntilDone()
+            for other in model?.manager.sessions ?? [] where other !== session && other.server.sameConnection(as: session.server) {
+                Task { await Self.reload(other, ifShowing: changed) }
+            }
+            await Self.reload(session, ifShowing: changed)
+            guard let self else { return }
+            self.hintIfIncomplete(job)
+            // A name being typed keeps its row.
+            guard ExactText(session.path) == ExactText(folder), !self.isEditing else { return }
+            let pasted = session.inSight(PastedItems.find(items.map(\.name), before: before, after: session.items))
+            if !pasted.isEmpty { self.setSelection(pasted, shownAs: FileListToken(self)) }
+        }
+    }
+
+    /// Lists the shown folder again if it is one of `folders`. A load of it already in flight may
+    /// predate the change and is superseded; a load of another folder is left alone.
+    private static func reload(_ session: Session, ifShowing folders: Set<ExactText>) async {
+        let shown = ExactText(session.path)
+        guard session.state == .connected, folders.contains(shown),
+              session.loadingPath.map({ ExactText($0) == shown }) ?? true else { return }
+        try? await session.refresh()
     }
 
     /// "Open in Terminal" on a folder (see `AppModel.openInTerminal`).
@@ -523,10 +596,13 @@ final class FileBrowserController {
                session.state == .connected {
                 try? await session.refresh()
             }
-            guard let self, let model = self.model, Self.isIncomplete(job),
-                  model.shownSession === session else { return }
-            model.showHint(String(localized: "The transfer did not complete — see the transfers list"), systemImage: "exclamationmark.triangle")
+            self?.hintIfIncomplete(job)
         }
+    }
+
+    private func hintIfIncomplete(_ job: TransferJob) {
+        guard let model, Self.isIncomplete(job), model.shownSession === session else { return }
+        model.showHint(String(localized: "The transfer did not complete — see the transfers list"), systemImage: "exclamationmark.triangle")
     }
 
     private static func isIncomplete(_ job: TransferJob) -> Bool {

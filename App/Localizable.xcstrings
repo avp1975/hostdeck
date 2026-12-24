@@ -91,6 +91,16 @@
         }
       }
     },
+    "%@, cut" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@, вирізано"
+          }
+        }
+      }
+    },
     "%@/s" : {
       "localizations" : {
         "uk" : {
@@ -443,6 +453,58 @@
         }
       }
     },
+    "%lld items cut, press ⌘V in another folder to move them" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item cut, press ⌘V in another folder to move it"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items cut, press ⌘V in another folder to move them"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Вирізано %lld об’єкт, натисніть ⌘V в іншій папці, щоб перемістити"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Вирізано %lld об’єкти, натисніть ⌘V в іншій папці, щоб перемістити"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Вирізано %lld об’єктів, натисніть ⌘V в іншій папці, щоб перемістити"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Вирізано %lld об’єкта, натисніть ⌘V в іншій папці, щоб перемістити"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld results" : {
       "localizations" : {
         "en" : {
@@ -785,6 +847,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Усі сервери"
+          }
+        }
+      }
+    },
+    "An item named “%@” already exists in the folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Об’єкт «%@» уже є в папці"
           }
         }
       }
@@ -1301,6 +1373,16 @@
         }
       }
     },
+    "Copy" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скопіювати"
+          }
+        }
+      }
+    },
     "Copy %@" : {
       "localizations" : {
         "uk" : {
@@ -1557,6 +1639,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Інший…"
+          }
+        }
+      }
+    },
+    "Cut" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вирізати"
           }
         }
       }
@@ -3139,6 +3231,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Пароль для %@@%@"
+          }
+        }
+      }
+    },
+    "Paste" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вставити"
           }
         }
       }

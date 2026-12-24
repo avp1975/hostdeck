@@ -31,6 +31,7 @@ struct FileTableView: NSViewRepresentable {
     let token: FileListToken
     let selection: Set<RemoteItem.ID>
     let pendingEdit: RemoteItem.ID?
+    let cutPaths: Set<ExactText>
 
     func makeCoordinator() -> Coordinator { Coordinator(browser: browser) }
 
@@ -42,7 +43,8 @@ struct FileTableView: NSViewRepresentable {
         // What the panel holds now, not this view's values: SwiftUI may call with the ones of an
         // earlier pass, and a row selected since then would be deselected.
         context.coordinator.update(
-            token: FileListToken(browser), selection: browser.selectedIDs, pendingEdit: browser.pendingEdit)
+            token: FileListToken(browser), selection: browser.selectedIDs, pendingEdit: browser.pendingEdit,
+            cutPaths: browser.cutPaths)
     }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: Coordinator) {
@@ -135,15 +137,35 @@ extension FileTableView {
         }
     }
 
+    /// The text field of a name. VoiceOver reads the value of its cell, not of the field.
+    private final class NameField: NSTextField {
+        final class Cell: NSTextFieldCell {
+            var isCut = false
+
+            override func accessibilityValue() -> Any? {
+                isCut ? String(localized: "\(stringValue), cut") : super.accessibilityValue()
+            }
+        }
+
+        override class var cellClass: AnyClass? {
+            get { Cell.self }
+            set {}
+        }
+    }
+
     /// The "Name" cell: icon, name, and an arrow for a symbolic link.
     final class NameCell: NSTableCellView {
         let badge = NSImageView()
+        /// VoiceOver says so after the name.
+        var isCut = false {
+            didSet { (textField?.cell as? NameField.Cell)?.isCut = isCut }
+        }
 
         init() {
             super.init(frame: .zero)
             let icon = NSImageView()
             icon.imageScaling = .scaleProportionallyDown
-            let field = FileTableView.label()
+            let field = FileTableView.label(NameField(labelWithString: ""))
             badge.image = Style.linkBadge
             badge.contentTintColor = .secondaryLabelColor
             badge.symbolConfiguration = .init(pointSize: 10, weight: .regular)
@@ -191,8 +213,7 @@ extension FileTableView {
         required init?(coder: NSCoder) { fatalError("not used") }
     }
 
-    static func label() -> NSTextField {
-        let field = NSTextField(labelWithString: "")
+    static func label(_ field: NSTextField = NSTextField(labelWithString: "")) -> NSTextField {
         field.lineBreakMode = .byTruncatingTail
         field.cell?.usesSingleLineMode = true
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -206,7 +227,8 @@ extension FileTableView {
 extension FileTableView {
     /// ↩ opens the selected row, Space shows or hides its quick look; a click on the name of
     /// the only selected row renames it (after the double-click interval, so a double click
-    /// opens instead).
+    /// opens instead). Cut, Copy and Paste of the Edit menu reach it while it has the keyboard;
+    /// Esc ends a cut.
     final class FileTable: NSTableView {
         weak var coordinator: Coordinator?
         private var pendingRename: DispatchWorkItem?
@@ -233,6 +255,7 @@ extension FileTableView {
                 coordinator?.toggleQuickLook()
                 return
             }
+            if event.keyCode == 53, flags.isEmpty, coordinator?.browser.cancelCut() == true { return }
             super.keyDown(with: event)
         }
 
@@ -242,6 +265,39 @@ extension FileTableView {
             if coordinator?.browser.isBehindPalette == true, !(window?.firstResponder is NSText),
                FileShortcut.matches(event) { return true }
             return super.performKeyEquivalent(with: event)
+        }
+
+        @objc func cut(_ sender: Any?) {
+            if canCutOrCopy { coordinator?.browser.cut() }
+        }
+
+        @objc func copy(_ sender: Any?) {
+            if canCutOrCopy { coordinator?.browser.copy() }
+        }
+
+        @objc func paste(_ sender: Any?) {
+            if canPaste { coordinator?.browser.paste() }
+        }
+
+        /// The menu also asks the main window behind the one with the keyboard: a key pressed in an
+        /// image's window, say, is not meant for the files.
+        private var hasKeyboard: Bool { window?.isKeyWindow == true && window?.firstResponder === self }
+        private var canCutOrCopy: Bool { hasKeyboard && coordinator?.browser.canCutOrCopy == true }
+        private var canPaste: Bool { hasKeyboard && coordinator?.browser.canPaste == true }
+
+        override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+            switch item.action {
+            case #selector(cut(_:)), #selector(copy(_:)): canCutOrCopy
+            case #selector(paste(_:)): canPaste
+            default: super.validateUserInterfaceItem(item)
+            }
+        }
+
+        /// Text may have been copied elsewhere in the app meanwhile.
+        override func becomeFirstResponder() -> Bool {
+            let becomes = super.becomeFirstResponder()
+            if becomes { coordinator?.browser.refreshClipboard() }
+            return becomes
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -315,6 +371,8 @@ extension FileTableView {
         /// The selection last applied to or read from the table.
         private var appliedSelection: Set<RemoteItem.ID> = []
         private var isApplyingSelection = false
+        /// The rows shown as cut, by path.
+        private var cutPaths: Set<ExactText> = []
         private var editing: Editing?
         private let rowMenu = NSMenu()
         /// The folder row last highlighted as a drop target (its id), nil for the whole table.
@@ -388,7 +446,13 @@ extension FileTableView {
 
         // MARK: Updates from SwiftUI
 
-        func update(token: FileListToken, selection: Set<RemoteItem.ID>, pendingEdit: RemoteItem.ID?) {
+        func update(token: FileListToken, selection: Set<RemoteItem.ID>, pendingEdit: RemoteItem.ID?,
+                    cutPaths: Set<ExactText>) {
+            // First: also while a name is being edited, and for the rows a reload makes.
+            if cutPaths != self.cutPaths {
+                self.cutPaths = cutPaths
+                showCutRows()
+            }
             if token != shown {
                 if editing != nil {
                     if token.path == shown?.path {
@@ -423,6 +487,22 @@ extension FileTableView {
                 // The old scroll position means nothing in the new rows.
                 table?.scrollRowToVisible(table?.selectedRowIndexes.first ?? 0)
             }
+        }
+
+        /// Dims the cut rows on screen and brings the others back; the rest are done as they appear.
+        private func showCutRows() {
+            table?.enumerateAvailableRowViews { rowView, row in
+                guard rows.indices.contains(row) else { return }
+                for column in 0..<rowView.numberOfColumns {
+                    (rowView.view(atColumn: column) as? NSTableCellView).map { showCut($0, rows[row]) }
+                }
+            }
+        }
+
+        private func showCut(_ cell: NSTableCellView, _ item: RemoteItem) {
+            let isCut = cutPaths.contains(item.id)
+            cell.alphaValue = isCut ? 0.5 : 1
+            (cell as? NameCell)?.isCut = isCut
         }
 
         /// Shows `ids` as the table's selection (those still present) and tells the browser.
@@ -523,6 +603,7 @@ extension FileTableView {
                     return cell
                 }()
                 configure(cell, item)
+                showCut(cell, item)
                 return cell
             default:
                 let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? TextCell ?? {
@@ -531,6 +612,7 @@ extension FileTableView {
                     return cell
                 }()
                 configure(cell, column, item)
+                showCut(cell, item)
                 return cell
             }
         }
@@ -715,6 +797,7 @@ extension FileTableView {
             browser.isEditing = true
             field.font = Style.font
             field.textColor = .labelColor
+            cell.alphaValue = 1  // a cut row is pale
             cell.badge.isHidden = true
             field.isEditable = true
             field.delegate = self
@@ -813,6 +896,10 @@ extension FileTableView {
                 }
                 menu.addItem(.separator())
             }
+            menu.addItem(action(String(localized: "Cut"), key: "x", enabled: browser.canCutOrCopy) { browser.cut() })
+            menu.addItem(action(String(localized: "Copy"), key: "c", enabled: browser.canCutOrCopy) { browser.copy() })
+            menu.addItem(pasteItem())
+            menu.addItem(.separator())
             menu.addItem(action(String(localized: "Rename"), enabled: browser.canRename) { browser.beginRename() })
             menu.addItem(action(String(localized: "Permissions…"), key: "i", enabled: browser.canShowPermissions) { browser.showPermissions() })
             menu.addItem(action(String(localized: "Copy Path"), key: "c", modifiers: [.command, .option], enabled: browser.canCopyPath) {
@@ -839,6 +926,8 @@ extension FileTableView {
 
         private func buildFolderMenu(_ menu: NSMenu) {
             let browser = browser
+            menu.addItem(pasteItem())
+            menu.addItem(.separator())
             menu.addItem(action(String(localized: "New Folder"), key: "n", modifiers: [.command, .shift], enabled: browser.canOperate) {
                 browser.newFolder()
             })
@@ -864,6 +953,12 @@ extension FileTableView {
             hidden.state = browser.session.showHidden ? .on : .off
             menu.addItem(hidden)
             menu.addItem(action(String(localized: "Refresh"), key: "r", enabled: browser.canOperate) { browser.refresh() })
+        }
+
+        /// Into the shown folder, also from a folder's row.
+        private func pasteItem() -> NSMenuItem {
+            let browser = browser
+            return action(String(localized: "Paste"), key: "v", enabled: browser.canPaste) { browser.paste() }
         }
 
         private func buildHeaderMenu(_ menu: NSMenu) {

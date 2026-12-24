@@ -43,6 +43,9 @@ final class AppModel {
     let certificates: CertificateTrustStore
     /// Quick-look and editor windows of remote files (Space, ↩), one per file.
     let quickLooks = QuickLookWindows()
+    /// The pasteboard as the file lists use it, and what is cut or copied there.
+    let filePasteboard: SystemFilePasteboard
+    let clipboard: FileClipboard
     /// Command snippets (Settings → Snippets), in `snippets.json` next to `servers.json`.
     let snippetStore = SnippetStore(directory: ServerStore.defaultFileURL.deletingLastPathComponent())
     /// nil when `servers.json` could not be read. Then nothing may change the catalog, so the
@@ -164,6 +167,9 @@ final class AppModel {
             try JumpChain.resolve(server) { catalog?.tree.server($0) }
         }
 
+        let filePasteboard = SystemFilePasteboard()
+        self.filePasteboard = filePasteboard
+        clipboard = FileClipboard(filePasteboard)
         self.credentials = credentials
         self.prompts = prompts
         self.certificates = certificates

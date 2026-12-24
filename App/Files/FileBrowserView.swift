@@ -23,7 +23,8 @@ struct FileBrowserView: View {
                 browser: browser,
                 token: FileListToken(browser),
                 selection: browser.selectedIDs,
-                pendingEdit: browser.pendingEdit)
+                pendingEdit: browser.pendingEdit,
+                cutPaths: browser.cutPaths)
                 .overlay {
                     if shown.isEmpty, !session.path.isEmpty {
                         Group {
@@ -40,19 +41,25 @@ struct FileBrowserView: View {
             Divider()
             statusLine(browser, shown: shown)
         }
+            // A good moment to see whether files cut here are still on the pasteboard.
+            .onChange(of: session.listingGeneration) { model.clipboard.refresh() }
             .toolbar { toolbar(browser) }
             .background(DeleteConfirmation(browser: browser, isPending: browser.pendingDelete != nil))
     }
 
     /// "12 items", "3 of 48 items" while a filter is on, or "2 of 12 selected · 3 MB";
-    /// " · hidden files shown" while they are shown.
+    /// " · hidden files shown" while they are shown. While files cut on this server wait to be
+    /// pasted, how to do that.
     private func statusLine(_ browser: FileBrowserController, shown: [RemoteItem]) -> some View {
         let summary = FolderSummary(
             visible: shown,
             selected: browser.selectedItems,
             showHidden: session.showHidden,
             total: session.isFiltering ? session.unfilteredCount : nil)
-        return Text(summary.text { FileTableView.Style.sizeText($0) })
+        let text = model.clipboard.waitingCutCount(on: session.server).map { count in
+            String(localized: "\(count) items cut, press ⌘V in another folder to move them")
+        }
+        return Text(text ?? summary.text { FileTableView.Style.sizeText($0) })
             .font(.subheadline)
             .foregroundStyle(.secondary)
             .lineLimit(1)
