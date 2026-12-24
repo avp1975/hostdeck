@@ -797,7 +797,9 @@ extension FileTableView {
             browser.isEditing = true
             field.font = Style.font
             field.textColor = .labelColor
-            cell.alphaValue = 1  // a cut row is pale
+            // As a row that is not cut: neither pale nor read as cut while its name is typed.
+            cell.alphaValue = 1
+            cell.isCut = false
             cell.badge.isHidden = true
             field.isEditable = true
             field.delegate = self
@@ -955,10 +957,10 @@ extension FileTableView {
             menu.addItem(action(String(localized: "Refresh"), key: "r", enabled: browser.canOperate) { browser.refresh() })
         }
 
-        /// Into the shown folder, also from a folder's row.
+        /// Into the folder shown now, also from a folder's row.
         private func pasteItem() -> NSMenuItem {
-            let browser = browser
-            return action(String(localized: "Paste"), key: "v", enabled: browser.canPaste) { browser.paste() }
+            let browser = browser, folder = browser.session.path
+            return action(String(localized: "Paste"), key: "v", enabled: browser.canPaste) { browser.paste(into: folder) }
         }
 
         private func buildHeaderMenu(_ menu: NSMenu) {

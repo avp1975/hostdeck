@@ -18,8 +18,10 @@ extension AppModel {
         if let window = mainWindow, window.isVisible { window.makeKeyAndOrderFront(nil) }
     }
 
-    /// The main window became key: shows the palette if it was asked for just before.
+    /// The main window became key: shows the palette if it was asked for just before. Something may
+    /// have been copied in another window of the app, and then files cut here are not cut any more.
     func mainWindowDidBecomeKey() {
+        clipboard.refresh()
         guard let requested = paletteRequested else { return }
         paletteRequested = nil
         // A request the window never answered (it stayed behind a sheet, say) is dropped.

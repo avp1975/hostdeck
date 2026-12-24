@@ -24,12 +24,14 @@ final class SystemFilePasteboard: FilePasteboard {
     /// The files and folders copied in Finder.
     var fileURLs: [URL] { FileDragSupport.fileURLs(on: pasteboard) }
 
-    func write(_ clip: Data, text: String) -> Int {
+    func write(_ clip: Data, text: String) -> Int? {
         let change = pasteboard.clearContents()
         let item = NSPasteboardItem()
-        item.setData(clip, forType: Self.clipType)
-        item.setString(text, forType: .string)
-        pasteboard.writeObjects([item])
+        guard item.setData(clip, forType: Self.clipType), item.setString(text, forType: .string),
+              pasteboard.writeObjects([item]) else {
+            pasteboard.clearContents()
+            return nil
+        }
         return change
     }
 

@@ -13,6 +13,8 @@ extension AppModel {
         terminal.onShowFolderInFiles = { [weak self, weak session] in
             if let session { self?.showTerminalFolderInFiles(session) }
         }
+        // Files cut in a list are not cut any more then.
+        terminal.view.onCopy = { [weak self] in self?.clipboard.refresh() }
         terminalControllers[session.id] = terminal
         return terminal
     }
@@ -122,6 +124,7 @@ extension AppModel {
         } else if let command = session.cdCommand(for: folder) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(command, forType: .string)
+            clipboard.refresh()
             showHint(String(localized: "The cd command was copied — paste it into the terminal (⌘V)"))
         } else {
             showHint(RemoteShellCommand.unsafeFolderNotice, systemImage: "exclamationmark.triangle")

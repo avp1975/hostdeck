@@ -10,8 +10,9 @@ public protocol FilePasteboard: AnyObject {
     func clip() -> Data?
     /// Files on this Mac (copied in Finder) are there. Asks for the types only.
     var hasFiles: Bool { get }
-    /// Replaces the content. Returns the `changeCount` that stands for it.
-    func write(_ clip: Data, text: String) -> Int
+    /// Replaces the content. Returns the `changeCount` that stands for it, or nil when it could not be
+    /// written; then nothing of it is there.
+    func write(_ clip: Data, text: String) -> Int?
     /// Returns the `changeCount` that stands for the empty pasteboard.
     func clear() -> Int
 }
@@ -59,21 +60,40 @@ public final class FileClipboard {
 
     // MARK: Cut and copy
 
-    /// Puts `items` of `server` there; what was cut before is not any more.
-    public func put(_ items: [RemoteItem], of server: Server, cut: Bool) {
+    /// Puts `items` of `server` there; what was cut before is not any more. false when that failed.
+    @discardableResult
+    public func put(_ items: [RemoteItem], of server: Server, cut: Bool) -> Bool {
         let clip = FileClip(items, of: server, isCut: cut)
-        guard !items.isEmpty, let data = try? clip.encoded() else { return }
-        seen = pasteboard.write(data, text: clip.text)
+        guard !items.isEmpty, let data = try? clip.encoded() else { return false }
+        guard let change = pasteboard.write(data, text: clip.text) else {
+            refresh()
+            return false
+        }
+        seen = change
         show(clip)
+        return true
     }
 
     /// Esc: the items cut on `server` stay where they are and the pasteboard is emptied. false when
-    /// nothing is cut there.
+    /// nothing is cut there, or it is being moved already.
     public func cancelCut(on server: Server) -> Bool {
         refresh()
-        guard cut(on: server) != nil else { return false }
+        guard waitingCutCount(on: server) != nil else { return false }
         empty()
         return true
+    }
+
+    /// The items at `paths` of `server` have been renamed or deleted: when one of them, or something in
+    /// one, is cut, the cut ends, as it could not be pasted whole.
+    public func itemsChanged(_ paths: [String], on server: Server) {
+        refresh()
+        guard cut(on: server) != nil else { return }
+        let changed = Set(paths.map(ExactText.init))
+        // An item is in a changed folder when one of the folders above it is changed.
+        let isHit = self.paths.contains { path in
+            RemotePath.components(path.text).contains { changed.contains(ExactText($0.path)) }
+        }
+        if isHit { empty() }
     }
 
     private func empty() {
@@ -100,10 +120,12 @@ public final class FileClipboard {
     // MARK: Paste
 
     /// What can be pasted into `folder` of `session` now; nil: nothing. Items of another server
-    /// cannot, nor can cut ones into their own folder or while they are being moved.
+    /// cannot, nor can cut ones into their own folder or while they are being moved. Nothing can
+    /// while another folder is loading: it may be on screen by the time a key is pressed.
     public func offer(for session: Session, to folder: String) -> Offer? {
         refresh()
-        guard session.state == .connected, !folder.isEmpty else { return nil }
+        guard session.state == .connected, !folder.isEmpty,
+              session.loadingPath.map({ ExactText($0) == ExactText(folder) }) ?? true else { return nil }
         guard let clip else { return pasteboard.hasFiles ? .files : nil }
         guard clip.isFrom(session.server), session.canPaste(clip.items, to: folder, move: clip.isCut),
               !clip.isCut || moving != seen else { return nil }

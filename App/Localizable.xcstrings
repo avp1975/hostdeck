@@ -1653,6 +1653,16 @@
         }
       }
     },
+    "Cut cancelled" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вирізання скасовано"
+          }
+        }
+      }
+    },
     "Dark" : {
       "localizations" : {
         "uk" : {

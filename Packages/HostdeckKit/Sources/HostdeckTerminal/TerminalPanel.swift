@@ -281,6 +281,8 @@ public final class HostdeckTerminalView: TerminalView {
     var onPaste: (([UInt8]) -> Void)?
     /// A paste is going on (`asPaste`): what SwiftTerm sends meanwhile is the pasted text.
     private var pasteDepth = 0
+    /// Called after the terminal's Copy.
+    public var onCopy: (() -> Void)?
     /// Builds the context menu for a right click (unless the program takes mouse clicks).
     var contextMenu: (() -> NSMenu?)?
 
@@ -328,6 +330,11 @@ public final class HostdeckTerminalView: TerminalView {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.onTerminalSend?(bytes) }
         }
+    }
+
+    public override func copy(_ sender: Any) {
+        super.copy(sender)
+        onCopy?()
     }
 
     /// ⌘V, Edit → Paste and the context menu's Paste. SwiftTerm sends the pasted text (or a

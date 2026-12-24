@@ -2,9 +2,9 @@ import HostdeckCore
 import SwiftUI
 
 /// The toolbar indicator of the tab's transfers: a ring with the overall progress while
-/// something runs (a turning one when that is only copying or moving on the server), a mark for finished jobs the
-/// user has not looked at yet. A click opens the list. Shown only when there is something to show
-/// (`FileBrowserController.showsTransfers`).
+/// something runs (a turning one when that is only copying or moving on the server), a mark for
+/// finished jobs the user has not looked at yet. A click opens the list. Shown only when there is
+/// something to show (`FileBrowserController.showsTransfers`).
 struct TransfersButton: View {
     let browser: FileBrowserController
 

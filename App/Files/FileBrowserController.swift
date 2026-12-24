@@ -363,6 +363,7 @@ final class FileBrowserController {
         Task {
             do throws(RemoteError) {
                 try await session.rename(item, to: name)
+                model?.clipboard.itemsChanged([item.path], on: session.server)
                 let id = ExactText(RemotePath.join(folder, name))
                 if session.path == folder, let renamed = session.items.first(where: { $0.id == id }) {
                     // Text typed into the filter while the server was answering stays.
@@ -396,6 +397,8 @@ final class FileBrowserController {
                 message: String(localized: "The shown folder changed while the dialog was open. Select the items again."))
             return
         }
+        // At once: a deletion that stops halfway has taken some of them.
+        model?.clipboard.itemsChanged(request.items.map(\.path), on: session.server)
         Task {
             do throws(RemoteError) {
                 try await session.delete(request.items)
@@ -427,21 +430,39 @@ final class FileBrowserController {
     func copy() { putOnClipboard(cut: false) }
 
     private func putOnClipboard(cut: Bool) {
-        guard canCutOrCopy else { return }
-        model?.clipboard.put(selectedItems, of: session.server, cut: cut)
+        guard canCutOrCopy, let model else { return }
+        let items = selectedItems
+        if model.clipboard.put(items, of: session.server, cut: cut), cut { announce(Self.cutText(items.count)) }
+    }
+
+    /// The status line while files wait to be pasted.
+    static func cutText(_ count: Int) -> String {
+        String(localized: "\(count) items cut, press ⌘V in another folder to move them")
+    }
+
+    /// For VoiceOver: the rows turn pale, or back, without a word.
+    private func announce(_ text: String) {
+        NSAccessibility.post(
+            element: NSApp as Any, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     /// Something else in the app may have taken the pasteboard.
     func refreshClipboard() { model?.clipboard.refresh() }
 
-    /// Esc: the files cut on this server stay where they are. false when none are cut.
+    /// Esc: the files cut on this server stay where they are. false when none are cut, or they are
+    /// being moved already.
     func cancelCut() -> Bool {
-        model?.clipboard.cancelCut(on: session.server) ?? false
+        guard model?.clipboard.cancelCut(on: session.server) == true else { return false }
+        announce(String(localized: "Cut cancelled"))
+        return true
     }
 
-    /// Into the shown folder.
-    func paste() {
+    /// Into the shown folder. `expected`: the folder that was shown when the paste was offered; with
+    /// another one on screen by now nothing happens.
+    func paste(into expected: String? = nil) {
         let folder = session.path
+        if let expected, ExactText(expected) != ExactText(folder) { return }
         guard canOperate, let model, let offer = model.clipboard.offer(for: session, to: folder) else { return }
         switch offer {
         case .files:
@@ -456,10 +477,10 @@ final class FileBrowserController {
 
     /// Waits for the paste's end. Every tab of this server that shows the target folder or, after a
     /// move, a folder the items were in lists it again, and the new items are selected here if their
-    /// folder is still shown.
+    /// folder is still shown and the person has selected nothing else meanwhile.
     private func followPaste(_ job: TransferJob, of items: [RemoteItem], move: Bool, to folder: String,
                              before: [RemoteItem]) {
-        let session = session, model = model
+        let session = session, model = model, selected = selectedIDs
         var changed: Set<ExactText> = [ExactText(folder)]
         if move { changed.formUnion(items.map { ExactText(RemotePath.parent($0.path)) }) }
         Task { [weak self] in
@@ -471,7 +492,8 @@ final class FileBrowserController {
             guard let self else { return }
             self.hintIfIncomplete(job)
             // A name being typed keeps its row.
-            guard ExactText(session.path) == ExactText(folder), !self.isEditing else { return }
+            guard ExactText(session.path) == ExactText(folder), !self.isEditing,
+                  PastedItems.maySelect(start: selected, now: self.selectedIDs, listed: session.items) else { return }
             let pasted = session.inSight(PastedItems.find(items.map(\.name), before: before, after: session.items))
             if !pasted.isEmpty { self.setSelection(pasted, shownAs: FileListToken(self)) }
         }

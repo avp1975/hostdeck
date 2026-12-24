@@ -18,8 +18,48 @@ public struct FileClip: Sendable {
 
     public var text: String { Self.text(for: items.map(\.path)) }
 
-    /// Paths as text for other apps: one per line, as they are on the server.
-    public static func text(for paths: [String]) -> String { paths.joined(separator: "\n") }
+    /// Paths as text for other apps, one per line. It is likely to be pasted into a terminal, where
+    /// each line may run at once:
+    /// - A control character, a line break above all, is written as `?`, as `ls` does. A path that
+    ///   had one is for reading, not for use.
+    /// - One path is otherwise as it is on the server. Of several, those with a character that a
+    ///   shell may take for more than itself are quoted for the shell.
+    public static func text(for paths: [String]) -> String {
+        let paths = paths.map(withoutControls)
+        guard paths.count > 1 else { return paths.first ?? "" }
+        return paths.map { isPlain($0) ? $0 : RemotePath.shellQuote($0) }.joined(separator: "\n")
+    }
+
+    /// Scalar by scalar: a `Character` may hide a control character among others.
+    private static func withoutControls(_ path: String) -> String {
+        var text = String.UnicodeScalarView()
+        for scalar in path.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: text.append("?")
+            default: text.append(scalar)
+            }
+        }
+        return String(text)
+    }
+
+    private static let plainSigns: Set<Unicode.Scalar> = ["_", "@", "%", "+", "=", ":", ",", ".", "/", "-"]
+
+    /// Nothing in `path` means anything to a shell.
+    private static func isPlain(_ path: String) -> Bool {
+        var isAfterPlain = false
+        for scalar in path.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber:
+                isAfterPlain = true
+            case .nonspacingMark, .spacingMark, .enclosingMark:
+                guard isAfterPlain else { return false }
+            default:
+                guard plainSigns.contains(scalar) else { return false }
+                isAfterPlain = true
+            }
+        }
+        return true
+    }
 
     // MARK: On the pasteboard
 
@@ -42,17 +82,28 @@ public struct FileClip: Sendable {
             items: items.map { .init(path: $0.path, kind: Self.code(for: $0.kind)) }))
     }
 
-    /// nil for data that `encoded` did not make.
+    /// More than this is not read.
+    static let maxSize = 16 << 20
+
+    /// nil for anything `encoded` would not have made: any app can put data there.
     public init?(_ data: Data) {
-        guard let content = try? JSONDecoder().decode(Content.self, from: data), !content.items.isEmpty else { return nil }
+        guard data.count <= Self.maxSize,
+              let content = try? JSONDecoder().decode(Content.self, from: data), !content.items.isEmpty else { return nil }
         var items: [RemoteItem] = []
         for item in content.items {
-            guard RemotePath.isAbsolute(item.path), let kind = Self.kind(item.kind) else { return nil }
+            guard Self.isItemPath(item.path), let kind = Self.kind(item.kind) else { return nil }
             items.append(RemoteItem(path: item.path, name: RemotePath.lastName(item.path), kind: kind))
         }
         self.items = items
         isCut = content.isCut
         origin = Origin(withoutKeys: content.server)
+    }
+
+    /// The path of something in a folder, as a listing gives it: absolute, and it leads nowhere else.
+    private static func isItemPath(_ path: String) -> Bool {
+        let names = RemotePath.names(in: path)
+        return RemotePath.isAbsolute(path) && !path.utf8.contains(0) && !names.isEmpty
+            && !names.contains { $0 == "." || $0 == ".." }
     }
 
     private static let kinds: [(code: String, kind: RemoteItemKind)] = [
@@ -118,13 +169,16 @@ public enum PastedItems {
         }
     }
 
-    /// `name` is one of `names` with a space and something more before its extension.
+    /// Whether they may be selected when the paste ends: the person has selected nothing else since it
+    /// began. `start` and `now` are the selected items; those of `start` that are not `listed` any
+    /// more do not count.
+    public static func maySelect(start: Set<ExactText>, now: Set<ExactText>, listed: [RemoteItem]) -> Bool {
+        start == now || start.intersection(listed.map(\.id)) == now
+    }
+
+    /// `name` is one of `names` with a space and something more before its extension (`UniqueName`).
     private static func isMade(_ name: String, from names: Set<ExactText>) -> Bool {
-        var stem = name[...], ext = ""
-        if let dot = name.lastIndex(of: "."), dot != name.startIndex, name.index(after: dot) != name.endIndex {
-            stem = name[..<dot]
-            ext = String(name[dot...])
-        }
+        let (stem, ext) = UniqueName.split(name)
         return stem.indices.contains { stem[$0] == " " && names.contains(ExactText(stem[..<$0] + ext)) }
     }
 }

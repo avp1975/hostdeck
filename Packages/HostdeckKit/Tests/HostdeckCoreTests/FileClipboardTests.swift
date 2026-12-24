@@ -9,13 +9,18 @@ import Testing
     private(set) var text: String?
     private(set) var hasFiles = false
     private(set) var reads = 0
+    var refusesWrites = false
 
     func clip() -> Data? {
         reads += 1
         return data
     }
 
-    func write(_ clip: Data, text: String) -> Int {
+    func write(_ clip: Data, text: String) -> Int? {
+        if refusesWrites {
+            _ = clear()
+            return nil
+        }
         (data, self.text, hasFiles) = (clip, text, false)
         changeCount += 1
         return changeCount
@@ -109,11 +114,65 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
         #expect(try FileClip(FileClip([item("relative")], of: keyServer(), isCut: true).encoded()) == nil)
         let good = try String(decoding: FileClip([item("/a/x")], of: keyServer(), isCut: true).encoded(), as: UTF8.self)
         #expect(FileClip(Data(good.replacingOccurrences(of: "\"file\"", with: "\"door\"").utf8)) == nil)
+        // Spaces are nothing to JSON: the same content, only too long.
+        let spaces = Data(repeating: UInt8(ascii: " "), count: 16 << 20)
+        #expect(FileClip(Data(good.utf8) + spaces.dropLast(good.utf8.count)) != nil)
+        #expect(FileClip(Data(good.utf8) + spaces) == nil)
     }
 
-    @Test func textIsOnePathPerLine() {
-        #expect(FileClip([item("/a/x y"), item("/a/b", .directory)], of: keyServer(), isCut: true).text == "/a/x y\n/a/b")
-        #expect(FileClip.text(for: ["/"]) == "/")
+    @Test(arguments: ["/a/../x", "/a/..", "/./a", "/a/.", "/", "//", "", "a", "../a", "/a/x\0y", "/a/x\0"])
+    func oneBadPathRefusesAll(_ path: String) throws {
+        #expect(try FileClip(FileClip([item("/a/x"), item(path)], of: keyServer(), isCut: true).encoded()) == nil)
+    }
+
+    @Test(arguments: ["/a/..x", "/a/...", "/a/.x", "/a/x.", "/a/x\ny"])
+    func dotsInNamesAreFine(_ path: String) throws {
+        #expect(try FileClip(FileClip([item(path)], of: keyServer(), isCut: true).encoded())?.items.map(\.path) == [path])
+    }
+}
+
+@Suite struct ClipTextTests {
+    private func lines(_ paths: String...) -> [String] {
+        FileClip.text(for: paths).components(separatedBy: "\n")
+    }
+
+    @Test func onePathIsRaw() {
+        for path in ["/", "/a/x y", "/a/it's", "/a/$(id);*", composed, decomposed] {
+            #expect(Array(FileClip.text(for: [path]).utf8) == Array(path.utf8))
+        }
+        #expect(FileClip.text(for: []) == "")
+    }
+
+    @Test func plainPathsAreRawAmongSeveral() {
+        let paths = ["/a/b-c_d.tar.gz", "/a/x@1%+=:,", "/\u{444}\u{430}\u{439}\u{43B}/\u{6587}\u{4EF6}\u{663}", composed, decomposed]
+        #expect(FileClip.text(for: paths).utf8.elementsEqual(paths.joined(separator: "\n").utf8))
+    }
+
+    @Test(arguments: ["x;id", "$(id)", "`id`", "x y", "x&y", "x|y", "x>y", "*", "?", "[a]", "{a}", "~", "#x", "!x", "\\",
+                      "\"", "x\u{A0}y", "x\u{202E}y", "\u{1F600}", "x\u{2019}", "\u{B2}", ";\u{301}"])
+    func othersAreQuotedAmongSeveral(_ name: String) {
+        #expect(lines("/a/" + name, "/a/b") == ["'/a/\(name)'", "/a/b"])
+    }
+
+    @Test func aQuoteIsQuoted() {
+        #expect(lines("/a/it's", "/b") == ["'/a/it'\\''s'", "/b"])
+    }
+
+    @Test(arguments: ["\0", "\t", "\n", "\r", "\u{1B}", "\u{7F}", "\u{80}", "\u{85}", "\u{9B}", "\u{2028}", "\u{2029}"])
+    func controlsBecomeQuestionMarks(_ control: String) {
+        #expect(FileClip.text(for: ["/a/x\(control)rm y"]) == "/a/x?rm y")
+        #expect(FileClip.text(for: ["/a/x\(control)y", "/b"]) == "'/a/x?y'\n/b")
+    }
+
+    @Test func controlsAreFoundInsideCharacters() {
+        #expect(FileClip.text(for: ["/a/x\r\ny"]) == "/a/x??y")
+        #expect(FileClip.text(for: ["/a/x\n\u{301}y"]).unicodeScalars.map(\.value).contains(10) == false)
+    }
+
+    @Test func theClipKeepsTheExactNames() throws {
+        let clip = FileClip([item("/a/x\ny"), item("/a/b c")], of: keyServer(), isCut: false)
+        #expect(clip.text == "'/a/x?y'\n'/a/b c'")
+        #expect(try FileClip(clip.encoded())?.items.map(\.path) == ["/a/x\ny", "/a/b c"])
     }
 }
 
@@ -136,6 +195,18 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
     @Test func aReplacedFileIsFoundAndASkippedOneIsNot() {
         let before = [item("/d/a", size: 1), item("/d/b", size: 1)]
         #expect(names(PastedItems.find(["a", "b"], before: before, after: [item("/d/a", size: 2), item("/d/b", size: 1)])) == ["a"])
+    }
+
+    @Test func theSelectionMadeMeanwhileStays() {
+        let a = ExactText("/d/a"), b = ExactText("/d/b"), listed = [item("/d/b"), item("/d/new")]
+        #expect(PastedItems.maySelect(start: [], now: [], listed: listed))
+        #expect(PastedItems.maySelect(start: [b], now: [b], listed: listed))
+        #expect(!PastedItems.maySelect(start: [], now: [b], listed: listed))
+        #expect(!PastedItems.maySelect(start: [b], now: [], listed: listed))
+        // `a` is gone: moved away.
+        #expect(PastedItems.maySelect(start: [a], now: [], listed: listed))
+        #expect(PastedItems.maySelect(start: [a, b], now: [b], listed: listed))
+        #expect(!PastedItems.maySelect(start: [a], now: [b], listed: listed))
     }
 
     @Test func spellingsAreTwoNames() {
@@ -238,6 +309,31 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
         #expect(pasteboard.text == "other")  // what the other app copied stays
     }
 
+    @Test func aFailedWriteLeavesNoCut() {
+        clipboard.put([item("/src/a")], of: server, cut: true)
+        pasteboard.refusesWrites = true
+        clipboard.put([item("/src/b")], of: server, cut: true)
+        #expect(cut.isEmpty)
+        #expect(clipboard.waitingCutCount(on: server) == nil)
+    }
+
+    @Test(arguments: ["/src/a", "/src", "/src/site"])
+    func renamingOrDeletingACutItemEndsTheCut(_ changed: String) {
+        clipboard.put([item("/src/a"), item("/src/site/x")], of: server, cut: true)
+        clipboard.itemsChanged(["/other", changed], on: server)
+        #expect(cut.isEmpty && pasteboard.data == nil)
+    }
+
+    @Test func otherChangesKeepTheCut() {
+        clipboard.put([item("/src/a"), item(composed), item("/src/site", .directory)], of: server, cut: true)
+        clipboard.itemsChanged(["/src/ab", "/sr", decomposed, "/src/site/x"], on: server)
+        clipboard.itemsChanged(["/src/a"], on: keyServer("other"))
+        #expect(cut.count == 3)
+        clipboard.put([item("/src/a")], of: server, cut: false)
+        clipboard.itemsChanged(["/src/a"], on: server)
+        #expect(pasteboard.data != nil)
+    }
+
     @Test func aCutIsReadBackByAnotherRun() {
         clipboard.put([item("/src/a")], of: server, cut: true)
         let next = FileClipboard(pasteboard)
@@ -271,6 +367,28 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
         #expect(offer(session, "/src") == nil)
     }
 
+    @Test func nothingIsPastedWhileAnotherFolderLoads() async throws {
+        let factory = FakeConnectionFactory()
+        for folder in ["/dst", "/next"] { factory.fileSystem.setListing(folder, []) }
+        let manager = makeManager(factory)
+        await manager.connect(server, forceNew: false)
+        defer { withExtendedLifetime(manager) {} }
+        let session = try #require(manager.sessions.first)
+        for folder in ["/dst", "/next"] { factory.fileSystem.setDelay(.list, folder, .milliseconds(200)) }
+        clipboard.put([item("/src/a")], of: server, cut: false)
+
+        let refresh = spawn { try await session.refresh() }
+        #expect(await waitUntil { session.loadingPath == "/dst" })
+        #expect(offer(session) == "copy /src/a")
+        #expect(await refresh.value == nil)
+
+        let next = spawn { try await session.open("/next") }
+        #expect(await waitUntil { session.loadingPath == "/next" })
+        #expect(offer(session) == nil)
+        #expect(await next.value == nil)
+        #expect(offer(session, "/next") == "copy /src/a")
+    }
+
     @Test func filesOfTheMacAreOffered() async throws {
         let (manager, session, connection) = try await connected(server, makeFiles())
         defer { withExtendedLifetime(manager) {} }
@@ -301,6 +419,7 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
         let job = try paste(session)
         #expect(offer(session) == nil)  // not a second time meanwhile
         #expect(clipboard.waitingCutCount(on: server) == nil)
+        #expect(!clipboard.cancelCut(on: server))
         #expect(cut == ["/src/a", "/src/b"])
         #expect(await waitDone(job))
         #expect(await waitUntil { cut.isEmpty })

@@ -57,7 +57,7 @@ struct FileBrowserView: View {
             showHidden: session.showHidden,
             total: session.isFiltering ? session.unfilteredCount : nil)
         let text = model.clipboard.waitingCutCount(on: session.server).map { count in
-            String(localized: "\(count) items cut, press ⌘V in another folder to move them")
+            FileBrowserController.cutText(count)
         }
         return Text(text ?? summary.text { FileTableView.Style.sizeText($0) })
             .font(.subheadline)

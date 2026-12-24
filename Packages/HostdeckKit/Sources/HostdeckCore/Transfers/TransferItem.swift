@@ -88,7 +88,8 @@ public enum UniqueName {
         return "\(base) \(number)\(ext)"
     }
 
-    private static func split(_ name: String) -> (base: String, ext: String) {
+    /// The name before its last extension, and that with its dot; a leading dot is part of the name.
+    static func split(_ name: String) -> (base: String, ext: String) {
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex, name.index(after: dot) != name.endIndex
         else { return (name, "") }
         return (String(name[..<dot]), String(name[dot...]))
