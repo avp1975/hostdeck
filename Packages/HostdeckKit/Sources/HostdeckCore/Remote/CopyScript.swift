@@ -12,6 +12,9 @@ enum ServerCopy {
         case noCommands
         /// What `cp` or `mv` said, or `failedMessage`.
         case failed(String)
+        /// `cp` failed, and the shell sees nothing at the source (what `cp` said). Commands and the
+        /// file system may show different trees.
+        case sourceMissing(String)
     }
 
     /// Printed first on standard output: a command whose output lacks it never ran.
@@ -22,6 +25,7 @@ enum ServerCopy {
     private static let doneLine = "hostdeck-copy-done"
     private static let takenLine = "hostdeck-copy-taken"
     private static let failedLine = "hostdeck-copy-failed"
+    private static let missingLine = "hostdeck-copy-no-source"
 
     static var failedMessage: String { loc("The server could not copy the item.") }
 
@@ -53,13 +57,14 @@ enum ServerCopy {
         let output = String(decoding: result.stdout, as: UTF8.self)
         guard let ran = output.range(of: ranMarker) else { return .noCommands }
         // The last one counts: a copy made anew (see `script`) has two.
-        let outcomes = [doneLine, takenLine, failedLine]
+        let outcomes = [doneLine, takenLine, failedLine, missingLine]
         switch output[ran.upperBound...].split(separator: "\n").last(where: { outcomes.contains(String($0)) }).map(String.init) {
         case doneLine: return .done
         case takenLine: return .destinationTaken
-        default:
-            return .failed(message(String(decoding: result.stderr, as: UTF8.self), source: source,
-                                   temporary: temporary, destination: destination))
+        case let line:
+            let message = message(String(decoding: result.stderr, as: UTF8.self), source: source,
+                                  temporary: temporary, destination: destination)
+            return line == missingLine ? .sourceMissing(message) : .failed(message)
         }
     }
 
@@ -238,7 +243,7 @@ enum ServerCopy {
         finish
         if [ "$rc" != 0 ] || [ "$stop" != 0 ] || ! plain || ! alive; then
           [ "$rc" != 1 ] || [ "$stop" != 0 ] || printf %s \#(copyFailed) >&3
-          say \#(failedLine)
+          if there "$s"; then say \#(failedLine); else say \#(missingLine); fi
         elif taken; then
           say \#(takenLine)
         elif ! \#(tool) mv -f -- "$t" "$d" 2>&3; then

@@ -332,6 +332,11 @@ final class FTPFileSystem: RemoteFileSystem {
                 try await remove(entry.path)
             }
         }
+        try await removeEmptyFolder(path)
+    }
+
+    func removeEmptyFolder(_ path: String) async throws(RemoteError) {
+        try Self.requireAbsolute(path)
         try await withControl { control throws(RemoteError) in
             let reply = try await control.command("RMD", path)
             guard Self.isPositive(reply) else { throw .serverRefused(action: .delete, path: path, reply: reply.text) }
@@ -440,20 +445,12 @@ final class FTPFileSystem: RemoteFileSystem {
         }
     }
 
-    /// Both connections are had before anything is opened, so no server waits with an open transfer. Two callers at
-    /// once could each hold one and wait for the other's: the caller lets only one in at a time.
+    /// Both connections are had before anything is opened, so no server waits with an open transfer.
     func openToCopy(_ source: String, to copy: String,
                     permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter) {
         try Self.requireAbsolute(source)
         try Self.requireAbsolute(copy)
-        let first = try await pool.lease(priority: priority)
-        let second: FTPLease
-        do throws(RemoteError) {
-            second = try await pool.lease(priority: priority, holdingAnother: true)
-        } catch {
-            await first.release(broken: false)
-            throw error
-        }
+        let (first, second) = try await pool.leaseTwo()
         let reader: RemoteFileReader
         do throws(RemoteError) {
             reader = try await openRead(source, lease: first)

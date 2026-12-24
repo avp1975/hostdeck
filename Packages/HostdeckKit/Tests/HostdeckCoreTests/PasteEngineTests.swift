@@ -17,6 +17,8 @@ private final class FakeCopier: Sendable {
         var answers: [String: Result<ServerCopy.Outcome, RemoteError>] = [:]
         var refusals = 0
         var takes: Duration?
+        var views: [String: String] = [:]
+        var onCopied: (@Sendable (FakeFileSystem) -> Void)?
     }
 
     let fs: FakeFileSystem
@@ -31,6 +33,15 @@ private final class FakeCopier: Sendable {
     /// Copies of `source` end so, and nothing is copied.
     func answer(_ source: String, _ result: Result<ServerCopy.Outcome, RemoteError>) {
         state.withLock { $0.answers[source] = result }
+    }
+
+    /// The shell has something else at `source`: what the file system shows at `other` (or nothing).
+    func sees(_ source: String, as other: String) { state.withLock { $0.views[source] = other } }
+
+    /// Called when a copy is there.
+    var onCopied: (@Sendable (FakeFileSystem) -> Void)? {
+        get { state.withLock { $0.onCopied } }
+        set { state.withLock { $0.onCopied = newValue } }
     }
 
     /// Every copy takes this long; meanwhile half of it is there under the temporary name. A cancel
@@ -66,11 +77,12 @@ private final class FakeCopier: Sendable {
             fs.vanish(call.temporary)
         }
         if let answer { return try answer.get() }
-        let there = fs.listing(RemotePath.parent(call.destination))?.first { ExactText($0.path) == ExactText(call.destination) }
-        if let there, !call.replacing || there.opensAsFolder { return .destinationTaken }
-        guard fs.listing(RemotePath.parent(call.source))?.contains(where: { ExactText($0.path) == ExactText(call.source) }) == true
-        else { return .failed("cp: cannot stat '\(call.source)': No such file or directory") }
-        fs.duplicate(call.source, to: call.destination)
+        if let there = fs.item(at: call.destination), !call.replacing || there.opensAsFolder { return .destinationTaken }
+        let source = state.withLock { $0.views[call.source] } ?? call.source
+        guard fs.item(at: source) != nil
+        else { return .sourceMissing("cp: cannot stat '\(call.source)': No such file or directory") }
+        fs.duplicate(source, to: call.destination)
+        onCopied?(fs)
         return .done
     }
 }
@@ -459,10 +471,9 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
         let refusal = RemoteError.permissionDenied(action: .delete, path: "/src/site/css", user: "tester")
         for path in ["/src/a.txt", "/src/site"] {
             fs.setError(.rename, path, crossDevice)
-            fs.setError(.delete, path, refusal)
         }
-        // A part of the folder goes before the delete fails.
-        fs.onCall = { fs, call in if call == "delete /src/site" { fs.vanish("/src/site/index.html") } }
+        fs.setError(.remove, "/src/a.txt", refusal)
+        fs.setError(.rmdir, "/src/site/css", refusal)
         let job = makeManager(fs).paste([item("/src/a.txt"), item("/src/site", .directory)], to: "/dst", move: true, via: cp.copier)
         #expect(await waitDone(job))
         #expect(job.state == .finished && job.verdict == .partial)
@@ -650,8 +661,7 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
         }
         let job = makeManager(fs).paste([item("/src/site", .directory), item("/src/a.txt")], to: "/dst", move: true, via: nil)
         #expect(await waitDone(job))
-        #expect(job.errors.map(\.message) == ["“site” was copied but could not be removed from its old place.",
-                                              "“a.txt” was copied but could not be removed from its old place."])
+        #expect(job.errors.map(\.message) == [notRemoved("site"), notTheSame("a.txt")])
         #expect(names(fs, "/src/site/css") == ["a.css", "late.css"] && names(fs, "/src").contains("a.txt"))
         #expect(fs.calls(.delete).isEmpty)
     }
@@ -667,8 +677,8 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
         fs.setError(.rename, "/src/a.txt", crossDevice)
         let job = makeManager(fs).paste([item("/src/a.txt")], to: "/dst", move: true, via: nil)
         #expect(await waitDone(job))
-        #expect(job.errors.map(\.message) == ["“a.txt” was copied but could not be removed from its old place."])
-        #expect(names(fs, "/src").contains("a.txt") && fs.calls(.delete).isEmpty)
+        #expect(job.errors.map(\.message) == [notTheSame("a.txt")])
+        #expect(names(fs, "/src").contains("a.txt") && fs.calls(.remove).isEmpty)
     }
 
     @Test func streamedMoveDeletesTheSource() async throws {
@@ -756,12 +766,360 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
             #expect(await waitUntil { manager.leftovers.count == 1 })
 
             // The first try fails: the server may still be busy with it.
-            fs.failOnce(.delete, "/dst/" + left, .other("Directory not empty"))
+            fs.failOnce(.rename, "/dst/" + left, .other("Failure"))
             fs.disconnected = false
             manager.connectionRestored()
             #expect(await isClean(fs))
             #expect(await waitUntil { manager.leftovers.isEmpty })
         }
+    }
+
+    // MARK: Nothing is deleted without a proven copy
+
+    private func notRemoved(_ name: String) -> String { "“\(name)” was copied but could not be removed from its old place." }
+    private func notTheSame(_ name: String) -> String { "“\(name)” stays in its old place: the copy on the server is not the same." }
+
+    /// The source changes while the server copies it: an added file, a file of the same size with
+    /// another date, another link under the same name.
+    @Test func sourceChangedDuringTheServersCopyStays() async throws {
+        let changes: [@Sendable (FakeFileSystem) -> Void] = [
+            { $0.setContent(Data("late".utf8), at: "/src/site/css/late.css") },
+            { $0.update("/src/site/index.html") { $0.modified = Date(timeIntervalSince1970: 2_000_000) } },
+            { $0.update("/src/site/link") { $0.modified = Date(timeIntervalSince1970: 2_000_000) } },
+        ]
+        for change in changes {
+            let fs = makeServer(), cp = FakeCopier(fs)
+            var link = item("/src/site/link", .symlink(target: .file))
+            link.modified = Date(timeIntervalSince1970: 1_000_000)
+            fs.setListing("/src/site", (fs.listing("/src/site") ?? []) + [link])
+            fs.setError(.rename, "/src/site", crossDevice)
+            cp.onCopied = change
+            let job = makeManager(fs).paste([item("/src/site", .directory)], to: "/dst", move: true, via: cp.copier)
+            #expect(await waitDone(job))
+            #expect(job.errors.map(\.message) == [notRemoved("site")])
+            #expect(names(fs, "/src/site") == ["css", "index.html", "link"] && names(fs, "/src/site/css").contains("a.css"))
+            #expect(fs.calls(.delete).isEmpty && fs.calls(.remove).isEmpty && fs.calls(.rmdir).isEmpty)
+        }
+    }
+
+    /// The shell shows another tree than the file system: `cp` says done, and has copied something else
+    /// or put it somewhere else.
+    @Test func copyIsLookedAtBeforeTheSourceGoes() async throws {
+        let fs = makeServer(), cp = FakeCopier(fs)
+        fs.setListing("/", names: ["src/", "dst/", "shell/"])
+        fs.setListing("/shell", names: ["site/"])
+        fs.setListing("/shell/site", [])
+        fs.setContent(Data("another".utf8), at: "/shell/a.txt")
+        fs.setContent(Data("<html>".utf8), at: "/shell/site/index.html")
+        cp.sees("/src/a.txt", as: "/shell/a.txt")
+        cp.sees("/src/site", as: "/shell/site")
+        cp.answer("/src/b.txt", .success(.done))  // nowhere to be seen
+        for path in ["/src/a.txt", "/src/b.txt", "/src/site"] { fs.setError(.rename, path, crossDevice) }
+        let job = makeManager(fs).paste([item("/src/a.txt"), item("/src/b.txt"), item("/src/site", .directory)], to: "/dst",
+                                        move: true, via: cp.copier)
+        #expect(await waitDone(job))
+        #expect(job.errors.map(\.message) == [notTheSame("a.txt"), notTheSame("b.txt"), notTheSame("site")])
+        #expect(names(fs, "/src") == ["a.txt", "b.txt", "site"] && names(fs, "/src/site") == ["css", "index.html"])
+        #expect(fs.calls(.delete).isEmpty && fs.calls(.remove).isEmpty)
+    }
+
+    /// Only what was copied is deleted, files first; a folder that got something new stays.
+    @Test func onlyWhatWasCopiedIsDeleted() async throws {
+        for streamed in [false, true] {
+            let fs = makeServer(), cp = FakeCopier(fs)
+            fs.setError(.rename, "/src/site", crossDevice)
+            let manager = makeManager(fs)
+            let plain = manager.paste([item("/src/site", .directory)], to: "/dst", move: true, via: streamed ? nil : cp.copier)
+            #expect(await waitDone(plain))
+            #expect(plain.failures.isEmpty, "\(plain.failures)")
+            #expect(names(fs, "/src") == ["a.txt", "b.txt"])
+            let deleting = fs.calls.filter { $0.contains(" /src/site") && ($0.hasPrefix("remove") || $0.hasPrefix("rmdir")) }
+            #expect(deleting == ["remove /src/site/css/a.css", "remove /src/site/index.html", "rmdir /src/site/css", "rmdir /src/site"])
+            #expect(fs.calls(.delete).isEmpty)
+
+            let late = makeServer(), cp2 = FakeCopier(late)
+            late.setError(.rename, "/src/site", crossDevice)
+            late.onCall = { fs, call in
+                if call == "remove /src/site/index.html" { fs.setContent(Data("late".utf8), at: "/src/site/css/late.css") }
+            }
+            let job = makeManager(late).paste([item("/src/site", .directory)], to: "/dst", move: true, via: streamed ? nil : cp2.copier)
+            #expect(await waitDone(job))
+            #expect(late.content(at: "/src/site/css/late.css") == Data("late".utf8))
+            #expect(job.errors.count == 1 && job.errors.first?.message.hasPrefix(notRemoved("site")) == true)
+            #expect(job.errors.first?.message.hasSuffix("Still in the old place: css") == true, "\(job.failures)")
+            #expect(names(late, "/dst/site") == ["css", "index.html"])
+        }
+    }
+
+    /// `cp` does not find what the file system shows: that one item goes through this Mac.
+    @Test func sourceTheShellDoesNotSeeIsStreamed() async throws {
+        let fs = makeServer(), cp = FakeCopier(fs)
+        cp.sees("/src/a.txt", as: "/shell/a.txt")
+        let job = makeManager(fs).paste([item("/src/a.txt"), item("/src/b.txt")], to: "/dst", move: false, via: cp.copier)
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty && job.goesThroughMac, "\(job.failures)")
+        #expect(cp.calls.map(\.source) == ["/src/a.txt", "/src/b.txt"] && cp.refusals == 0)
+        #expect(fs.content(at: "/dst/a.txt") == Data("aaaa".utf8) && fs.content(at: "/dst/b.txt") == Data("bb".utf8))
+        #expect(fs.calls(.read) == ["read /src/a.txt"])
+        #expect(await isClean(fs))
+    }
+
+    /// A server that shows a link to a folder as a folder: what is behind it is not the source's.
+    @Test func linkShownAsAFolderIsNotEntered() async throws {
+        for streamed in [false, true] {
+            let fs = makeServer(), cp = FakeCopier(fs)
+            fs.setRealpath("/src/site/css", "/elsewhere")
+            fs.setError(.rename, "/src/site", crossDevice)
+            let job = makeManager(fs).paste([item("/src/site", .directory)], to: "/dst", move: true, via: streamed ? nil : cp.copier)
+            #expect(await waitDone(job))
+            #expect(job.errors.last?.message == notRemoved("site"), "\(job.failures)")
+            #expect(names(fs, "/src/site") == ["css", "index.html"] && names(fs, "/src/site/css") == ["a.css"])
+            #expect(!fs.calls.contains("list /src/site/css"))
+            #expect(fs.calls(.delete).isEmpty && fs.calls(.remove).isEmpty)
+        }
+    }
+
+    // MARK: Leftovers
+
+    /// A script that still runs must not find its copy under the old name while it is emptied.
+    @Test func leftoverIsRenamedBeforeItIsEmptied() async throws {
+        let fs = makeServer(), cp = FakeCopier(fs)
+        cp.takes = .seconds(20)
+        let manager = makeManager(fs)
+        manager.leftoverPause = .milliseconds(1)
+        let job = manager.paste([item("/src/a.txt")], to: "/dst", move: false, via: cp.copier)
+        #expect(await waitUntil { names(fs, "/dst").count == 1 })
+        let old = "/dst/" + (try #require(names(fs, "/dst").first))
+        fs.disconnected = true
+        manager.connectionLost()
+        #expect(await waitDone(job))
+        #expect(await waitUntil { manager.leftovers.count == 1 })
+        fs.disconnected = false
+        fs.clearCalls()
+        // Under its new name it cannot be deleted for now.
+        fs.onCall = { fs, call in
+            if call.hasPrefix("rename \(old) -> ") {
+                fs.setError(.remove, String(call.dropFirst("rename \(old) -> ".count)), .other("busy"))
+            }
+        }
+        manager.connectionRestored()
+        #expect(await waitUntil { fs.calls(.remove).count + fs.calls(.delete).count >= 5 })
+        let renamed = try #require(fs.calls(.rename).first)
+        let new = String(renamed.dropFirst("rename \(old) -> ".count))
+        #expect(new.hasPrefix("/dst/.hostdeck-") && new != old)
+        #expect(!fs.calls.contains("remove \(old)") && !fs.calls.contains("delete \(old)"))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(manager.leftovers.count == 1 && names(fs, "/dst") == [RemotePath.lastName(new)])
+        fs.onCall = nil
+        fs.setError(.remove, new, nil)
+        manager.connectionRestored()
+        #expect(await waitUntil { names(fs, "/dst").isEmpty && manager.leftovers.isEmpty })
+    }
+
+    /// A move replaces `a.txt`; the connection goes at the rename that gives the new file its name.
+    private func replaceWithALostAnswer(renamed: Bool) async throws -> (FakeFileSystem, TransferManager, TransferJob) {
+        let fs = makeServer()
+        fs.setContent(Data("old".utf8), at: "/dst/a.txt")
+        fs.update("/src/a.txt") { $0.modified = Date(timeIntervalSince1970: 1_000_000) }
+        if renamed {
+            fs.loseAnswer(ofRenaming: "/src/a.txt")
+        } else {
+            fs.onCall = { fs, call in if call == "rename /src/a.txt -> /dst/a.txt" { fs.disconnected = true } }
+        }
+        let manager = makeManager(fs)
+        ConflictScript { _ in (.replace, false) }.install(on: manager)
+        let job = manager.paste([item("/src/a.txt")], to: "/dst", move: true, via: nil)
+        #expect(await waitDone(job))
+        #expect(job.state == .failed("Connection lost"))
+        fs.onCall = nil
+        return (fs, manager, job)
+    }
+
+    /// Somebody else's file under the old name is no proof that the new one is there.
+    @Test func setAsideFileIsKeptWhenSomethingElseTookItsName() async throws {
+        let (fs, manager, job) = try await replaceWithALostAnswer(renamed: false)
+        fs.setContent(Data("else".utf8), at: "/dst/a.txt")
+        fs.disconnected = false
+        manager.connectionRestored()
+        #expect(await waitUntil { manager.leftovers.isEmpty })
+        #expect(names(fs, "/dst") == ["a 2.txt", "a.txt"])
+        #expect(fs.content(at: "/dst/a 2.txt") == Data("old".utf8) && fs.content(at: "/dst/a.txt") == Data("else".utf8))
+        #expect(names(fs, "/src").contains("a.txt"))
+        #expect(job.failures.map(\.message) == ["The replaced file “a.txt” was kept as “a 2.txt”."])
+    }
+
+    @Test func setAsideFileGoesWhenTheNewOneHasItsName() async throws {
+        let (fs, manager, job) = try await replaceWithALostAnswer(renamed: true)
+        fs.disconnected = false
+        manager.connectionRestored()
+        #expect(await waitUntil { manager.leftovers.isEmpty })
+        #expect(names(fs, "/dst") == ["a.txt"] && fs.content(at: "/dst/a.txt") == Data("aaaa".utf8))
+        #expect(!names(fs, "/src").contains("a.txt") && job.failures.isEmpty)
+    }
+
+    /// Something takes the name between setting the old file aside and the rename. Also on a server
+    /// whose rename would replace it.
+    @Test(arguments: [false, true]) func nameTakenWhileReplacing(overwrites: Bool) async throws {
+        let fs = makeServer()
+        fs.renameOverwrites = overwrites
+        fs.setContent(Data("old".utf8), at: "/dst/a.txt")
+        fs.onCall = { fs, call in
+            guard call.hasPrefix("rename /dst/a.txt -> /dst/.hostdeck-") else { return }
+            Task.detached {  // once that is done
+                while fs.item(at: "/dst/a.txt") != nil { await Task.yield() }
+                fs.setContent(Data("else".utf8), at: "/dst/a.txt")
+            }
+        }
+        fs.setDelay(.stat, "/dst/a.txt", .milliseconds(100))
+        let manager = makeManager(fs)
+        let answers = Mutex<[ConflictDecision]>([.replace, .skip])
+        let script = ConflictScript { _ in (answers.withLock { $0.removeFirst() }, false) }
+        script.install(on: manager)
+        let job = manager.paste([item("/src/a.txt")], to: "/dst", move: true, via: nil)
+        #expect(await waitDone(job))
+        // The answer was about the old file: the new one is asked about.
+        #expect(script.questions.map(\.existingSize) == [3, 4])
+        #expect(fs.content(at: "/dst/a.txt") == Data("else".utf8) && fs.content(at: "/dst/a 2.txt") == Data("old".utf8))
+        #expect(names(fs, "/src").contains("a.txt"))
+        #expect(job.failures.map(\.message) == ["The replaced file “a.txt” was kept as “a 2.txt”."])
+    }
+
+    // MARK: "Replace" means the file that was asked about
+
+    /// Two names that the server takes for one: "Replace" for all must not let the second item replace
+    /// the first.
+    @Test func replaceForAllOnAServerThatIgnoresCase() async throws {
+        // The last pair: the old file is listed under the second item's name.
+        for (existing, move) in [("b.txt", true), ("b.txt", false), ("A.txt", true), ("A.txt", false), ("a.txt", true), ("a.txt", false)] {
+            let fs = FakeFileSystem(), cp = FakeCopier(fs)
+            fs.ignoresCase = true
+            for folder in ["/src", "/src/sub", "/dst"] { fs.setListing(folder, []) }
+            fs.setContent(Data("bb".utf8), at: "/src/b.txt")
+            fs.setContent(Data("first".utf8), at: "/src/A.txt")
+            fs.setContent(Data("second!".utf8), at: "/src/sub/a.txt")
+            fs.setContent(Data("old".utf8), at: "/dst/" + existing)
+            let manager = makeManager(fs)
+            let script = ConflictScript { question in question.existingSize == 3 ? (.replace, true) : (.keepBoth, false) }
+            script.install(on: manager)
+            let items = [item("/src/b.txt"), item("/src/A.txt"), item("/src/sub/a.txt")]
+            let job = manager.paste(items, to: "/dst", move: move, via: cp.copier)
+            #expect(await waitDone(job))
+            #expect(job.failures.isEmpty, "\(job.failures)")
+            #expect(fs.content(at: "/dst/A.txt") == Data("first".utf8))
+            #expect(fs.content(at: "/dst/a 2.txt") == Data("second!".utf8))
+            #expect(script.questions.map(\.name) == (existing == "a.txt" ? ["A.txt"] : [existing, "a.txt"]))
+        }
+    }
+
+    /// "Replace" for all was said before the file was there.
+    @Test func replaceForAllIsNotForAFileThatAppeared() async throws {
+        for move in [true, false] {
+            let fs = makeServer(), cp = FakeCopier(fs)
+            fs.setContent(Data("old".utf8), at: "/dst/a.txt")
+            fs.onCall = { fs, call in
+                if call == "stat /dst/a.txt" || call == "realpath /dst" { fs.setContent(Data("late".utf8), at: "/dst/b.txt") }
+            }
+            let manager = makeManager(fs)
+            let script = ConflictScript { question in question.name == "a.txt" ? (.replace, true) : (.skip, false) }
+            script.install(on: manager)
+            let job = manager.paste([item("/src/a.txt"), item("/src/b.txt")], to: "/dst", move: move, via: cp.copier)
+            #expect(await waitDone(job))
+            #expect(script.questions.map(\.name) == ["a.txt", "b.txt"])
+            #expect(fs.content(at: "/dst/b.txt") == Data("late".utf8) && names(fs, "/src").contains("b.txt"))
+            #expect(fs.content(at: "/dst/a.txt") == Data("aaaa".utf8))
+        }
+    }
+
+    /// Some SFTP servers replace the target of a rename.
+    @Test func targetIsLookedAtBeforeEveryRename() async throws {
+        for streamed in [false, true] {
+            let fs = makeServer()
+            fs.renameOverwrites = true
+            fs.onCall = { fs, call in if call == "realpath /dst" { fs.setContent(Data("late".utf8), at: "/dst/a.txt") } }
+            let manager = makeManager(fs), script = ConflictScript { _ in (.keepBoth, false) }
+            script.install(on: manager)
+            let job = manager.paste([item("/src/a.txt")], to: "/dst", move: !streamed, via: nil)
+            #expect(await waitDone(job))
+            #expect(job.failures.isEmpty && script.questions.count == 1)
+            #expect(fs.content(at: "/dst/a.txt") == Data("late".utf8) && fs.content(at: "/dst/a 2.txt") == Data("aaaa".utf8))
+        }
+    }
+
+    /// The name is taken anew each time: the item is given up, and no file is lost.
+    @Test func replaceIsNotTriedForEver() async throws {
+        let fs = makeServer()
+        fs.setContent(Data("old".utf8), at: "/dst/a.txt")
+        fs.onCall = { fs, call in
+            if call == "rename /src/a.txt -> /dst/a.txt" { fs.setContent(Data("else".utf8), at: "/dst/a.txt") }
+        }
+        let manager = makeManager(fs)
+        let script = ConflictScript { _ in (.replace, false) }
+        script.install(on: manager)
+        let job = manager.paste([item("/src/a.txt")], to: "/dst", move: true, via: nil)
+        let ended = await waitDone(job)
+        if !ended { job.cancel() }
+        #expect(ended && script.questions.count == 3)
+        #expect(job.errors.last?.message == "/dst/a.txt already exists.")
+        #expect(names(fs, "/src").contains("a.txt"))
+        #expect(names(fs, "/dst") == ["a 2.txt", "a 3.txt", "a 4.txt", "a.txt"])
+        #expect(fs.content(at: "/dst/a 2.txt") == Data("old".utf8))
+    }
+
+    // MARK: Smaller rules
+
+    /// Cancelled before the server was asked to rename (it waits for a connection): nothing moves,
+    /// and a file that was set aside for it comes back.
+    @Test func cancelBeforeTheRenameStopsTheMove() async throws {
+        for replacing in [false, true] {
+            let fs = makeServer()
+            if replacing { fs.setContent(Data("old".utf8), at: "/dst/a.txt") }
+            fs.setDelay(.rename, "/src/a.txt", .milliseconds(400))
+            let manager = makeManager(fs)
+            ConflictScript { _ in (.replace, false) }.install(on: manager)
+            let job = manager.paste([item("/src/a.txt")], to: "/dst", move: true, via: nil)
+            #expect(await waitUntil { fs.calls.contains("rename /src/a.txt -> /dst/a.txt") })
+            job.cancel()
+            #expect(await waitDone(job))
+            #expect(job.state == .cancelled)
+            #expect(names(fs, "/src").contains("a.txt"))
+            #expect(await isClean(fs))
+            #expect(names(fs, "/dst") == (replacing ? ["a.txt"] : []))
+            #expect(!replacing || fs.content(at: "/dst/a.txt") == Data("old".utf8))
+        }
+    }
+
+    /// A copy through this Mac that got another number of bytes than the file has says so.
+    @Test func shorterCopyIsReported() async throws {
+        for growsBack in [false, true] {
+            let fs = makeServer()
+            fs.update("/src/a.txt") { $0.size = 10 }
+            // The listing was old: the file has just the bytes that were read.
+            if growsBack { fs.onCall = { fs, call in if call == "read /src/a.txt" { fs.update("/src/a.txt") { $0.size = 4 } } } }
+            let job = makeManager(fs).paste([item("/src/a.txt")], to: "/dst", move: false, via: nil)
+            #expect(await waitDone(job))
+            #expect(names(fs, "/dst") == ["a.txt"])
+            #expect(job.failures.map(\.message)
+                    == (growsBack ? [] : ["The file changed while it was copied: the copy may be incomplete."]))
+        }
+    }
+
+    @Test func overallProgressLeavesPastesOut() async throws {
+        let fs = makeServer()
+        fs.setDelay(.read, "/src/a.txt", .milliseconds(200))
+        let manager = makeManager(fs)
+        let job = manager.paste([item("/src/a.txt")], to: "/dst", move: false, via: nil)
+        #expect(manager.activeCount == 1 && manager.overallProgress == nil)
+        #expect(await waitDone(job))
+    }
+
+    @Test func itemsInsideAPastedFolderGoWithIt() async throws {
+        let fs = makeServer(), cp = FakeCopier(fs)
+        let items = [item("/src/site/css/a.css"), item("/src/site", .directory), item("/src/site/css", .directory), item("/src/a.txt")]
+        let job = makeManager(fs).paste(items, to: "/dst", move: true, via: cp.copier)
+        #expect(job.title == "Moving 2 objects to /dst")
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty && job.fileCount == 2 && job.isComplete)
+        #expect(names(fs, "/dst") == ["a.txt", "site"] && names(fs, "/dst/site/css") == ["a.css"])
     }
 
     // MARK: Progress
@@ -860,7 +1218,7 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
         factory.fileSystem.setListing("/", [])
         await session.reconnect()
         try #require(session.state == .connected)
-        #expect(await waitUntil { factory.fileSystem.calls.contains("delete \(temporary)") })
+        #expect(await waitUntil { factory.fileSystem.calls(.rename).contains { $0.hasPrefix("rename \(temporary) -> ") } })
         #expect(await waitUntil { session.transfers.leftovers.isEmpty })
     }
 

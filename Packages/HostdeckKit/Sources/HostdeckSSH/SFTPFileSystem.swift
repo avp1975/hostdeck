@@ -117,7 +117,10 @@ public final class SFTPFileSystem: RemoteFileSystem {
         try Self.requireAbsolute(from)
         try Self.requireAbsolute(to)
         do {
-            try await withClient(action: .rename, path: from) { try await $0.rename(at: from, to: to) }
+            try await withClient(action: .rename, path: from) { client in
+                if Task.isCancelled { throw RemoteError.cancelled }  // while a client was opened
+                try await client.rename(at: from, to: to)
+            }
         } catch {
             if case .other = error, await exists(to) { throw .alreadyExists(path: to) }
             throw error
@@ -179,13 +182,18 @@ public final class SFTPFileSystem: RemoteFileSystem {
                 try await remove(child)
             }
         }
-        try await withClient(action: .delete, path: path) { try await $0.rmdir(at: path) }
+        try await removeEmptyFolder(path)
     }
 
     /// One file or symlink; a directory fails (SFTP REMOVE does not remove directories).
     public func remove(_ path: String) async throws(RemoteError) {
         try Self.requireAbsolute(path)
         try await withClient(action: .delete, path: path) { try await $0.remove(at: path) }
+    }
+
+    public func removeEmptyFolder(_ path: String) async throws(RemoteError) {
+        try Self.requireAbsolute(path)
+        try await withClient(action: .delete, path: path) { try await $0.rmdir(at: path) }
     }
 
     func exists(_ path: String) async -> Bool {

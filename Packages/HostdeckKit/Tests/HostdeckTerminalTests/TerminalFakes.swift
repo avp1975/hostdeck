@@ -54,6 +54,7 @@ final class StubFileSystem: RemoteFileSystem {
         throw .other("unused")
     }
     func remove(_ path: String) async throws(RemoteError) { throw .other("unused") }
+    func removeEmptyFolder(_ path: String) async throws(RemoteError) { throw .other("unused") }
 }
 
 final class StubConnection: RemoteConnection {

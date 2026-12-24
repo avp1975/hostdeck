@@ -46,8 +46,8 @@ struct FTPLease: Sendable {
 /// server refuses a new connection as one too many (`.tooManyConnections`) while others are open or still logging
 /// in, the limit drops to those for the rest of the pool's life and the lease waits for one of them; with none the
 /// refusal is thrown. A connection released as broken, or found dropped when it is about to be lent again, is closed
-/// instead. A user that holds one connection and needs a second at the same time says so (`holdingAnother`): with
-/// a limit of one it would wait for itself, so it gets `.tooManyConnections`. Idle connections are closed after `idleTimeout` (`nil`: never, for the navigation connection).
+/// instead. Who needs two at once asks for both (`leaseTwo`) and holds none while waiting. Idle connections are
+/// closed after `idleTimeout` (`nil`: never, for the navigation connection).
 actor FTPConnectionPool {
     private struct Entry {
         let id: Int
@@ -64,7 +64,6 @@ actor FTPConnectionPool {
     private struct Waiter {
         let id: Int
         let priority: FTPLeasePriority
-        let holdsAnother: Bool
         let continuation: CheckedContinuation<Handoff, Never>
     }
 
@@ -79,6 +78,8 @@ actor FTPConnectionPool {
     private var leaseIDs: [Int: Int] = [:]
     private var opening = 0
     private var waiters: [Waiter] = []
+    /// They wait for a change of `available`.
+    private var pairWaiters: [(id: Int, continuation: CheckedContinuation<Void, Never>)] = []
     private var nextID = 0
     private var closed = false
 
@@ -97,10 +98,46 @@ actor FTPConnectionPool {
 
     private var openCount: Int { idle.count + leased.count + opening }
 
+    /// How many connections could be lent out now.
+    private var available: Int { limit - leased.count - opening }
+
     /// Connections lent out and not yet released (tests).
     var leasedCount: Int { leased.count }
 
-    func lease(priority: FTPLeasePriority = .normal, holdingAnother: Bool = false) async throws(RemoteError) -> FTPLease {
+    func lease(priority: FTPLeasePriority = .normal) async throws(RemoteError) -> FTPLease {
+        while true {
+            if let lease = try await leaseNow() { return lease }
+            switch await wait(priority) {
+            case let .connection(entry): return makeLease(entry)
+            case .retry: continue
+            case let .failed(error): throw error
+            }
+        }
+    }
+
+    /// Two connections for one user; `.tooManyConnections` when the server allows only one. Nothing is held while
+    /// waiting, so single leases, also later ones, go first. One call at a time: two could keep taking one
+    /// connection each and giving it back.
+    func leaseTwo() async throws(RemoteError) -> (FTPLease, FTPLease) {
+        while true {
+            if limit < 2 { throw .tooManyConnections }
+            if available >= 2, let first = try await leaseNow() {
+                do throws(RemoteError) {
+                    if let second = try await leaseNow() { return (first, second) }
+                } catch {
+                    await first.release(broken: false)
+                    throw error
+                }
+                await first.release(broken: false)
+            }
+            if closed { throw .connectionLost }
+            if Task.isCancelled { throw .cancelled }
+            if available < 2, limit >= 2 { await waitForChange() }
+        }
+    }
+
+    /// A connection that is idle or may be opened; nil when one has to be waited for.
+    private func leaseNow() async throws(RemoteError) -> FTPLease? {
         while true {
             if closed { throw .connectionLost }
             if Task.isCancelled { throw .cancelled }
@@ -109,21 +146,14 @@ actor FTPConnectionPool {
                 leased[entry.id] = entry
                 guard await entry.control.isOpen, !closed else {
                     leased[entry.id] = nil
+                    noteChange()
                     await entry.control.close()
                     continue
                 }
                 return makeLease(entry)
             }
-            if openCount < limit {
-                if let entry = try await openOne() { return makeLease(entry) }
-                continue
-            }
-            if holdingAnother, limit == 1 { throw .tooManyConnections }
-            switch await wait(priority, holdsAnother: holdingAnother) {
-            case let .connection(entry): return makeLease(entry)
-            case .retry: continue
-            case let .failed(error): throw error
-            }
+            guard openCount < limit else { return nil }
+            if let entry = try await openOne() { return makeLease(entry) }
         }
     }
 
@@ -137,6 +167,7 @@ actor FTPConnectionPool {
             result = .failure(error)
         }
         opening -= 1
+        defer { noteChange() }
         switch result {
         case let .success(control):
             if closed {
@@ -152,7 +183,6 @@ actor FTPConnectionPool {
             let others = idle.count + leased.count + opening
             if error == .tooManyConnections, others > 0 {
                 limit = min(limit, others)
-                if limit == 1 { refuseSecondConnections() }
                 return nil
             }
             // Someone waiting for this opening tries for themselves.
@@ -168,14 +198,32 @@ actor FTPConnectionPool {
         return FTPLease(control: entry.control, id: leaseID, pool: self)
     }
 
-    /// Only one connection is left: whoever holds it cannot get another.
-    private func refuseSecondConnections() {
-        let refused = waiters.filter(\.holdsAnother)
-        waiters.removeAll(where: \.holdsAnother)
-        for waiter in refused { waiter.continuation.resume(returning: .failed(.tooManyConnections)) }
+    /// `leaseTwo` looks again.
+    private func noteChange() {
+        let waiting = pairWaiters
+        pairWaiters = []
+        for waiter in waiting { waiter.continuation.resume() }
     }
 
-    private func wait(_ priority: FTPLeasePriority, holdsAnother: Bool) async -> Handoff {
+    /// Returns at the next change, or when the task is cancelled.
+    private func waitForChange() async {
+        let id = nextID
+        nextID += 1
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { continuation.resume() } else { pairWaiters.append((id, continuation)) }
+            }
+        } onCancel: {
+            Task { await self.cancelPairWait(id) }
+        }
+    }
+
+    private func cancelPairWait(_ id: Int) {
+        guard let index = pairWaiters.firstIndex(where: { $0.id == id }) else { return }
+        pairWaiters.remove(at: index).continuation.resume()
+    }
+
+    private func wait(_ priority: FTPLeasePriority) async -> Handoff {
         let id = nextID
         nextID += 1
         return await withTaskCancellationHandler {
@@ -184,7 +232,7 @@ actor FTPConnectionPool {
                     continuation.resume(returning: .failed(.cancelled))
                     return
                 }
-                let waiter = Waiter(id: id, priority: priority, holdsAnother: holdsAnother, continuation: continuation)
+                let waiter = Waiter(id: id, priority: priority, continuation: continuation)
                 // Behind the other interactive waiters, ahead of every normal one.
                 if priority == .interactive, let firstNormal = waiters.firstIndex(where: { $0.priority == .normal }) {
                     waiters.insert(waiter, at: firstNormal)
@@ -211,6 +259,7 @@ actor FTPConnectionPool {
     }
 
     fileprivate func release(id leaseID: Int, broken: Bool) async {
+        defer { noteChange() }
         guard let entryID = leaseIDs.removeValue(forKey: leaseID), let entry = leased.removeValue(forKey: entryID) else {
             return
         }
@@ -264,6 +313,7 @@ actor FTPConnectionPool {
         let controls = idle.map(\.entry.control) + leased.values.map(\.control)
         idle = []
         while wakeOne(.failed(.connectionLost)) {}
+        noteChange()
         await withTaskGroup(of: Void.self) { group in
             for control in controls { group.addTask { await control.close() } }
         }

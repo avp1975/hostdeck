@@ -6,6 +6,8 @@ public enum TransferDirection: Sendable {
     case upload, download
     /// From one folder of the server to another (`TransferManager.paste`).
     case copy, move
+
+    public var isPaste: Bool { self == .copy || self == .move }
 }
 
 public enum ConflictDecision: Sendable {
@@ -221,6 +223,12 @@ public final class TransferJob: Identifiable {
         self.state = state
         finishedAt = now()
         task = nil
+    }
+
+    /// Adds to `failures` what turned out about the job's item `name`, also after its end.
+    func report(_ name: String, _ message: String) {
+        progress.fail(name, message)
+        publish()
     }
 
     /// Copies the counters into the observed properties (only what changed).

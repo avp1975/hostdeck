@@ -116,19 +116,18 @@ struct FTPConnectionPoolTests {
         await pool.close()
     }
 
-    /// Who holds the only connection the server allows would wait for itself.
+    /// The server allows only one connection: two at once never come.
     @Test func secondConnectionThatNeverComes() async throws {
         let refusing = FakeOpener(failures: [2: .tooManyConnections])
         let one = refusing.pool(max: 2)
-        let held = try await one.lease()
         for _ in 0..<2 {
-            await #expect(throws: RemoteError.tooManyConnections) { _ = try await one.lease(holdingAnother: true) }
+            await #expect(throws: RemoteError.tooManyConnections) { _ = try await one.leaseTwo() }
         }
         #expect(refusing.attempts == 2)
-        await held.release(broken: false)
+        #expect(await one.leasedCount == 0)
         await one.close()
 
-        // It waits for a second one that somebody else is opening, and that is refused.
+        // Somebody else is opening the second one, and that is refused.
         let slow = FakeOpener(failures: [2: .tooManyConnections], delays: [2: .milliseconds(150)])
         let pool = slow.pool(max: 2)
         let first = try await pool.lease()
@@ -137,21 +136,57 @@ struct FTPConnectionPoolTests {
             await lease.release(broken: false)
         }
         try await Task.sleep(for: .milliseconds(50))
-        await #expect(throws: RemoteError.tooManyConnections) { _ = try await pool.lease(holdingAnother: true) }
+        await #expect(throws: RemoteError.tooManyConnections) { _ = try await pool.leaseTwo() }
         await first.release(broken: false)
         try await other.value
         await pool.close()
     }
 
-    @Test func secondConnectionIsWaitedFor() async throws {
+    @Test func twoConnectionsAreWaitedFor() async throws {
         let pool = FakeOpener().pool(max: 2)
         let first = try await pool.lease(), other = try await pool.lease()
-        let second = Task { try await pool.lease(holdingAnother: true) }
+        let two = Task { try await pool.leaseTwo() }
         try await Task.sleep(for: .milliseconds(50))
         await other.release(broken: false)
-        #expect(number(try await second.value) == number(other))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await pool.leasedCount == 1)
+        await first.release(broken: true)  // a new one is opened in its place
+        let (a, b) = try await two.value
+        #expect(number(a) != number(b))
         #expect(await pool.leasedCount == 2)
-        await first.release(broken: false)
+        await a.release(broken: false)
+
+        let closing = Task { try await pool.leaseTwo() }
+        try await Task.sleep(for: .milliseconds(50))
+        await pool.close()
+        await #expect(throws: RemoteError.connectionLost) { _ = try await closing.value }
+        await b.release(broken: false)
+    }
+
+    /// Copying a file needs two connections. While only one is free, others may use that one.
+    @Test func copyWaitsWithoutHoldingAConnection() async throws {
+        let pool = FakeOpener().pool(max: 2)
+        let busy = try await pool.lease()
+        let fs = FTPFileSystem(pool: pool, user: "u", home: "/")
+        let copy = Task { _ = try await fs.openToCopy("/a", to: "/b", permissions: nil) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await pool.leasedCount == 1)
+        for _ in 0..<2 {
+            let short = try await pool.lease()
+            await short.release(broken: false)
+        }
+        await busy.release(broken: false)
+        // Both at once now (the fake opens no data connection).
+        await #expect(throws: RemoteError.other("not in this fake")) { try await copy.value }
+        #expect(await pool.leasedCount == 0)
+
+        let again = try await pool.lease()
+        let cancelled = Task { _ = try await fs.openToCopy("/a", to: "/b", permissions: nil) }
+        try await Task.sleep(for: .milliseconds(50))
+        cancelled.cancel()
+        await #expect(throws: RemoteError.cancelled) { try await cancelled.value }
+        await again.release(broken: false)
+        #expect(await pool.leasedCount == 0)
         await pool.close()
     }
 

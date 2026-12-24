@@ -180,7 +180,7 @@ final class ServerCopyTests {
                 echo 3 > outside/x; ln -s ../../outside src/ro/out
                 chmod 000 src/secret; chmod 500 outside src/ro/deep src/ro \(odd) closed
                 """)
-            guard case .failed(let missing) = try await copy("none", to: "b", at: place),
+            guard case .sourceMissing(let missing) = try await copy("none", to: "b", at: place),
                   case .failed(let secret) = try await copy("src", to: "dst", at: place)
             else {
                 Issue.record("the copies did not fail")

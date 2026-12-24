@@ -555,6 +555,7 @@ final class FakeShell: RemoteShell {
 /// Values by path. Two spellings of one path are different keys, unless `folds`.
 struct PathMap<Value>: ExpressibleByDictionaryLiteral {
     var folds = false
+    var foldsCase = false
     private var values: [ExactText: Value] = [:]
 
     init(dictionaryLiteral elements: (String, Value)...) {
@@ -562,7 +563,8 @@ struct PathMap<Value>: ExpressibleByDictionaryLiteral {
     }
 
     private func key(_ path: String) -> ExactText {
-        ExactText(folds ? path.precomposedStringWithCanonicalMapping : path)
+        let path = foldsCase ? path.lowercased() : path
+        return ExactText(folds ? path.precomposedStringWithCanonicalMapping : path)
     }
 
     subscript(path: String) -> Value? {
@@ -590,12 +592,15 @@ struct PathMap<Value>: ExpressibleByDictionaryLiteral {
 }
 
 final class FakeFileSystem: RemoteFileSystem {
-    enum Op: String, Sendable { case home, list, stat, realpath, mkdir, rename, delete, chmod, read, write, remove }
+    enum Op: String, Sendable { case home, list, stat, realpath, mkdir, rename, delete, chmod, read, write, remove, rmdir }
 
     private struct State {
         var home = "/home/tester"
         /// A server that takes both spellings of a name (composed, decomposed) for one, like a Mac.
         var foldsSpellings = false
+        var ignoresCase = false
+        var renameOverwrites = false
+        var losesAnswers: Set<String> = []
         var listings: PathMap<[RemoteItem]> = ["/home/tester": []]
         var realpaths: PathMap<String> = [:]
         var delays: [String: Duration] = [:]
@@ -621,7 +626,8 @@ final class FakeFileSystem: RemoteFileSystem {
 
         /// Whether two paths name one file here.
         var same: (String, String) -> Bool {
-            foldsSpellings ? { $0 == $1 } : { ExactText($0) == ExactText($1) }
+            if ignoresCase { return { $0.lowercased() == $1.lowercased() } }
+            return foldsSpellings ? { $0 == $1 } : { ExactText($0) == ExactText($1) }
         }
     }
 
@@ -652,6 +658,44 @@ final class FakeFileSystem: RemoteFileSystem {
                 $0.contents.folds = newValue
             }
         }
+    }
+
+    /// `a.txt` and `A.txt` are one file, listed by the name it was given. Set it before adding anything.
+    var ignoresCase: Bool {
+        get { state.withLock { $0.ignoresCase } }
+        set {
+            state.withLock {
+                $0.ignoresCase = newValue
+                $0.listings.foldsCase = newValue
+                $0.contents.foldsCase = newValue
+            }
+        }
+    }
+
+    /// `rename` replaces what is at the target, as some SFTP servers do.
+    var renameOverwrites: Bool {
+        get { state.withLock { $0.renameOverwrites } }
+        set { state.withLock { $0.renameOverwrites = newValue } }
+    }
+
+    /// The next rename of `path` is done, but the connection goes before the answer comes.
+    func loseAnswer(ofRenaming path: String) {
+        state.withLock { _ = $0.losesAnswers.insert(path) }
+    }
+
+    /// Changes what is listed at `path`.
+    func update(_ path: String, _ change: (inout RemoteItem) -> Void) {
+        state.withLock { s in
+            let same = s.same, parent = RemotePath.parent(path)
+            guard let i = s.listings[parent]?.firstIndex(where: { same($0.path, path) }), var item = s.listings[parent]?[i] else { return }
+            change(&item)
+            s.listings[parent]?[i] = item
+        }
+    }
+
+    /// What is at `path`, without a call.
+    func item(at path: String) -> RemoteItem? {
+        state.withLock { s in s.listings[RemotePath.parent(path)]?.first { s.same($0.path, path) } }
     }
 
     /// Contents of `path`; unknown paths list as `.notFound`.
@@ -764,9 +808,11 @@ final class FakeFileSystem: RemoteFileSystem {
 
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
         try await begin(.stat, path)
-        guard let item = state.withLock({ s in s.listings[RemotePath.parent(path)]?.first { s.same($0.path, path) } }) else {
+        guard var item = state.withLock({ s in s.listings[RemotePath.parent(path)]?.first { s.same($0.path, path) } }) else {
             throw .notFound(path: path)
         }
+        item.path = path
+        item.name = RemotePath.lastName(path)
         return item
     }
 
@@ -790,7 +836,7 @@ final class FakeFileSystem: RemoteFileSystem {
         }
     }
 
-    /// Like the real ones, never over something that is there.
+    /// Like the real ones, never over something that is there (unless `renameOverwrites`).
     func rename(_ from: String, to: String) async throws(RemoteError) {
         try await begin(.rename, from, log: "rename \(from) -> \(to)")
         try state.withLock { s throws(RemoteError) in
@@ -800,7 +846,10 @@ final class FakeFileSystem: RemoteFileSystem {
             }
             let same = s.same
             if !same(from, to), s.listings[RemotePath.parent(to)]?.contains(where: { same($0.path, to) }) == true {
-                throw .alreadyExists(path: to)
+                guard s.renameOverwrites else { throw .alreadyExists(path: to) }
+                s.listings[RemotePath.parent(to)]?.removeAll { same($0.path, to) }
+                _ = s.listings.removeTree(to)
+                _ = s.contents.removeTree(to)
             }
             s.listings[parent]?.removeAll { same($0.path, from) }
             item.path = to
@@ -808,6 +857,10 @@ final class FakeFileSystem: RemoteFileSystem {
             s.listings[RemotePath.parent(to), default: []].append(item)
             for (rest, items) in s.listings.removeTree(from) { s.listings[to + rest] = Self.moved(items, to: to + rest) }
             for (rest, data) in s.contents.removeTree(from) { s.contents[to + rest] = data }
+            if s.losesAnswers.remove(from) != nil {
+                s.disconnected = true
+                throw .connectionLost
+            }
         }
     }
 
@@ -1019,6 +1072,16 @@ final class FakeFileSystem: RemoteFileSystem {
             guard item != nil || s.contents[path] != nil else { throw .notFound(path: path) }
             s.contents[path] = nil
             let same = s.same
+            s.listings[RemotePath.parent(path)]?.removeAll { same($0.path, path) }
+        }
+    }
+
+    func removeEmptyFolder(_ path: String) async throws(RemoteError) {
+        try await begin(.rmdir, path)
+        try state.withLock { s throws(RemoteError) in
+            guard s.listings[path]?.isEmpty != false else { throw .other("SFTP error (\(path)): Failure.") }
+            let same = s.same
+            s.listings[path] = nil
             s.listings[RemotePath.parent(path)]?.removeAll { same($0.path, path) }
         }
     }

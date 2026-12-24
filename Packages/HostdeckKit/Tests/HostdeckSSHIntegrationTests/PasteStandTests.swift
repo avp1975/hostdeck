@@ -269,4 +269,43 @@ import Testing
             await second.close()
         }
     }
+
+    /// The connection goes while the server copies a folder, and is back before the script has noticed:
+    /// what is cleared away must not leave the rest to be given the copy's name.
+    @Test func lostWhileTheServerCopiesAFolder() async throws {
+        try await withPlace { place in
+            let source = place.base + "/src", target = place.base + "/dst"
+            // Very many small files: big ones may be cloned at once by the server's file system.
+            try await sh(place.helper, """
+                cd \(source); mkdir -p big/0; (cd big/0; seq 1 2000 | xargs touch)
+                for i in $(seq 1 60); do cp -Rl big/0 big/$i; done
+                """)
+            let second = try await connect()
+            let connections = Recorder<SSHConnection>()
+            connections.append(place.connection)
+            let manager = TransferManager(fileSystem: { () async throws(RemoteError) in
+                try await connections.all[connections.count - 1].transferFileSystem()
+            }, local: RealLocalFileSystem())
+            let job = manager.paste(try await items(place, source, "big"), to: target, move: false, via: copier(place.connection))
+            try await eventually { try await self.names(place, target).count == 1 }
+            try await Task.sleep(for: .milliseconds(300))
+            await place.connection.close()
+            manager.connectionLost()
+            #expect(await done(job))
+            #expect(job.state == .failed("Connection lost"))
+            connections.append(second)
+            manager.connectionRestored()
+            var seen: Set<String> = []
+            let end = ContinuousClock.now + .seconds(6)
+            while ContinuousClock.now < end {
+                seen.formUnion(try await names(place, target))
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(!seen.contains("big"), "\(seen)")
+            try await eventually { manager.leftovers.isEmpty }
+            #expect(try await names(place, target).isEmpty)
+            #expect(try await names(place, source) == ["big"])
+            await second.close()
+        }
+    }
 }

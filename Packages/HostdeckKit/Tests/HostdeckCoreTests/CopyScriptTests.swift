@@ -216,6 +216,54 @@ struct CopyScriptTests {
         }
     }
 
+    /// The connection is lost and back while the script still copies: what it has so far is taken away,
+    /// and it must not give the rest the name of the copy.
+    @Test func lostCopyIsNeverPublishedInPart() async throws {
+        try await withFolder { dir async throws in
+            try sh("mkdir -p src/a src/b dst", in: dir)
+            // Closed folders are the source's too: the leftover must go all the same.
+            let bin = try tools(["cp": """
+                mkdir "$4" "$4/a" "$4/b" "$4/closed"; rc=0; i=0
+                echo 1 > "$4/a/1"; echo 2 > "$4/a/2"; echo 3 > "$4/closed/3"; chmod 500 "$4/closed"
+                while [ $i -lt 150 ]; do echo x > "$4/b/$i" || rc=1; i=$((i + 1)); sleep 0.01; done
+                exit $rc
+                """], in: dir)
+            let fs = DiskFileSystem(), server = LocalCommands(tools: bin)
+            let running = Mutex<Task<ServerCopy.Outcome?, Never>?>(nil)
+            let copier = ServerCopier(copy: { (source, temporary, destination, replacing) async throws(RemoteError) in
+                let task = Task.detached {
+                    try? await ServerCopy.run(source: source, temporary: temporary, destination: destination,
+                                              replacingFile: replacing, on: server)
+                }
+                running.withLock { $0 = task }
+                while !fs.disconnected { try? await Task.sleep(for: .milliseconds(5)) }
+                throw .connectionLost
+            })
+            let target = dir.appendingPathComponent("dst")
+            try await loseConnection(copying: dir.path + "/src", to: target, fs, copier)
+            let outcome = await running.withLock { $0 }?.value
+            #expect(outcome != .done)
+            #expect(try names(target).isEmpty)
+        }
+    }
+
+    /// Drops the connection during the copy and cleans up once it is back, while the script still runs.
+    @MainActor
+    private func loseConnection(copying source: String, to target: URL, _ fs: DiskFileSystem, _ copier: ServerCopier) async throws {
+        let manager = TransferManager(fileSystem: { fs }, local: InMemoryLocalFileSystem(), maxParallelFiles: 3,
+                                      localPaths: LocalPathRegistry())
+        manager.leftoverPause = .milliseconds(300)
+        let job = manager.paste([RemoteItem(path: source, name: "src", kind: .directory)], to: target.path, move: false, via: copier)
+        #expect(await waitUntil { ((try? names(target)) ?? []).count == 1 })
+        try await Task.sleep(for: .milliseconds(300))
+        fs.disconnected = true
+        manager.connectionLost()
+        #expect(await waitDone(job))
+        fs.disconnected = false
+        manager.connectionRestored()
+        #expect(await waitUntil { manager.leftovers.isEmpty })
+    }
+
     // MARK: Failures
 
     private func failure(_ outcome: ServerCopy.Outcome) -> String? {
@@ -224,7 +272,7 @@ struct CopyScriptTests {
 
     @Test func missingSource() async throws {
         try await withFolder { dir async throws in
-            #expect(try await copy("none", to: "b", in: dir) == .failed("cp: \(dir.path)/none: No such file or directory"))
+            #expect(try await copy("none", to: "b", in: dir) == .sourceMissing("cp: \(dir.path)/none: No such file or directory"))
             #expect(try names(dir).isEmpty)
         }
     }
@@ -640,6 +688,77 @@ struct CopyScriptTests {
             guard ContinuousClock.now < deadline else { throw TookTooLong(what: what) }
             try await Task.sleep(for: .milliseconds(50))
         }
+    }
+}
+
+/// The files of this Mac as a server's, for the calls that cleaning up needs.
+private final class DiskFileSystem: RemoteFileSystem {
+    let user = "u"
+    private let state = Mutex(false)
+    var disconnected: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+
+    private func check(_ path: String, _ result: Int32) throws(RemoteError) {
+        if disconnected { throw .connectionLost }
+        guard result != 0 else { return }
+        switch errno {
+        case ENOENT: throw .notFound(path: path)
+        case EEXIST: throw .alreadyExists(path: path)
+        default: throw .other(String(cString: strerror(errno)))
+        }
+    }
+
+    func home() async throws(RemoteError) -> String { "/" }
+    func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
+        var info = Darwin.stat()
+        try check(path, lstat(path, &info))
+        let kind: RemoteItemKind = switch info.st_mode & S_IFMT {
+        case S_IFDIR: .directory
+        case S_IFLNK: .symlink(target: nil)
+        case S_IFREG: .file
+        default: .other
+        }
+        return RemoteItem(path: path, name: RemotePath.lastName(path), kind: kind, size: UInt64(info.st_size),
+                          modified: Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)),
+                          permissions: Permissions(mode: info.st_mode & 0o7777))
+    }
+    func list(_ path: String) async throws(RemoteError) -> [RemoteItem] {
+        try check(path, access(path, R_OK))
+        var items: [RemoteItem] = []
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] {
+            do throws(RemoteError) { items.append(try await stat(RemotePath.join(path, name))) } catch .notFound {}
+        }
+        return items
+    }
+    func realpath(_ path: String) async throws(RemoteError) -> String {
+        guard let real = Darwin.realpath(path, nil) else { throw .notFound(path: path) }
+        defer { free(real) }
+        return String(cString: real)
+    }
+    func mkdir(_ path: String) async throws(RemoteError) { try check(path, Darwin.mkdir(path, 0o755)) }
+    func rename(_ from: String, to: String) async throws(RemoteError) {
+        if disconnected { throw .connectionLost }
+        try check(from, renamex_np(from, to, UInt32(RENAME_EXCL)))
+    }
+    func remove(_ path: String) async throws(RemoteError) {
+        if disconnected { throw .connectionLost }
+        try check(path, unlink(path))
+    }
+    func removeEmptyFolder(_ path: String) async throws(RemoteError) {
+        if disconnected { throw .connectionLost }
+        try check(path, rmdir(path))
+    }
+    func delete(_ item: RemoteItem) async throws(RemoteError) {
+        guard item.kind == .directory else { return try await remove(item.path) }
+        for child in try await list(item.path) { try await delete(child) }
+        try await removeEmptyFolder(item.path)
+    }
+    func chmod(_ path: String, _ p: Permissions) async throws(RemoteError) { try check(path, Darwin.chmod(path, p.mode)) }
+    func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader { throw .other("unused") }
+    func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter {
+        throw .other("unused")
     }
 }
 

@@ -249,6 +249,8 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
     /// The canonical form of an absolute path (symlinks resolved); `.notFound` if it is missing.
     func realpath(_ path: String) async throws(RemoteError) -> String
     func mkdir(_ path: String) async throws(RemoteError)
+    /// `.cancelled` is thrown only before the server was asked to rename; from then on its answer is
+    /// waited for.
     func rename(_ from: String, to: String) async throws(RemoteError)
     /// Directories are removed recursively; a symlink is removed as a link.
     func delete(_ item: RemoteItem) async throws(RemoteError)
@@ -272,6 +274,8 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
                     permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter)
     /// Removes one file or symlink (not a directory), e.g. a partial upload.
     func remove(_ path: String) async throws(RemoteError)
+    /// Removes a folder with nothing in it; the server refuses any other.
+    func removeEmptyFolder(_ path: String) async throws(RemoteError)
 }
 
 extension RemoteFileSystem {

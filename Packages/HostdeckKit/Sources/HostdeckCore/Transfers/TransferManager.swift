@@ -38,8 +38,7 @@ public final class TransferManager {
     @ObservationIgnored private let local: LocalFileSystem
     @ObservationIgnored private let slots: TransferSlots
     @ObservationIgnored private let localPaths: LocalPathRegistry
-    /// Held while a paste opens a file to read and one to write: two pastes that each got one of
-    /// the server's last two connections would wait for each other for ever.
+    /// Held while a paste opens a file to read and one to write (`RemoteFileSystem.openToCopy`).
     @ObservationIgnored private let pairOpening = TransferSlots(1, small: 1)
     /// What pastes left on the server; kept until it could be removed.
     @ObservationIgnored private(set) var leftovers: [PasteLeftover] = []
@@ -72,9 +71,10 @@ public final class TransferManager {
     /// Jobs still preparing or running.
     public var activeCount: Int { jobs.count { $0.isActive } }
 
-    /// Bytes done over bytes planned for the active jobs; nil when none is active.
+    /// Bytes done over bytes planned for the active uploads and downloads; nil when none is active.
+    /// Pastes do not count: mostly the server does them, and how far it is it does not say.
     public var overallProgress: Double? {
-        let active = jobs.filter(\.isActive)
+        let active = jobs.filter { $0.isActive && !$0.direction.isPaste }
         guard !active.isEmpty else { return nil }
         let total = active.reduce(UInt64(0)) { $0 + $1.totalBytes }
         let done = active.reduce(UInt64(0)) { $0 + $1.doneBytes }
@@ -140,7 +140,7 @@ public final class TransferManager {
         for attempt in 0..<5 {
             if attempt > 0 { try? await Task.sleep(for: leftoverPause) }
             do throws(RemoteError) {
-                try await leftover.clear(on: try await fileSystem())
+                if let text = try await leftover.clear(on: try await fileSystem()) { leftover.job.report(leftover.name, text) }
                 return true
             } catch .connectionLost {
                 return false
@@ -221,6 +221,7 @@ public final class TransferManager {
     /// no commands for this account, and copies then go through this Mac.
     @discardableResult
     public func paste(_ items: [RemoteItem], to folder: String, move: Bool, via copier: ServerCopier?) -> TransferJob {
+        let items = PasteEngine.withoutNested(items)
         let title: String
         if items.count == 1 {
             title = move ? loc("Moving “\(items[0].name)”") : loc("Copying “\(items[0].name)”")
@@ -889,6 +890,8 @@ final class RemoteDestination: TransferDestination {
     private var unlistable: [ExactText: RemoteError] = [:]
     /// Names given to files of the job, by folder path.
     private var reserved: [ExactText: SpelledNames<ExistingItem>] = [:]
+    /// Those given with `landed`, in lower case.
+    private var landedNames: Set<String> = []
 
     init(fs: RemoteFileSystem, base: String, topName: String?, matching: NameMatching = .bytes) {
         self.fs = fs
@@ -1028,11 +1031,16 @@ final class RemoteDestination: TransferDestination {
     /// `name` in the base folder is now `item`, put there by this job.
     func landed(_ name: String, _ item: RemoteItem) {
         reserved[ExactText(base), default: SpelledNames()].add(name, ExistingItem(item))
+        landedNames.insert(name.lowercased())
     }
 
-    /// `item` turned out to be in the base folder, though the listing did not have it so.
-    func found(_ item: RemoteItem) {
-        listings[ExactText(base), default: SpelledNames()].set(RemotePath.lastName(item.path), item)
+    /// Whether this job put something there under `name`, in whatever case: the server may take
+    /// `a.txt` and `A.txt` for one file.
+    func hasLanded(_ name: String) -> Bool { landedNames.contains(name.lowercased()) }
+
+    /// `item` turned out to be at `name` in the base folder, though the listing did not have it so.
+    func found(_ name: String, _ item: RemoteItem) {
+        listings[ExactText(base), default: SpelledNames()].set(name, item)
     }
 
     func isTemporary(in folder: [String], _ name: String) -> Bool { false }

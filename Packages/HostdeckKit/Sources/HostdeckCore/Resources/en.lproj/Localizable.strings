@@ -97,6 +97,9 @@
 "“%@” was copied but could not be removed from its old place." = "“%@” was copied but could not be removed from its old place.";
 "Still in the old place: %@" = "Still in the old place: %@";
 "Not copied: links cannot be copied through this Mac." = "Not copied: links cannot be copied through this Mac.";
+"“%@” stays in its old place: the copy on the server is not the same." = "“%@” stays in its old place: the copy on the server is not the same.";
+"The replaced file “%@” was kept as “%@”." = "The replaced file “%@” was kept as “%@”.";
+"The file changed while it was copied: the copy may be incomplete." = "The file changed while it was copied: the copy may be incomplete.";
 "Valid" = "Valid";
 "Yesterday, %@" = "Yesterday, %@";
 "expired on %@" = "expired on %@";

@@ -97,6 +97,9 @@
 "“%@” was copied but could not be removed from its old place." = "«%@» скопійовано, але не вдалося видалити зі старого місця.";
 "Still in the old place: %@" = "На старому місці залишилося: %@";
 "Not copied: links cannot be copied through this Mac." = "Не скопійовано: посилання не можна копіювати через цей Mac.";
+"“%@” stays in its old place: the copy on the server is not the same." = "«%@» залишається на старому місці: копія на сервері відрізняється.";
+"The replaced file “%@” was kept as “%@”." = "Замінений файл «%1$@» збережено як «%2$@».";
+"The file changed while it was copied: the copy may be incomplete." = "Файл змінився під час копіювання: копія може бути неповною.";
 "Valid" = "Термін дії";
 "Yesterday, %@" = "Учора, %@";
 "expired on %@" = "термін дії сплив %@";
