@@ -232,6 +232,10 @@ public final class Session: Identifiable {
     @ObservationIgnored var connection: RemoteConnection?
     @ObservationIgnored var fileSystem: RemoteFileSystem?
     @ObservationIgnored private(set) var isClosed = false
+    /// The closed tab's last writes are running (`closeEditors`): its connection is still checked.
+    @ObservationIgnored private var isFinishingWrites = false
+    /// The tab was the selected one when it closed.
+    @ObservationIgnored public internal(set) var closedWhileSelected = false
     /// The secrets that last logged in (the target's and its jump servers'); RAM only, for
     /// reconnects during the tab's life.
     @ObservationIgnored private var rememberedSecrets: [CredentialKey: String] = [:]
@@ -761,7 +765,13 @@ public final class Session: Identifiable {
     }
 
     private func connectionDropped(_ id: Int) {
-        guard id == connectionID, !isClosed, let connection else { return }
+        guard id == connectionID, let connection else { return }
+        if isClosed {
+            // Nobody sees the tab any more; closing makes a write that waits for an answer fail,
+            // so that closing the tab ends.
+            if isFinishingWrites { Task { await connection.close() } }
+            return
+        }
         let needsAnswer = connection.signInNeededAnswer
         let wasConnected = state == .connected
         attempt += 1 // an attempt still opening the start folder stops here
@@ -830,7 +840,8 @@ public final class Session: Identifiable {
     /// `keepAliveInterval`, never two at once. `keepAliveMisses` misses in a row (`.timeout`
     /// without recent server traffic, `.connectionLost`; any other answer resets) count as a
     /// drop (`connectionDropped`, which closes the connection and schedules the automatic
-    /// attempt). The loop ends with the connection (drop, close, reconnect).
+    /// attempt). The loop ends with the connection (drop, close, reconnect); in a closed tab it
+    /// goes on until the last writes have ended.
     private func startKeepAlive(_ connection: RemoteConnection, connectionID id: Int) {
         keepAliveTask?.cancel()
         guard let manager else { return }
@@ -869,7 +880,7 @@ public final class Session: Identifiable {
     }
 
     private func isLive(_ id: Int) -> Bool {
-        id == connectionID && !isClosed && state == .connected && connection != nil
+        id == connectionID && (!isClosed || isFinishingWrites) && state == .connected && connection != nil
     }
 
     /// Tab closed: cancels pending work and auto attempts, closes the shell and connection.
@@ -884,8 +895,11 @@ public final class Session: Identifiable {
         connectTask = nil
         setSignInProgress(isAwaiting: false, message: nil)
         stopLoading()
-        // A copy's upload that is running ends first (never cut off), on the open connection.
+        // A copy's upload that is running ends first (never cut off), on the open connection,
+        // unless that connection turns out to be dead.
+        isFinishingWrites = true
         await closeEditors()
+        isFinishingWrites = false
         // Transfers stop and remove their partial files while the connection is still open.
         await transfers.cancelAll(waitingAtMost: Self.transferShutdownLimit)
         rememberedSecrets = [:]

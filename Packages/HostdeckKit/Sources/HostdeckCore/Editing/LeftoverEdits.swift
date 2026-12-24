@@ -48,24 +48,21 @@ public final class LeftoverEdits {
     @ObservationIgnored private var scanned = false
     /// Edits that have left the list because they were uploaded.
     @ObservationIgnored private var uploaded: Set<LeftoverEdit.ID> = []
-    /// The last upload to each file: uploads to one file run one after the other.
-    @ObservationIgnored private var uploads: [Target: Task<Outcome, Never>] = [:]
-
-    private struct Target: Hashable {
-        let server: UUID
-        let path: String
-    }
+    private let turns: FileWriteTurns
 
     /// How long an unedited copy is kept.
     private static let keptUnedited: TimeInterval = 7 * 24 * 60 * 60
 
     /// `root`: `ExternalEditing.cacheRoot`. `oldRoot`: where earlier versions kept the copies.
-    /// `trash` moves a file to the Trash.
-    public init(root: URL, oldRoot: URL?, local: LocalFileSystem, now: @escaping () -> Date = Date.init,
+    /// `turns`: shared with everything else that writes the servers' files
+    /// (`SessionManager.fileWriteTurns`). `trash` moves a file to the Trash.
+    public init(root: URL, oldRoot: URL?, local: LocalFileSystem, turns: FileWriteTurns = FileWriteTurns(),
+                now: @escaping () -> Date = Date.init,
                 trash: @escaping (URL) throws -> Void) {
         self.root = root
         self.oldRoot = oldRoot
         self.local = local
+        self.turns = turns
         self.now = now
         self.trash = trash
     }
@@ -121,7 +118,7 @@ public final class LeftoverEdits {
     /// Writes the copy over the server's file in place, on the server that `availability` gave.
     /// The copy itself stays on disk, unedited now: an app that still has it open may save into
     /// it again, and the next launch shows that. Cancelling the calling task does not cut the
-    /// write off.
+    /// write off. Another write to the same file ends first (`FileWriteTurns`).
     ///
     /// `replacing`: the item of `.conflict` the person agreed to overwrite. If the server's file
     /// has changed since, the answer is `.conflict` again.
@@ -132,14 +129,11 @@ public final class LeftoverEdits {
         guard edit.isUploadable else {
             return .failed(loc("\(edit.copy.path(percentEncoded: false)) is a folder."))
         }
-        let target = Target(server: record.serverID, path: record.targetPath)
-        let previous = uploads[target]
-        let task = Task { @MainActor [self] in
-            _ = await previous?.value
+        return await Task { @MainActor [self] in
+            let turn = await turns.take(server: record.serverID, path: record.targetPath)
+            defer { turns.end(turn) }
             return await send(edit.id, on: fs, replacing: replacing)
-        }
-        uploads[target] = task
-        return await task.value
+        }.value
     }
 
     private func index(_ id: LeftoverEdit.ID) -> Int? { edits.firstIndex { $0.id == id } }

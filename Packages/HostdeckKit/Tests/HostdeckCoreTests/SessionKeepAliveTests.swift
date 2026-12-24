@@ -161,6 +161,67 @@ import Testing
         withExtendedLifetime(manager) {}
     }
 
+    /// Writes a few bytes to `/a/x` through the tab; `.success` once they are written.
+    private func write(in session: Session) async throws -> Task<RemoteError?, Never> {
+        let fs = try await session.editingFileSystem()
+        return Task {
+            do throws(RemoteError) {
+                let writer = try await fs.openWrite("/a/x", mode: .overwrite, permissions: nil)
+                do throws(RemoteError) {
+                    try await writer.write(Data("new".utf8))
+                } catch {
+                    try? await writer.close()
+                    throw error
+                }
+                try await writer.close()
+                return nil
+            } catch {
+                return error
+            }
+        }
+    }
+
+    /// The server stops answering while a closed tab's last write runs: closing still ends.
+    @Test(.timeLimit(.minutes(1))) func closedTabWithADeadConnectionDoesNotWaitForItsWrite() async throws {
+        let factory = FakeConnectionFactory()
+        let (manager, session) = try await connected(
+            factory, autoReconnectDelay: .zero, keepAliveInterval: .milliseconds(50))
+        let connection = try #require(factory.lastConnection)
+        connection.transferFS = factory.fileSystem  // goes dead with the connection
+        factory.fileSystem.setDelay(.write, "/a/x", .seconds(3600))
+        let write = try await write(in: session)
+        session.finishBeforeClosing(write)
+        #expect(await waitUntil { factory.fileSystem.openWriters == 1 })
+
+        connection.keepAliveFailure = .timeout
+        await manager.close(session.id)
+        #expect(await write.value == .connectionLost)
+        #expect(connection.isClosed)
+        // Nothing of the closed tab comes back.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(factory.connectCount == 1)
+        #expect(manager.sessions.isEmpty)
+        #expect(session.terminalNotice == nil)
+    }
+
+    /// As long as the server answers, the write of a closed tab may take its time.
+    @Test func closedTabLetsASlowWriteEnd() async throws {
+        let factory = FakeConnectionFactory()
+        let (manager, session) = try await connected(factory, keepAliveInterval: .milliseconds(30))
+        let connection = try #require(factory.lastConnection)
+        connection.transferFS = factory.fileSystem
+        factory.fileSystem.setDelay(.write, "/a/x", .milliseconds(500))
+        let write = try await write(in: session)
+        session.finishBeforeClosing(write)
+        #expect(await waitUntil { factory.fileSystem.openWriters == 1 })
+
+        let before = connection.keepAliveCalls
+        await manager.close(session.id)
+        #expect(await write.value == nil)
+        #expect(connection.keepAliveCalls > before + 3)
+        #expect(factory.fileSystem.content(at: "/a/x") == Data("new".utf8))
+    }
+
     // MARK: Terminal after a reconnect
 
     @Test func terminalReopensAfterAutoReconnect() async throws {

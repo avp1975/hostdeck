@@ -923,10 +923,17 @@ final class FakeFileSystem: RemoteFileSystem {
         }
     }
 
-    /// Waits the `.read`/`.write` delay of `path`; cancellation → `.cancelled`.
+    /// Waits the `.read`/`.write` delay of `path`; cancellation → `.cancelled`, a connection that
+    /// goes meanwhile (`disconnected`) → `.connectionLost`.
     fileprivate func chunkDelay(_ op: Op, _ path: String) async throws(RemoteError) {
         let delay = state.withLock { $0.delays[Self.key(op, path)] }
-        try await fakeDelay(delay)
+        if let delay {
+            let end = ContinuousClock.now + delay
+            while case let left = end - ContinuousClock.now, left > .zero {
+                if disconnected { throw .connectionLost }
+                try await fakeDelay(min(left, .milliseconds(20)))
+            }
+        }
         if Task.isCancelled { throw .cancelled }
     }
 

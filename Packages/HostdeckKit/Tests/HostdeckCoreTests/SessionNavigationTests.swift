@@ -210,7 +210,7 @@ import Testing
         let session = try #require(manager.sessions.first)
 
         try await session.showFolder("/var/www")
-        await connecting.value
+        _ = await connecting.value
 
         #expect(session.state == .connected)
         #expect(session.path == "/var/www")
@@ -256,7 +256,7 @@ import Testing
         let session = try #require(manager.sessions.first)
 
         try await session.showFolder("/gone")
-        await connecting.value
+        _ = await connecting.value
 
         #expect(session.state == .connected)
         #expect(session.path == "/srv")
@@ -275,7 +275,7 @@ import Testing
         let session = try #require(manager.sessions.first)
 
         try await session.showFolder("/var/www")
-        await connecting.value
+        _ = await connecting.value
 
         #expect(session.path == "/var/www")
         #expect(session.startFolderNotice == nil)
@@ -296,7 +296,7 @@ import Testing
         #expect(await waitUntil { session.loadingPath == "/var/www" })
 
         factory.lastConnection?.simulateDisconnect()
-        await connecting.value
+        _ = await connecting.value
         try #require(session.state == .disconnected)
         fs.setDelay(.list, "/var/www", nil)
         await session.reconnect()

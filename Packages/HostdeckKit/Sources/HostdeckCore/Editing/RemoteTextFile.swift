@@ -174,6 +174,11 @@ public final class RemoteTextFile {
         guard session.state == .connected else { throw .remote(.saveNeedsConnection) }
         isSaving = true
         defer { isSaving = false }
+        // Another writer of the same file ends first. `force` was not about what it left, so the
+        // file is checked then.
+        let turns = session.manager?.fileWriteTurns
+        let turn = await turns?.take(server: session.server.id, path: targetPath)
+        defer { if let turn { turns?.end(turn) } }
 
         let fs: RemoteFileSystem
         do {
@@ -181,7 +186,7 @@ public final class RemoteTextFile {
         } catch {
             throw .remote(error == .connectionLost ? .saveNeedsConnection : error)
         }
-        if !force {
+        if !force || turn?.waited == true {
             let current: RemoteItem
             do { current = try await fs.stat(targetPath) } catch { throw .remote(error) }
             guard snapshot.matches(current) else { throw .changedOnServer(current: current) }

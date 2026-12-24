@@ -83,8 +83,10 @@ extension AppModel {
         NSApp.requestUserAttention(.informationalRequest)
         let task = Task { [weak self] in
             let overwrite = await prompts.askOverwrite(question, server: server)
-            if !Task.isCancelled { await edit.resolveConflict(overwrite: overwrite) }
+            guard !Task.isCancelled else { return }  // withdrawn
+            // Before the answer is carried out: it can lead to another question about this file.
             self?.editorQuestions[key] = nil
+            await edit.resolveConflict(overwrite: overwrite)
         }
         editorQuestions[key] = (session.id, task)
     }
@@ -198,10 +200,11 @@ extension AppModel {
     }
 
     /// Quitting: every tab's copies are closed (a running upload ends first) and removed. A
-    /// running upload of an edit left by an earlier run ends too, also when its tab was closed.
+    /// running upload of an edit left by an earlier run ends too, also when its tab was closed;
+    /// no other one starts by now (`isQuitting`).
     func closeAllExternalEditors() async {
         withdrawEditorQuestions(in: nil)
         for session in manager.sessions { await session.closeEditors() }
-        for upload in leftoverUploads.values where upload.isWriting { await upload.task.value }
+        while let upload = leftoverUploads.values.first(where: \.isWriting) { await upload.task.value }
     }
 }

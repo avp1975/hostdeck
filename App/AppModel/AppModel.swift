@@ -67,11 +67,11 @@ final class AppModel {
     @ObservationIgnored var quitUploadHold: [EditSession] = []
     /// Edits of files opened in other apps that an earlier run did not upload (see
     /// `AppModel+LeftoverEdits`).
-    let leftoverEdits = LeftoverEdits(
-        root: AppModel.externalEditRoot, oldRoot: AppModel.legacyExternalEditRoot, local: RealLocalFileSystem(),
-        trash: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) })
+    let leftoverEdits: LeftoverEdits
     /// Those being uploaded, from the click until it is over.
     var leftoverUploads: [LeftoverEdit.ID: LeftoverUpload] = [:]
+    /// The app is about to quit, or asks whether to: no upload of such an edit starts.
+    @ObservationIgnored var isQuitting = false
     /// A short non-modal message shown at the bottom of the tab; it hides itself.
     var hint: String?
     var hintSystemImage = "doc.on.clipboard"
@@ -169,6 +169,10 @@ final class AppModel {
         self.certificates = certificates
         self.catalog = catalog
         self.manager = manager
+        leftoverEdits = LeftoverEdits(
+            root: Self.externalEditRoot, oldRoot: Self.legacyExternalEditRoot, local: RealLocalFileSystem(),
+            turns: manager.fileWriteTurns,
+            trash: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) })
         self.alert = alert
         manager.agentSocketPath = { [preferences] in
             preferences.sshAgent.socketPath(
@@ -371,7 +375,8 @@ final class AppModel {
     /// Without `forceNew`, an open tab is reused only if it has exactly this server's data;
     /// a tab opened before the server was edited is left alone and a new one is opened.
     /// A cancelled prompt or a rejected host key or certificate removes the new tab; then a user
-    /// who started on the connect screen goes back there instead of landing on some other tab.
+    /// who started on the connect screen goes back there instead of landing on some other tab,
+    /// unless they have gone to another tab meanwhile.
     /// `initialPassword`: quick connect's password from the address, for this tab only.
     /// `startFolder`: a new tab opens this folder in place of the server's start folder.
     /// The task ends with the first attempt of a new tab and gives the server's tab, if it is open.
@@ -383,8 +388,8 @@ final class AppModel {
         return Task {
             let opened = await open(
                 server, forceNew: forceNew, initialPassword: initialPassword, startFolder: startFolder)
-            if fromConnectScreen, opened == nil { showingConnect = true }
-            return opened
+            if fromConnectScreen, opened.closedWhileShown { showingConnect = true }
+            return opened.tab
         }
     }
 
@@ -394,32 +399,34 @@ final class AppModel {
         let fromConnectScreen = shownSession == nil
         showingConnect = false
         Task {
-            var opened = false
+            var opened = false, closedWhileShown = false
             for server in servers {
-                if await open(server, forceNew: false) != nil { opened = true }
+                let result = await open(server, forceNew: false)
+                if result.tab != nil { opened = true }
+                closedWhileShown = result.closedWhileShown
             }
-            if fromConnectScreen, !opened { showingConnect = true }
+            if fromConnectScreen, !opened, closedWhileShown { showingConnect = true }
         }
     }
 
     /// Selects a tab with exactly `server` (unless `forceNew`) or opens a new one.
-    /// Returns its tab if one is open afterwards.
+    /// Returns that very tab, if it is still open afterwards, or whether it went away while it
+    /// was the selected one.
     private func open(_ server: Server, forceNew: Bool, initialPassword: String? = nil,
-                      startFolder: String? = nil) async -> Session? {
+                      startFolder: String? = nil) async -> (tab: Session?, closedWhileShown: Bool) {
         if !forceNew, let same = manager.sessions.first(where: { $0.server.sameConnection(as: server) }) {
             manager.selectedID = same.id
-            return same
+            return (same, false)
         }
-        let before = Set(manager.sessions.map(\.id))
-        await manager.connect(server, forceNew: true, initialPassword: initialPassword, startFolder: startFolder)
-        // Tabs of other servers may have been opened meanwhile.
-        let opened = manager.sessions.first { !before.contains($0.id) && $0.server.id == server.id }
+        let opened = await manager.connect(
+            server, forceNew: true, initialPassword: initialPassword, startFolder: startFolder)
+        guard manager.session(opened.id) != nil else { return (nil, opened.closedWhileSelected) }
         // Only a connection the user started counts (not an automatic reconnect), and only for
         // saved servers: a quick connect has a new id every time.
-        if let opened, opened.state == .connected, catalog?.tree.server(server.id) != nil {
+        if opened.state == .connected, catalog?.tree.server(server.id) != nil {
             recentServers.record(server.id)
         }
-        return opened
+        return (opened, false)
     }
 
     /// Quick connect from the search field: a server that is not saved anywhere, SFTP unless the
@@ -492,7 +499,7 @@ final class AppModel {
             if let index, let added = manager.sessions.firstIndex(where: { !before.contains($0.id) }), added != index {
                 manager.move(from: IndexSet(integer: added), to: index)
             }
-            await connecting.value
+            _ = await connecting.value
         }
     }
 

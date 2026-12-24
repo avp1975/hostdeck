@@ -568,7 +568,7 @@ import Testing
         let session = try #require(stand.manager.sessions.first)
         await stand.manager.close(session.id)
         #expect(await eventually { withdrawn })
-        await connecting.value
+        _ = await connecting.value
         #expect(stand.factory.connections.isEmpty)
         #expect(stand.manager.sessions.isEmpty)
         #expect(!session.isAwaitingConfirmation)

@@ -414,6 +414,108 @@ final class ManualFileWatcher: FileWatcher {
         #expect(s.session.editSessions.isEmpty)
     }
 
+    /// An edit of `a.txt` left by an earlier run, of the text the server has now.
+    private func leftover(_ text: String, _ s: Stand) async throws -> (LeftoverEdits, LeftoverEdit) {
+        let copyFolder = cacheRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        s.local.addDirectory(copyFolder.path(percentEncoded: false))
+        save(text, at: copyFolder.appendingPathComponent("a.txt", isDirectory: false), in: s.local)
+        let server = s.session.server
+        try EditRecord(
+            serverID: server.id, serverName: server.displayName, address: server.address, proto: server.proto,
+            path: path, targetPath: path, name: "a.txt", size: s.item.size, modified: s.item.modified,
+            hash: Data(SHA256.hash(data: Data("hello\n".utf8))), opened: openedAt, writeStarted: false
+        ).write(to: EditRecord.url(forCopyFolder: copyFolder), local: s.local)
+        let found = LeftoverEdits(root: cacheRoot, oldRoot: nil, local: s.local, turns: s.manager.fileWriteTurns, trash: { _ in })
+        await found.scan()
+        return (found, try #require(found.edits.first))
+    }
+
+    /// A save waits while an edit of an earlier run is written, then asks: the file is another one.
+    /// Closing the tab meanwhile ends too.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func saveWaitsForALeftoverUpload(_ closesTab: Bool) async throws {
+        let s = try await stand()
+        let (found, old) = try await leftover("from the earlier run\n", s)
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[path])
+        let url = try #require(edit.localURL)
+        s.fs.setDelay(.write, path, .milliseconds(300))
+
+        let fs = try await s.session.editingFileSystem()
+        let upload = Task { await found.upload(old, on: fs) }
+        s.session.finishBeforeClosing(upload)
+        #expect(await waitUntil { s.fs.openWriters == 1 })
+        save("mine\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { edit.isBusy })
+        if closesTab {
+            await s.manager.close(s.session.id)
+        } else {
+            #expect(await waitUntil { isConflict(edit.state) })
+        }
+        #expect(await upload.value == .done)
+        #expect(s.fs.peakOpenWriters == 1)
+        #expect(s.fs.content(at: path) == Data("from the earlier run\n".utf8))
+        edit.stop()
+    }
+
+    /// The person agreed to overwrite another version than the one a leftover upload has just left.
+    @Test func overwriteAfterALeftoverUploadAsksAgain() async throws {
+        let s = try await stand()
+        let (found, old) = try await leftover("from the earlier run\n", s)
+        let edit = editSession(s)
+        let url = try await edit.start()
+        changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(60) }
+        save("mine\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) })
+        guard case .conflict(let theirs) = await found.upload(old, on: s.fs) else {
+            Issue.record("no question")
+            return
+        }
+
+        s.fs.setDelay(.write, path, .milliseconds(300))
+        let upload = Task { await found.upload(old, on: s.fs, replacing: theirs) }
+        #expect(await waitUntil { s.fs.openWriters == 1 })
+        await edit.resolveConflict(overwrite: true)
+        #expect(isConflict(edit.state))
+        #expect(await upload.value == .done)
+        await edit.resolveConflict(overwrite: true)
+        #expect(isUploaded(edit.state))
+        #expect(s.fs.content(at: path) == Data("mine\n".utf8))
+        #expect(s.fs.peakOpenWriters == 1)
+        edit.stop()
+    }
+
+    @Test(arguments: [false, true])
+    func editorSaveWaitsForALeftoverUpload(_ force: Bool) async throws {
+        let s = try await stand()
+        let (found, old) = try await leftover("from the earlier run\n", s)
+        let file = try await RemoteTextFile.open(s.item, in: s.session)
+        s.fs.setDelay(.write, path, .milliseconds(300))
+        let upload = Task { await found.upload(old, on: s.fs) }
+        #expect(await waitUntil { s.fs.openWriters == 1 })
+        do {
+            try await file.save(text: "mine\n", force: force)
+            Issue.record("written over the upload")
+        } catch {
+            guard case .changedOnServer = error else {
+                Issue.record("\(error)")
+                return
+            }
+        }
+        #expect(await upload.value == .done)
+        #expect(s.fs.content(at: path) == Data("from the earlier run\n".utf8))
+        // The other way round: the upload waits for the editor.
+        let save = Task { try? await file.save(text: "mine\n", force: true) }
+        #expect(await waitUntil { s.fs.openWriters == 1 })
+        #expect(await found.upload(old, on: s.fs) == .done)  // uploaded before: nothing to do
+        await save.value
+        #expect(s.fs.content(at: path) == Data("mine\n".utf8))
+        #expect(s.fs.peakOpenWriters == 1)
+    }
+
     /// So does a write from outside the tab's own edits; the tab itself goes at once.
     @Test func closingTabWaitsForAWriteFromOutside() async throws {
         let s = try await stand()

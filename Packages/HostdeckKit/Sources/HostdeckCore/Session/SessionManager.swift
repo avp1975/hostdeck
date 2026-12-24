@@ -51,6 +51,8 @@ public final class SessionManager {
     @ObservationIgnored var localFileSystem: LocalFileSystem = RealLocalFileSystem()
     /// «Open With…» (copies, watcher, opening in an app, notices); set by the app.
     @ObservationIgnored public var externalEditing: ExternalEditing?
+    /// One writer at a time at each of the servers' files, whichever tab it writes through.
+    public let fileWriteTurns = FileWriteTurns()
     /// Whether tabs opened from now on list hidden files; set by the app from its settings.
     @ObservationIgnored public var showHiddenByDefault = false
     /// Parallel-file limit given to the transfers of each new session.
@@ -129,11 +131,15 @@ public final class SessionManager {
     /// `startFolder` (absolute): the new tab opens it in place of the server's start folder
     /// (as `Session.showFolder` does), the server itself unchanged; an existing tab that is
     /// only selected is left where it is.
+    ///
+    /// Returns the tab it opened (or only selected), also when that tab is closed by now:
+    /// `session(_:)` tells, and `Session.closedWhileSelected`.
+    @discardableResult
     public func connect(_ server: Server, forceNew: Bool, initialPassword: String? = nil,
-                        startFolder: String? = nil) async {
+                        startFolder: String? = nil) async -> Session {
         if !forceNew, let existing = sessions.first(where: { $0.server.id == server.id }) {
             selectedID = existing.id
-            return
+            return existing
         }
         let previous = selectedID
         let session = Session(server: server, manager: self, initialSecret: initialPassword)
@@ -146,13 +152,11 @@ public final class SessionManager {
         switch await session.runConnect(interactive: true) {
         case .cancelled, .failed(.hostKeyRejected), .failed(.certificateRejected),
              .failed(.jumpFailed(_, _, .hostKeyRejected)):
-            await close(session.id)
-            if let previous, self.session(previous) != nil, selectedID != previous {
-                selectedID = previous
-            }
+            await close(session.id, selecting: previous)
         case .connected, .failed, .superseded:
             break
         }
+        return session
     }
 
     /// One after another, so prompts never overlap.
@@ -165,11 +169,22 @@ public final class SessionManager {
     /// Closes the tab: pending work and auto-reconnect are cancelled, the shell and
     /// connection closed. If it was selected, the next tab (else the previous) is selected.
     public func close(_ id: UUID) async {
+        await close(id, selecting: nil)
+    }
+
+    /// `preferred`: the tab to select in place of the neighbour, if it is open. A tab that is not
+    /// selected (any more) leaves the selection alone.
+    private func close(_ id: UUID, selecting preferred: UUID?) async {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         let session = sessions.remove(at: index)
         dropUnusedDoubts()
         if selectedID == id {
-            selectedID = sessions.isEmpty ? nil : sessions[min(index, sessions.count - 1)].id
+            session.closedWhileSelected = true
+            if let preferred, self.session(preferred) != nil {
+                selectedID = preferred
+            } else {
+                selectedID = sessions.isEmpty ? nil : sessions[min(index, sessions.count - 1)].id
+            }
         }
         await session.shutdown()
     }

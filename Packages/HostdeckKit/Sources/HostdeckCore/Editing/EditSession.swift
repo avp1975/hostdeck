@@ -52,6 +52,8 @@ public enum ExternalEditorEvent {
 ///   `connectionRestored()` after a reconnect and the copy is uploaded then.
 /// - A record beside the copy's folder says where the copy came from (`EditRecord`); it is
 ///   removed with the copy. Failing to write it stops nothing.
+/// - Another writer of the same file ends first (`FileWriteTurns`); then the server's file is
+///   checked, also after «Overwrite», which was not about what that writer left.
 /// - Checks, uploads and refreshes run one at a time; changes during an upload lead to one more
 ///   check after it.
 @MainActor @Observable
@@ -408,6 +410,11 @@ public final class EditSession: Identifiable {
             return
         }
 
+        let turns = session.manager?.fileWriteTurns
+        let turn = await turns?.take(server: session.server.id, path: targetPath)
+        defer { if let turn { turns?.end(turn) } }
+        guard !stopped else { return }
+
         let fs: RemoteFileSystem
         do {
             fs = try await session.editingFileSystem()
@@ -416,7 +423,7 @@ public final class EditSession: Identifiable {
             return
         }
         setState(.uploading)
-        if !force {
+        if !force || turn?.waited == true {
             let current: RemoteItem
             do {
                 current = try await fs.stat(targetPath)

@@ -88,7 +88,7 @@ extension AppModel {
     /// tab and uploads the edit once it is connected. The edit stays in the list unless it was
     /// uploaded. One upload of an edit at a time.
     func uploadLeftover(_ edit: LeftoverEdit) {
-        guard uploadUnavailableReason(edit) == nil,
+        guard !isQuitting, uploadUnavailableReason(edit) == nil,
               case .available(let server) = leftoverEdits.availability(edit, in: tree) else { return }
         closeLeftoverEdits()
         let task = Task {
@@ -99,18 +99,21 @@ extension AppModel {
     }
 
     /// Its task is cancelled when the tab closes or the app quits (`cancelLeftoverUploads`):
-    /// nothing is asked or started from then on, but a write already running ends first.
+    /// nothing is asked, started or shown from then on, but a write already running ends first.
     private func runLeftoverUpload(_ edit: LeftoverEdit, on server: Server) async {
         let openBefore = Set(manager.sessions.map(\.id))
         guard let session = await connect(server, forceNew: false).value, manager.session(session.id) != nil,
-              !Task.isCancelled else { return }
+              // The edit goes only to the server it was offered for.
+              session.server.sameConnection(as: server), !Task.isCancelled else { return }
         leftoverUploads[edit.id]?.sessionID = session.id
         guard await isConnected(session, justOpened: !openBefore.contains(session.id)) else { return }
 
         let name = FileBrowserController.displayName(edit.name)
         var replacing: RemoteItem?
         while true {
-            switch await writeLeftover(edit, in: session, replacing: replacing) {
+            let outcome = await writeLeftover(edit, in: session, replacing: replacing)
+            guard !Task.isCancelled else { return }
+            switch outcome {
             case .done:
                 if let path = edit.record?.path { session.noteRemoteChange(in: RemotePath.parent(path)) }
                 showHint(String(localized: "“\(name)” was uploaded to the server"), systemImage: "checkmark.circle")
@@ -135,9 +138,9 @@ extension AppModel {
         do {
             fs = try await session.editingFileSystem()
         } catch {
-            return Task.isCancelled ? nil : .failed(error.userMessage)
+            return .failed(error.userMessage)
         }
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, !isQuitting else { return nil }
         let write = Task { [leftoverEdits] in await leftoverEdits.upload(edit, on: fs, replacing: replacing) }
         session.finishBeforeClosing(write)
         leftoverUploads[edit.id]?.isWriting = true
@@ -159,7 +162,8 @@ extension AppModel {
 
     /// Waits until the tab is connected; false when it does not connect or was closed. A tab
     /// that was already open and is down reconnects once, as with "Reconnect"; one opened just
-    /// now has had its attempt, and shows how it ended.
+    /// now has had its attempt, and shows how it ended. A tab whose server was edited or deleted
+    /// meanwhile does not reconnect with the old data (as in `reconnect(_:)`).
     private func isConnected(_ session: Session, justOpened: Bool) async -> Bool {
         var mayReconnect = !justOpened
         while manager.session(session.id) != nil, !Task.isCancelled {
@@ -171,7 +175,7 @@ extension AppModel {
                 // An attempt the person made elsewhere: its error is on screen.
                 if case .failed = session.state { return false }
             case .failed, .disconnected:
-                guard mayReconnect else { return false }
+                guard mayReconnect, case .current = freshness(of: session) else { return false }
                 mayReconnect = false
                 await session.reconnect()
             }

@@ -139,7 +139,7 @@ import Testing
         #expect(await waitUntil { manager.sessions.count == 1 })
         #expect(manager.sessions[0].state == .connecting)
         #expect(manager.selectedID == manager.sessions[0].id)
-        await task.value
+        _ = await task.value
         #expect(manager.sessions[0].state == .connected)
     }
 
@@ -150,7 +150,7 @@ import Testing
         let task = Task { await manager.connect(keyServer(), forceNew: false) }
         #expect(await waitUntil { manager.sessions.count == 1 })
         await manager.close(manager.sessions[0].id)
-        await task.value
+        _ = await task.value
         #expect(manager.sessions.isEmpty)
         #expect(factory.connections.isEmpty)
     }
@@ -228,6 +228,43 @@ import Testing
         await manager.connect(server, forceNew: false)
         #expect(manager.sessions.map(\.server) == [first])
         #expect(manager.selectedID == kept)
+    }
+
+    /// Two tabs of one saved server (edited in between, say) are told apart.
+    @Test func connectReturnsItsOwnTab() async throws {
+        let factory = FakeConnectionFactory()
+        let manager = makeManager(factory)
+        let first = passwordServer()
+        var edited = first
+        edited.host = "other.example"
+        edited.auth = .keyFile(path: "/keys/id_ed25519")
+        var second: Session?
+        manager.askSecret = { _ in
+            second = await manager.connect(edited, forceNew: true)
+            return nil
+        }
+
+        let returned = await manager.connect(first, forceNew: true)
+        let other = try #require(second)
+        #expect(returned !== other)
+        #expect(returned.server == first)
+        #expect(manager.session(returned.id) == nil)
+        #expect(manager.sessions.map(\.id) == [other.id])
+        // The person is on the second tab by now and stays there.
+        #expect(!returned.closedWhileSelected)
+        #expect(manager.selectedID == other.id)
+        #expect(await manager.connect(edited, forceNew: false) === other)
+    }
+
+    @Test func cancelledSignInGoesBackToThePreviousTab() async throws {
+        let factory = FakeConnectionFactory()
+        let manager = makeManager(factory)
+        let previous = await manager.connect(keyServer("a"), forceNew: true)
+        await manager.connect(keyServer("b"), forceNew: true)
+        manager.selectedID = previous.id
+        let cancelled = await manager.connect(passwordServer(), forceNew: true)
+        #expect(cancelled.closedWhileSelected)
+        #expect(manager.selectedID == previous.id)
     }
 
     // MARK: Secrets
