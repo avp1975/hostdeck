@@ -29,7 +29,8 @@ final class SystemFilePasteboard: FilePasteboard {
         let item = NSPasteboardItem()
         guard item.setData(clip, forType: Self.clipType), item.setString(text, forType: .string),
               pasteboard.writeObjects([item]) else {
-            pasteboard.clearContents()
+            // Another app may have put something there meanwhile.
+            if pasteboard.changeCount == change { pasteboard.clearContents() }
             return nil
         }
         return change

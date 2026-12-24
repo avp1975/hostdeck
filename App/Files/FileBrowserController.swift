@@ -34,6 +34,8 @@ final class FileBrowserController {
     /// line ask for them dozens of times before the table has reloaded, and with thousands of files
     /// each answer takes its time.
     @ObservationIgnored private var narrowed: (token: FileListToken, items: [RemoteItem])?
+    /// Which selection was made by a paste and not by the person.
+    @ObservationIgnored private var pastedSelection = PastedItems.Selection()
     /// A row to start inline editing on (after "New Folder" or "Rename"); the table clears it.
     var pendingEdit: RemoteItem.ID?
     /// An inline name field is open: commands stay off so ⌘⌫ etc. go to the text, not the files.
@@ -88,7 +90,10 @@ final class FileBrowserController {
         narrowed = nil
         // The table reports after every reload, mostly the rows it had: setting them again would
         // have the whole panel drawn twice for each letter typed into the filter.
-        if selection != items { selection = items }
+        if selection != items {
+            selection = items
+            pastedSelection.changed(to: Set(items.map(\.id)), listed: session.items)
+        }
         if selectionFolder != token.path { selectionFolder = token.path }
     }
 
@@ -477,7 +482,8 @@ final class FileBrowserController {
 
     /// Waits for the paste's end. Every tab of this server that shows the target folder or, after a
     /// move, a folder the items were in lists it again, and the new items are selected here if their
-    /// folder is still shown and the person has selected nothing else meanwhile.
+    /// folder is still shown and the person has selected nothing else meanwhile (what another paste
+    /// has selected does not count).
     private func followPaste(_ job: TransferJob, of items: [RemoteItem], move: Bool, to folder: String,
                              before: [RemoteItem]) {
         let session = session, model = model, selected = selectedIDs
@@ -493,9 +499,11 @@ final class FileBrowserController {
             self.hintIfIncomplete(job)
             // A name being typed keeps its row.
             guard ExactText(session.path) == ExactText(folder), !self.isEditing,
-                  PastedItems.maySelect(start: selected, now: self.selectedIDs, listed: session.items) else { return }
+                  self.pastedSelection.maySelect(start: selected, now: self.selectedIDs, listed: session.items) else { return }
             let pasted = session.inSight(PastedItems.find(items.map(\.name), before: before, after: session.items))
-            if !pasted.isEmpty { self.setSelection(pasted, shownAs: FileListToken(self)) }
+            guard !pasted.isEmpty else { return }
+            self.setSelection(pasted, shownAs: FileListToken(self))
+            self.pastedSelection.pasteSelected(pasted)
         }
     }
 

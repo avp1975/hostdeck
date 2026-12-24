@@ -23,11 +23,21 @@ public struct FileClip: Sendable {
     /// - A control character, a line break above all, is written as `?`, as `ls` does. A path that
     ///   had one is for reading, not for use.
     /// - One path is otherwise as it is on the server. Of several, those with a character that a
-    ///   shell may take for more than itself are quoted for the shell.
+    ///   shell may take for more than itself are quoted, for POSIX shells and fish alike.
     public static func text(for paths: [String]) -> String {
         let paths = paths.map(withoutControls)
         guard paths.count > 1 else { return paths.first ?? "" }
-        return paths.map { isPlain($0) ? $0 : RemotePath.shellQuote($0) }.joined(separator: "\n")
+        return paths.map { isPlain($0) ? $0 : quoted($0) }.joined(separator: "\n")
+    }
+
+    /// In single quotes, with quotes and backslashes written outside them as `\'` and `\\`: inside, fish
+    /// takes a backslash for an escape and POSIX shells do not.
+    private static func quoted(_ path: String) -> String {
+        var text = "'"
+        for scalar in path.unicodeScalars {
+            if scalar == "'" || scalar == "\\" { text += "'\\" + String(scalar) + "'" } else { text.unicodeScalars.append(scalar) }
+        }
+        return text + "'"
     }
 
     /// Scalar by scalar: a `Character` may hide a control character among others.
@@ -166,6 +176,30 @@ public enum PastedItems {
         return after.filter { item in
             if names.contains(ExactText(item.name)) { return old[item.id] != item }
             return old[item.id] == nil && isMade(item.name, from: names)
+        }
+    }
+
+    /// The rows that a paste has selected, as long as nothing else was selected after that. They are not
+    /// the person's choice, so the next paste may select its own instead.
+    public struct Selection: Sendable {
+        private var ids: Set<ExactText>?
+
+        public init() {}
+
+        public mutating func pasteSelected(_ items: [RemoteItem]) {
+            ids = items.isEmpty ? nil : Set(items.map(\.id))
+        }
+
+        /// The selected items are now `now`. Those of the paste that are not `listed` any more have
+        /// lost their selection by themselves.
+        public mutating func changed(to now: Set<ExactText>, listed: [RemoteItem]) {
+            guard let old = ids, old != now else { return }
+            ids = !now.isEmpty && old.intersection(listed.map(\.id)) == now ? now : nil
+        }
+
+        /// `PastedItems.maySelect`, or a paste has selected `now` meanwhile.
+        public func maySelect(start: Set<ExactText>, now: Set<ExactText>, listed: [RemoteItem]) -> Bool {
+            ids == now || PastedItems.maySelect(start: start, now: now, listed: listed)
         }
     }
 

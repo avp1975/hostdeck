@@ -148,7 +148,7 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
         #expect(FileClip.text(for: paths).utf8.elementsEqual(paths.joined(separator: "\n").utf8))
     }
 
-    @Test(arguments: ["x;id", "$(id)", "`id`", "x y", "x&y", "x|y", "x>y", "*", "?", "[a]", "{a}", "~", "#x", "!x", "\\",
+    @Test(arguments: ["x;id", "$(id)", "`id`", "x y", "x&y", "x|y", "x>y", "*", "?", "[a]", "{a}", "~", "#x", "!x",
                       "\"", "x\u{A0}y", "x\u{202E}y", "\u{1F600}", "x\u{2019}", "\u{B2}", ";\u{301}"])
     func othersAreQuotedAmongSeveral(_ name: String) {
         #expect(lines("/a/" + name, "/a/b") == ["'/a/\(name)'", "/a/b"])
@@ -156,6 +156,25 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
 
     @Test func aQuoteIsQuoted() {
         #expect(lines("/a/it's", "/b") == ["'/a/it'\\''s'", "/b"])
+    }
+
+    /// fish takes a backslash inside single quotes for an escape, other shells do not.
+    @Test func aBackslashIsOutsideTheQuotes() {
+        #expect(lines("/a/x\\", "/b") == [#"'/a/x'\\''"#, "/b"])
+        #expect(lines(#"/a/\'; id; '"#, "/b") == [#"'/a/'\\''\''; id; '\'''"#, "/b"])
+    }
+
+    @Test(arguments: ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash"])
+    func shellsReadBackTheSamePaths(_ shell: String) throws {
+        let paths = [#"/a/\"#, #"/a/\'x"#, #"/a/it's \\ $(id)"#, "/a/'", "/a/\u{444} \\\u{301}", "/b"]
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(filePath: shell)
+        process.arguments = ["-c", "printf '%s\\n' " + FileClip.text(for: paths).replacingOccurrences(of: "\n", with: " ")]
+        process.standardOutput = output
+        try process.run()
+        let read = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        #expect(read == Data((paths.joined(separator: "\n") + "\n").utf8))
     }
 
     @Test(arguments: ["\0", "\t", "\n", "\r", "\u{1B}", "\u{7F}", "\u{80}", "\u{85}", "\u{9B}", "\u{2028}", "\u{2029}"])
@@ -207,6 +226,35 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
         #expect(PastedItems.maySelect(start: [a], now: [], listed: listed))
         #expect(PastedItems.maySelect(start: [a, b], now: [b], listed: listed))
         #expect(!PastedItems.maySelect(start: [a], now: [b], listed: listed))
+    }
+
+    /// Of two quick pastes the second one is selected too: the first one's selection is nobody's choice.
+    @Test func theSelectionOfAnotherPasteDoesNotCount() {
+        let a = item("/d/a"), b = item("/d/b"), c = item("/d/c"), listed = [a, b, c]
+        var selection = PastedItems.Selection()
+        #expect(!selection.maySelect(start: [], now: [a.id], listed: listed))
+        selection.changed(to: [a.id, b.id], listed: listed)
+        selection.pasteSelected([a, b])
+        #expect(selection.maySelect(start: [], now: [a.id, b.id], listed: listed))
+        #expect(!selection.maySelect(start: [], now: [c.id], listed: listed))
+        // The table reports the same rows again after a reload.
+        selection.changed(to: [a.id, b.id], listed: listed)
+        #expect(selection.maySelect(start: [], now: [a.id, b.id], listed: listed))
+        // One of them is gone from the list.
+        selection.changed(to: [b.id], listed: [b, c])
+        #expect(selection.maySelect(start: [], now: [b.id], listed: [b, c]))
+    }
+
+    @Test func thePersonsSelectionCountsAfterAPaste() {
+        let a = item("/d/a"), b = item("/d/b"), listed = [a, b]
+        for chosen in [[b.id], [a.id], []] as [Set<ExactText>] {
+            var selection = PastedItems.Selection()
+            selection.pasteSelected([a, b])
+            selection.changed(to: chosen, listed: listed)
+            #expect(!selection.maySelect(start: [a.id, b.id], now: chosen, listed: listed))
+            selection.changed(to: [a.id, b.id], listed: listed)  // chosen by hand now
+            #expect(!selection.maySelect(start: [], now: [a.id, b.id], listed: listed))
+        }
     }
 
     @Test func spellingsAreTwoNames() {
