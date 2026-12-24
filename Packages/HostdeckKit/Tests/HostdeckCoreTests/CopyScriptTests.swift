@@ -296,6 +296,52 @@ struct CopyScriptTests {
         }
     }
 
+    /// A `cp` that fails with `-p` as GNU's does for root where the owner cannot be set, and then
+    /// runs `after` when it copies without it.
+    private func ownerRefused(in dir: URL, after: String = ":") -> String {
+        """
+        echo "$1" >> \(q(dir.path + "/log")); /bin/cp "$@" || exit 1
+        if [ "$1" = -RP ]; then \(after); exit 0; fi
+        echo "cp: failed to preserve ownership for '$4': Operation not permitted" >&2; exit 1
+        """
+    }
+
+    /// The first copy cannot be removed: a second one would go into it.
+    @Test func notCopiedAgainIntoALeftCopy() async throws {
+        try await withFolder { dir async throws in
+            try sh("mkdir a; echo 1 > a/f", in: dir)
+            let bin = try tools(["cp": ownerRefused(in: dir), "rm": "exit 1"], in: dir)
+            #expect(try await copy("a", to: "b", in: dir, tools: bin) == .failed(ServerCopy.failedMessage))
+            #expect(try sh("cat log", in: dir) == "-RPp\n")
+            #expect(try names(dir) == [".copy-tmp", "a", "log", "tools"])
+            #expect(try names(dir.appendingPathComponent(".copy-tmp")) == ["f"])
+        }
+    }
+
+    /// A copy that belongs to somebody else than its source must not run as its new owner.
+    @Test func copyWithoutOwnerHasNoSetIDBits() async throws {
+        try await withFolder { dir async throws in
+            try sh("mkdir -p a/d; echo 1 > a/f; echo 1 > a/d/g; echo 1 > out; ln -s \(q(dir.path))/out a/link; " +
+                   "chmod 755 a a/d a/f; chmod 750 a/d/g; chmod 4755 out", in: dir)
+            let setID = "chmod 6755 \"$4\" \"$4\"/f; chmod 2755 \"$4\"/d; chmod 4750 \"$4\"/d/g"
+            var bin = try tools(["cp": ownerRefused(in: dir, after: setID)], in: dir)
+            #expect(try await copy("a", to: "b", in: dir, tools: bin) == .done)
+            #expect(try sh("cat log", in: dir) == "-RPp\n-RP\n")
+            #expect(try sh("stat -f %Mp%Lp b b/f b/d b/d/g out", in: dir) == "0755\n0755\n0755\n0750\n4755\n")
+
+            // They cannot be taken away, or that cannot be checked: no copy.
+            for broken in ["chmod", "find"] {
+                try sh("rm -r b tools log", in: dir)
+                bin = try tools(["cp": ownerRefused(in: dir, after: setID.replacingOccurrences(of: "chmod", with: "/bin/chmod")),
+                                 broken: "echo '\(broken): no' >&2; exit 1"], in: dir)
+                #expect(failure(try await copy("a", to: "b", in: dir, tools: bin)) != nil, "\(broken)")
+                #expect(try sh("cat log", in: dir) == "-RPp\n-RP\n")
+                #expect(try names(dir) == ["a", "log", "out", "tools"])
+                try sh("mkdir b", in: dir)
+            }
+        }
+    }
+
     /// One other error among those about the owner: a failure, told by that error, not repeated.
     @Test func ownerRefusedAndAnotherErrorIsAFailure() async throws {
         try await withFolder { dir async throws in

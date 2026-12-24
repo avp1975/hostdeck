@@ -291,6 +291,43 @@ final class ServerCopyTests {
         }
     }
 
+    /// Root copies another user's set-id files where it may not set the owner (GNU's message and
+    /// status come from a stand-in; the copies are made by the real `cp`). busybox's `cp` keeps the
+    /// bits even without `-p`: left so, the copies would run as root.
+    @Test(arguments: ["/bin/busybox cp", "/bin/coreutils --coreutils-prog=cp"])
+    func rootDoesNotGetSetIDCopies(cp: String) async throws {
+        var server = stand.keyServer(stand.keyPath)
+        server.user = stand.nopasswdUser
+        let root = try await SSHConnection.open(server: server, credentials: Credentials(), knownHosts: knownHosts.store,
+                                                decide: { _, _ in true })
+        try await withPlace(.alpine) { place async throws in
+            let base = place.base, tools = base + "-tools"
+            let stub = """
+                #!/bin/sh
+                echo "$1" >> \(tools)/log
+                \(cp) "$@" || exit 1
+                [ "$1" = -RPp ] || exit 0
+                echo "cp: failed to preserve ownership for '$4': Operation not permitted" >&2
+                exit 1
+                """
+            try await sh(place.helper, """
+                printf '%s\\n' \(q(stub)) > \(q(tools))/cp; chmod 755 \(q(tools))/cp
+                cd \(q(base)); mkdir -p a/d; echo 1 > a/f; echo 1 > a/d/g; echo 1 > out; ln -s \(q(base))/out a/link
+                chmod 6755 a/f a/d/g; chmod 2755 a/d; chmod 4755 out
+                """)
+            let asRoot = RewrittenCommands(root) { "sudo -n env PATH=\(tools):/usr/bin:/bin " + $0 }
+            let outcome = try await ServerCopy.run(source: base + "/a", temporary: base + "/.copy-tmp",
+                                                   destination: base + "/b", replacingFile: false, on: asRoot)
+            #expect(outcome == .done)
+            #expect(try await sh(place.helper, "cat \(q(tools))/log") == "-RPp\n-RP\n")
+            #expect(try await sh(place.helper, "cd \(q(base)); stat -c '%U %a' b b/f b/d b/d/g out")
+                    == "root 755\nroot 755\nroot 755\nroot 755\ntester 4755\n")
+            let removed = try await root.runCommand("sudo -n rm -rf -- \(q(base + "/b"))", input: [], timeout: .seconds(20))
+            #expect(removed.exitStatus == 0)
+        }
+        await root.close()
+    }
+
     /// Accounts that get something else run than what was asked for: the SFTP server
     /// (`ForceCommand`) or a shell that only refuses. The stand has none, so the command is
     /// replaced on the way.

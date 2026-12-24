@@ -83,7 +83,10 @@ enum ServerCopy {
     ///
     /// GNU `cp -p` run by root fails when a file system does not let it set the owner. When
     /// nothing but that was wrong, a second round copies without `-p`: modes are kept (no umask),
-    /// times are not. An ordinary user's `cp` does not fail for the owner; busybox only mentions it.
+    /// times are not. It needs the first copy to be gone, or it would copy into that. The new copy
+    /// belongs to whoever copies, so it must not have set-id bits, which busybox's `cp` keeps: they
+    /// are taken away before the copy gets its name (`plain`). An ordinary user's `cp` does not
+    /// fail for the owner; busybox only mentions it.
     ///
     /// The tools' messages are English, but names in them are UTF-8 (in the C locale GNU tools
     /// write other letters as numbers).
@@ -121,7 +124,7 @@ enum ServerCopy {
               say \#(failedLine)
             else
               round -RPp
-              if [ "$?" = 9 ]; then
+              if [ "$?" = 9 ] && ! there "$t"; then
                 umask 0
                 round -RP
               fi
@@ -161,6 +164,8 @@ enum ServerCopy {
     ///   goes with it (`$!`, unless that is already `over`). It must not hold descriptor 3, or a
     ///   round would not end without this shell; closed by `exec`, as dash keeps a duplicate for
     ///   a redirection.
+    ///   Should somebody kill the watcher, its number may already be another process's when this
+    ///   shell signals it: a shell cannot tell.
     /// - `mv` moves INTO an existing folder. That is checked right before; should a folder appear
     ///   even after that, the copy is looked for inside it and removed.
     private static let copyingShell = #"""
@@ -171,6 +176,11 @@ enum ServerCopy {
           stop=$((stop + 1))
           [ -n "$p" ] || return 0
           if [ "$stop" -gt 2 ]; then kill -KILL "$p"; else kill -TERM "$p"; fi
+        }
+        plain() {
+          [ "$o" = -RP ] || return 0
+          find "$t" ! -type l \( -perm -4000 -o -perm -2000 \) -exec chmod u-s,g-s {} + 2>&3
+          kept=$(find "$t" ! -type l \( -perm -4000 -o -perm -2000 \) -print 2>&1) && [ -z "$kept" ]
         }
         finish() {
           trap '' HUP INT TERM USR1 USR2
@@ -186,15 +196,16 @@ enum ServerCopy {
           exec 3>&-
           gone= woken= over=$!
           wake() { woken=1; [ "$!" = "$over" ] || kill -KILL "$!"; }
-          trap 'kill -USR2 "$$"' EXIT
+          trap 'kill -0 "$$" && kill -USR2 "$$"' EXIT
           trap 'trap - EXIT; wake; exit 0' USR1
           trap 'gone=1; wake' HUP INT TERM USR2
-          while kill -0 "$$"; do
+          while :; do
             sleep 1 >/dev/null &
             wait "$!"
             r=$? over=$!
             if [ "$r" = 0 ]; then
               alive || gone=1
+              kill -0 "$$" || break
               [ -z "$gone" ] || kill -USR1 "$$"
             elif [ -n "$woken" ]; then
               woken=
@@ -225,7 +236,7 @@ enum ServerCopy {
         do :; done
         p=
         finish
-        if [ "$rc" != 0 ] || [ "$stop" != 0 ] || ! alive; then
+        if [ "$rc" != 0 ] || [ "$stop" != 0 ] || ! plain || ! alive; then
           [ "$rc" != 1 ] || [ "$stop" != 0 ] || printf %s \#(copyFailed) >&3
           say \#(failedLine)
         elif taken; then
