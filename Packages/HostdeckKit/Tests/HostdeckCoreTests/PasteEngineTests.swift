@@ -466,6 +466,38 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
         #expect(cp.calls.isEmpty && names(fs, "/dst").isEmpty)
     }
 
+    /// Only the answer to the rename itself may mean another disk. When the target cannot be looked at,
+    /// its folder's listing tells what is there.
+    @Test func aFailedLookIsNotAnotherDisk() async throws {
+        for isListed in [true, false] {
+            let fs = makeServer(), cp = FakeCopier(fs)
+            fs.setError(.stat, "/dst/a.txt", .other("SFTP error (/dst/a.txt): Failure."))
+            if !isListed {
+                fs.onCall = { fs, call in if call == "stat /dst/a.txt" { fs.setError(.list, "/dst", .other("no list")) } }
+            }
+            let job = makeManager(fs).paste([item("/src/a.txt")], to: "/dst", move: true, via: cp.copier)
+            #expect(await waitDone(job))
+            #expect(cp.calls.isEmpty && !job.goesThroughMac)
+            #expect(job.errors.map(\.message) == (isListed ? [] : ["no list"]))
+            #expect(names(fs, "/dst") == (isListed ? ["a.txt"] : []))
+            #expect(names(fs, "/src").contains("a.txt") == !isListed)
+        }
+    }
+
+    /// The same when the listing shows a file there: it is asked about, not replaced.
+    @Test func aFailedLookFindsAFileInTheListing() async throws {
+        let fs = makeServer()
+        fs.renameOverwrites = true
+        fs.setError(.stat, "/dst/a.txt", .other("SFTP error (/dst/a.txt): Failure."))
+        fs.onCall = { fs, call in if call == "stat /dst/a.txt" { fs.setContent(Data("late".utf8), at: "/dst/a.txt") } }
+        let manager = makeManager(fs), script = ConflictScript { _ in (.skip, false) }
+        script.install(on: manager)
+        let job = manager.paste([item("/src/a.txt")], to: "/dst", move: true, via: nil)
+        #expect(await waitDone(job))
+        #expect(script.questions.count == 1)
+        #expect(fs.content(at: "/dst/a.txt") == Data("late".utf8) && names(fs, "/src").contains("a.txt"))
+    }
+
     @Test func sourceThatCannotBeRemoved() async throws {
         let fs = makeServer(), cp = FakeCopier(fs)
         let refusal = RemoteError.permissionDenied(action: .delete, path: "/src/site/css", user: "tester")
@@ -821,6 +853,20 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
         #expect(job.errors.map(\.message) == [notTheSame("a.txt"), notTheSame("b.txt"), notTheSame("site")])
         #expect(names(fs, "/src") == ["a.txt", "b.txt", "site"] && names(fs, "/src/site") == ["css", "index.html"])
         #expect(fs.calls(.delete).isEmpty && fs.calls(.remove).isEmpty)
+    }
+
+    /// A Mac puts `._name` files beside the others on some disks: the copy is whole all the same.
+    @Test func aCopyWithMoreThanTheSourceIsWhole() async throws {
+        let fs = makeServer(), cp = FakeCopier(fs)
+        fs.setError(.rename, "/src/site", crossDevice)
+        cp.onCopied = { fs in
+            for path in ["/dst/site/._index.html", "/dst/site/css/._a.css"] { fs.setContent(Data("x".utf8), at: path) }
+        }
+        let job = makeManager(fs).paste([item("/src/site", .directory)], to: "/dst", move: true, via: cp.copier)
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty, "\(job.failures)")
+        #expect(names(fs, "/src") == ["a.txt", "b.txt"])
+        #expect(names(fs, "/dst/site") == ["._index.html", "css", "index.html"])
     }
 
     /// Only what was copied is deleted, files first; a folder that got something new stays.
@@ -1233,6 +1279,189 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
         await manager.cancelAll(waitingAtMost: .seconds(5))
         #expect(job.state == .cancelled)
         #expect(names(fs, "/dst").isEmpty)
+    }
+
+    /// Closing the tab: the partial copy goes while the connection is still there, and nothing new starts.
+    @Test func closingTheTabRemovesThePartialCopy() async throws {
+        let fs = makeServer()
+        fs.setContent(bytes(2_000_000), at: "/src/big.bin")
+        fs.setDelay(.read, "/src/big.bin", .milliseconds(40))
+        let (manager, session, factory) = try await connected(keyServer(initialPath: "/dst"), transfers: fs)
+        let job = session.paste([item("/src/big.bin")], to: "/dst", move: false)
+        #expect(await waitUntil { job.doneBytes > 0 })
+        #expect(names(fs, "/dst").count == 1)
+        var late: TransferJob?
+        session.finishBeforeClosing(Task {
+            while job.isActive { try? await Task.sleep(for: .milliseconds(5)) }
+            late = session.paste([item("/src/a.txt")], to: "/dst", move: true)
+        })
+        await manager.close(session.id)
+        #expect(job.state == .cancelled)
+        #expect(names(fs, "/dst").isEmpty)
+        #expect(session.transfers.leftovers.isEmpty)
+        #expect(late != nil && late?.state != .finished && names(fs, "/src").contains("a.txt"))
+        #expect(factory.lastConnection?.isClosed == true && fs.disconnected)
+    }
+
+    /// The old file that a paste replaced could not be deleted at once: closing the tab deletes it.
+    @Test func closingTheTabRemovesAReplacedFile() async throws {
+        let fs = makeServer()
+        fs.setContent(Data("old".utf8), at: "/dst/a.txt")
+        let isBusy = Mutex(true)
+        fs.onCall = { fs, call in
+            guard call.hasPrefix("remove /dst/.hostdeck-"), isBusy.withLock({ $0 }) else { return }
+            fs.failOnce(.remove, String(call.dropFirst("remove ".count)), .other("busy"))
+        }
+        let (manager, session, _) = try await connected(keyServer(initialPath: "/dst"), transfers: fs)
+        session.transfers.leftoverPause = .milliseconds(300)
+        session.transfers.askConflict = { _ in (.replace, false) }
+        let job = session.paste([item("/src/a.txt")], to: "/dst", move: true)
+        #expect(await waitDone(job))
+        #expect(await waitUntil { session.transfers.leftovers.count == 1 })
+        #expect(names(fs, "/dst").count == 2)
+        isBusy.withLock { $0 = false }
+        await manager.close(session.id)
+        #expect(names(fs, "/dst") == ["a.txt"] && fs.content(at: "/dst/a.txt") == Data("aaaa".utf8))
+    }
+
+    /// An edit's upload may need a connection that a paste holds: the paste is told to stop first.
+    @Test func closingTellsThePastesToStopBeforeItWaitsForEdits() async throws {
+        let fs = makeServer()
+        fs.setContent(bytes(2_000_000), at: "/src/big.bin")
+        fs.setDelay(.read, "/src/big.bin", .milliseconds(150))
+        let (manager, session, _) = try await connected(keyServer(initialPath: "/dst"), transfers: fs)
+        let job = session.paste([item("/src/big.bin")], to: "/dst", move: false)
+        #expect(await waitUntil { job.doneBytes > 0 })
+        let edit = Task { while job.isActive { try? await Task.sleep(for: .milliseconds(5)) } }
+        session.finishBeforeClosing(edit)
+        await manager.close(session.id)
+        #expect(edit.isCancelled == false && job.state == .cancelled)
+        #expect(names(fs, "/dst").isEmpty)
+    }
+
+    /// Another connection may be to an account that runs commands.
+    @Test func aRefusalOfCommandsIsForgottenAfterReconnecting() async throws {
+        let (manager, session, factory) = try await connected(keyServer(initialPath: "/dst"), transfers: makeServer())
+        defer { withExtendedLifetime(manager) {} }
+        let job = session.paste([item("/src/a.txt")], to: "/dst", move: false)
+        #expect(await waitDone(job))
+        #expect(session.commandsRefused)
+        factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        await session.reconnect()
+        try #require(session.state == .connected)
+        #expect(!session.commandsRefused)
+    }
+
+    // MARK: Turns with editors
+
+    private let ftpServer = Server(name: "f", proto: .ftp, host: "f.example", port: 21, user: "u",
+                                   auth: .keyFile(path: "/keys/id_ed25519"), initialPath: "/dst")
+
+    /// An editor is writing the file that is to be replaced: it stays until that has ended, and then it
+    /// is another file, which is asked about.
+    @Test func replacingWaitsForAnEditor() async throws {
+        for streamed in [false, true] {
+            let fs = makeServer()
+            fs.setContent(Data("old".utf8), at: "/dst/a.txt")
+            let (manager, session, _) = try await connected(keyServer(initialPath: "/dst"), transfers: fs)
+            let turn = await manager.fileWriteTurns.take(server: session.server.id, path: "/dst/a.txt")
+            var sizes: [UInt64?] = []
+            session.transfers.askConflict = { question in
+                sizes.append(question.existingSize)
+                return (sizes.count == 1 ? .replace : .skip, false)
+            }
+            let job = session.paste([item("/src/a.txt")], to: "/dst", move: !streamed)
+            #expect(await waitUntil { sizes.count == 1 })
+            try await Task.sleep(for: .milliseconds(80))
+            #expect(job.isActive && !fs.calls.contains { $0.hasPrefix("rename /dst/a.txt") })
+            fs.setContent(Data("edited".utf8), at: "/dst/a.txt")
+            manager.fileWriteTurns.end(turn)
+            #expect(await waitDone(job))
+            #expect(sizes == [3, 6])
+            #expect(fs.content(at: "/dst/a.txt") == Data("edited".utf8) && names(fs, "/src").contains("a.txt"))
+            #expect(await isClean(fs))
+            let next = await manager.fileWriteTurns.take(server: session.server.id, path: "/")
+            #expect(!next.waited)  // every turn has ended
+            manager.fileWriteTurns.end(next)
+        }
+    }
+
+    /// The source of a move is looked at for the last time when no editor writes it.
+    @Test func deletingTheSourceWaitsForAnEditor() async throws {
+        let fs = makeServer()
+        for path in ["/src/site", "/src/a.txt"] { fs.setError(.rename, path, crossDevice) }
+        let (manager, session, _) = try await connected(keyServer(initialPath: "/dst"), transfers: fs)
+        let turn = await manager.fileWriteTurns.take(server: session.server.id, path: "/src/site/index.html")
+        let job = session.paste([item("/src/a.txt"), item("/src/site", .directory)], to: "/dst", move: true)
+        #expect(await waitUntil { names(fs, "/dst") == ["a.txt", "site"] })
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(job.isActive && names(fs, "/src/site") == ["css", "index.html"])
+        fs.setContent(Data("<html> edited".utf8), at: "/src/site/index.html")
+        manager.fileWriteTurns.end(turn)
+        #expect(await waitDone(job))
+        #expect(job.errors.map(\.message) == [notRemoved("site")])
+        #expect(fs.content(at: "/src/site/index.html") == Data("<html> edited".utf8))
+        #expect(names(fs, "/src") == ["b.txt", "site"])
+    }
+
+    /// A paste that waits for an editor, which may take long, can be cancelled, and its tab closed.
+    @Test func waitingForAnEditorEndsWithTheJob() async throws {
+        for closes in [false, true] {
+            let fs = makeServer()
+            let (manager, session, _) = try await connected(keyServer(initialPath: "/dst"), transfers: fs)
+            let turn = await manager.fileWriteTurns.take(server: session.server.id, path: "/dst/a.txt")
+            let job = session.paste([item("/src/a.txt")], to: "/dst", move: false)
+            #expect(await waitUntil { names(fs, "/dst").count == 1 })
+            try await Task.sleep(for: .milliseconds(50))
+            let start = ContinuousClock.now
+            if closes { await manager.close(session.id) } else { job.cancel() }
+            #expect(await waitDone(job, timeout: .seconds(2)))
+            #expect(job.state == .cancelled && ContinuousClock.now - start < .seconds(2))
+            #expect(await isClean(fs))
+            #expect(names(fs, "/dst").isEmpty)
+            manager.fileWriteTurns.end(turn)
+        }
+    }
+
+    /// No turn is held while a question is open or data is copied.
+    @Test func editorsDoNotWaitForAQuestionOrACopy() async throws {
+        let fs = makeServer()
+        fs.setContent(Data("old".utf8), at: "/dst/big.bin")
+        fs.setContent(bytes(1_000_000), at: "/src/big.bin")
+        fs.setDelay(.read, "/src/big.bin", .milliseconds(60))
+        let (manager, session, _) = try await connected(keyServer(initialPath: "/dst"), transfers: fs)
+        let turns = manager.fileWriteTurns, id = session.server.id
+        var waits: [Bool] = []
+        func note() async {
+            let turn = await turns.take(server: id, path: "/")
+            waits.append(turn.waited)
+            turns.end(turn)
+        }
+        session.transfers.askConflict = { _ in
+            await note()
+            return (.replace, false)
+        }
+        let job = session.paste([item("/src/big.bin")], to: "/dst", move: false)
+        #expect(await waitUntil { job.doneBytes > 0 })
+        await note()
+        #expect(job.isActive)
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty && waits == [false, false])
+        #expect(fs.content(at: "/dst/big.bin")?.count == 1_000_000)
+    }
+
+    /// Over FTP the paste may hold the connection that the editor with the turn waits for.
+    @Test func aPasteOverFTPTakesNoTurn() async throws {
+        let fs = makeServer()
+        fs.setContent(Data("old".utf8), at: "/dst/a.txt")
+        let (manager, session, _) = try await connected(ftpServer, transfers: fs)
+        let turn = await manager.fileWriteTurns.take(server: session.server.id, path: "/dst/a.txt")
+        session.transfers.askConflict = { _ in (.replace, false) }
+        let job = session.paste([item("/src/a.txt")], to: "/dst", move: true)
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty && fs.content(at: "/dst/a.txt") == Data("aaaa".utf8))
+        manager.fileWriteTurns.end(turn)
     }
 
     @Test func pasteAlwaysAsks() throws {

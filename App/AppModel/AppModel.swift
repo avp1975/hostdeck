@@ -75,6 +75,8 @@ final class AppModel {
     var leftoverUploads: [LeftoverEdit.ID: LeftoverUpload] = [:]
     /// The app is about to quit, or asks whether to: no upload of such an edit starts.
     @ObservationIgnored var isQuitting = false
+    /// The names of such edits whose upload was not begun because of that.
+    @ObservationIgnored var uploadsStoppedByQuit: [String] = []
     /// A short non-modal message shown at the bottom of the tab; it hides itself.
     var hint: String?
     var hintSystemImage = "doc.on.clipboard"
@@ -495,7 +497,7 @@ final class AppModel {
             // open in other apps whose saves are not uploaded yet.
             guard await quickLooks.closeAll(in: old.id), await confirmCloseExternalEdits(in: old.id) else { return }
             let index = manager.sessions.firstIndex { $0.id == old.id }
-            await shutdown(old.id).value
+            await shutdown(old.id, forReplacement: true).value
             let before = Set(manager.sessions.map(\.id))
             let connecting = Task { await manager.connect(server, forceNew: true) }
             // `connect` appends the tab before its first suspension, and both tasks run on the
@@ -537,13 +539,14 @@ final class AppModel {
 
     /// Closes a tab (its transfers clean up first, then the shell and connection close). The
     /// task is kept until it ends, so quitting can wait for it: the tab has already left
-    /// `manager.sessions` while its cleanup is still running.
+    /// `manager.sessions` while its cleanup is still running. `forReplacement`: a new tab takes its
+    /// place, so ending its sign-in does not lead back to the servers screen (see `connect`).
     @discardableResult
-    private func shutdown(_ id: UUID) -> Task<Void, Never> {
+    private func shutdown(_ id: UUID, forReplacement: Bool = false) -> Task<Void, Never> {
         let token = UUID()
         withdrawEditorQuestions(in: id)
         let task = Task {
-            await manager.close(id) // closes the shell and the files open in other apps too
+            await manager.close(id, forReplacement: forReplacement) // closes the shell and the files open in other apps too
             releaseTerminal(id)
             closingTabs[token] = nil
         }
@@ -591,12 +594,14 @@ final class AppModel {
     /// A closed tab is still cleaning up (its transfers removing partial files).
     var hasClosingTabs: Bool { !closingTabs.isEmpty }
 
-    /// Before quitting: files open in other apps are closed (a running upload, also of an edit
-    /// left by an earlier run, ends first, not bounded: it is never cut off) and their copies
-    /// removed. Then every open tab cancels its jobs and waits (3 s at most, all tabs at once)
-    /// until their partial files are cleaned up; tabs already closing finish their cleanup. That
-    /// wait is bounded by `limit`, in case a connection never closes.
+    /// Before quitting: every tab's transfers are told to stop, without waiting, as an upload below
+    /// may need a connection that one of them holds. Files open in other apps are closed (a running
+    /// upload, also of an edit left by an earlier run, ends first, not bounded: it is never cut off)
+    /// and their copies removed. Then every open tab waits (3 s at most, all tabs at once) until its
+    /// jobs have stopped and their partial files are cleaned up; tabs already closing finish their
+    /// cleanup. That wait is bounded by `limit`, in case a connection never closes.
     func prepareToQuit(limit: Duration = .seconds(5)) async {
+        for session in manager.sessions { session.transfers.cancelAll() }
         await closeAllExternalEditors()
         let waits = manager.sessions.map { session in
             let transfers = session.transfers

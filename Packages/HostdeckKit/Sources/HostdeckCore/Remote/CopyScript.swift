@@ -89,9 +89,10 @@ enum ServerCopy {
     /// GNU `cp -p` run by root fails when a file system does not let it set the owner. When
     /// nothing but that was wrong, a second round copies without `-p`: modes are kept (no umask),
     /// times are not. It needs the first copy to be gone, or it would copy into that. The new copy
-    /// belongs to whoever copies, so it must not have set-id bits, which busybox's `cp` keeps: they
-    /// are taken away before the copy gets its name (`plain`). An ordinary user's `cp` does not
-    /// fail for the owner; busybox only mentions it.
+    /// belongs to whoever copies, so its files must not have set-id bits, which busybox's `cp`
+    /// keeps: they are taken away before the copy gets its name (`plain`). Folders keep theirs: on a
+    /// folder they run nothing, set-gid only passes the group on, and some mounts show every folder
+    /// with it. An ordinary user's `cp` does not fail for the owner; busybox only mentions it.
     ///
     /// The tools' messages are English, but names in them are UTF-8 (in the C locale GNU tools
     /// write other letters as numbers).
@@ -184,8 +185,8 @@ enum ServerCopy {
         }
         plain() {
           [ "$o" = -RP ] || return 0
-          find "$t" ! -type l \( -perm -4000 -o -perm -2000 \) -exec chmod u-s,g-s {} + 2>&3
-          kept=$(find "$t" ! -type l \( -perm -4000 -o -perm -2000 \) -print 2>&1) && [ -z "$kept" ]
+          find "$t" -type f \( -perm -4000 -o -perm -2000 \) -exec chmod u-s,g-s {} + 2>&3
+          kept=$(find "$t" -type f \( -perm -4000 -o -perm -2000 \) -print 2>&1) && [ -z "$kept" ]
         }
         finish() {
           trap '' HUP INT TERM USR1 USR2

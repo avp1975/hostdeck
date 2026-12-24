@@ -23,6 +23,12 @@ public struct ServerCopier: Sendable {
     }
 }
 
+/// The turns at the files of the server a paste works on (`FileWriteTurns`).
+struct PasteTurns: Sendable {
+    let turns: FileWriteTurns
+    let server: UUID
+}
+
 /// Something a paste left in the target folder under a name of its own (`.hostdeck-<UUID>`).
 struct PasteLeftover: Sendable {
     enum Kind: Sendable {
@@ -128,6 +134,18 @@ extension RemoteFileSystem {
             return nil
         }
     }
+
+    /// What is at `path`, or nil when nothing is. When `stat` fails for another reason, the folder's
+    /// listing tells; an error means that nobody knows.
+    fileprivate func look(at path: String) async throws(RemoteError) -> RemoteItem? {
+        do throws(RemoteError) {
+            return try await itemIfThere(path)
+        } catch {
+            if error == .connectionLost || error == .cancelled { throw error }
+        }
+        let name = ExactText(RemotePath.lastName(path))
+        return try await list(RemotePath.parent(path)).first { ExactText($0.name) == name }
+    }
 }
 
 /// Copies or moves files and folders of one server into another of its folders.
@@ -144,6 +162,11 @@ extension RemoteFileSystem {
 /// - Every copy is made under a temporary name in the target folder and renamed when it is complete.
 /// - A taken name is asked about, except for a copy into the folder the item is in («name copy»).
 ///   A file can be replaced; a folder is never replaced or merged.
+/// - An editor may be writing the file that is to be replaced or deleted, over a handle that goes on
+///   writing to the old file wherever that is by then. So the renames that give an item its name and
+///   the deletion of a moved source take their turn at the file (`turns`): one turn at a time, and
+///   none while data is copied or a question is open. A replacement made by the server's own copy
+///   takes none: the editors find out by the size of what is there after their write.
 struct PasteEngine: Sendable {
     let items: [RemoteItem]
     let folder: String
@@ -155,6 +178,8 @@ struct PasteEngine: Sendable {
     let pairOpening: TransferSlots
     /// How often the size of a file that the server copies is asked for.
     let sizeInterval: Duration
+    /// nil where every request may have to wait for a connection (FTP): a turn must not be held then.
+    let turns: PasteTurns?
     let ask: @Sendable (ConflictQuestion) async -> ConflictAnswer?
     /// Hands over what is to be removed from the server.
     let leave: @MainActor @Sendable (PasteLeftover) -> Void
@@ -269,15 +294,16 @@ struct PasteTree: Sendable {
     /// Dates are whole seconds over SFTP and often minutes over FTP: a change within that time that
     /// keeps the size is not seen.
     func isUnchanged(since other: PasteTree) -> Bool {
-        pairs(with: other) { now, before in
+        entries.count == other.entries.count && isFound(in: other) { now, before in
             now.kind == before.kind && now.modified == before.modified && (now.kind == .directory || now.size == before.size)
         }
     }
 
     /// Whether `copy` has all of this: the same names and kinds, and files of the same sizes, which
-    /// must be known. A link may lead elsewhere from its new place.
+    /// must be known. A link may lead elsewhere from its new place. The copy may have more: a Mac puts
+    /// `._name` files beside others on some disks.
     func isCopied(in copy: PasteTree) -> Bool {
-        pairs(with: copy) { original, copy in
+        isFound(in: copy) { original, copy in
             switch (original.kind, copy.kind) {
             case (.file, .file): original.size != nil && original.size == copy.size
             case (.symlink, .symlink), (.directory, .directory), (.other, .other): true
@@ -286,10 +312,11 @@ struct PasteTree: Sendable {
         }
     }
 
-    private func pairs(with other: PasteTree, _ match: (RemoteItem, RemoteItem) -> Bool) -> Bool {
+    /// Whether `other` has something under every name of this, and all of it matches.
+    private func isFound(in other: PasteTree, _ match: (RemoteItem, RemoteItem) -> Bool) -> Bool {
         let mine = byPath, others = other.byPath
         // A folder that lists a name twice is not compared.
-        guard mine.count == entries.count, others.count == other.entries.count, mine.count == others.count else { return false }
+        guard mine.count == entries.count, others.count == other.entries.count else { return false }
         return mine.allSatisfy { path, item in others[path].map { match(item, $0) } ?? false }
     }
 
@@ -369,7 +396,8 @@ private enum PastePut: Sendable {
     case done
     /// Something is there that was not when the name was chosen.
     case taken(RemoteItem)
-    case failed(RemoteError)
+    /// `renaming`: the server was asked for that very rename, and this was its answer.
+    case failed(RemoteError, renaming: Bool)
 }
 
 /// Renames `path` to `target`, never over something that is there: `rename` refuses that, but not
@@ -387,24 +415,26 @@ private struct PastePutting {
 
     func run() async -> PastePut {
         var aside: PasteLeftover?
+        var renaming = false
         do throws(RemoteError) {
-            if let there = try await fs.itemIfThere(target) {
+            if let there = try await fs.look(at: target) {
                 guard replacing, !there.opensAsFolder else { return .taken(there) }
-                guard let new = try await fs.itemIfThere(path) else { throw .notFound(path: path) }
+                guard let new = try await fs.look(at: path) else { throw .notFound(path: path) }
                 let old = PasteLeftover(path: PasteEngine.temporaryPath(nextTo: target),
                                         kind: .setAside(original: target, new: new, source: path), job: engine.job)
                 aside = old  // from here on it may be there
                 try await fs.rename(target, to: old.path)
-                if let late = try await fs.itemIfThere(target) {
+                if let late = try await fs.look(at: target) {
                     await bringBack(old, after: nil)
                     return .taken(late)
                 }
             }
+            renaming = true
             try await fs.rename(path, to: target)
         } catch {
             if let aside { await bringBack(aside, after: error) }
-            if case .alreadyExists = error, let there = try? await fs.itemIfThere(target) { return .taken(there) }
-            return .failed(error)
+            if case .alreadyExists = error, let there = try? await fs.look(at: target) { return .taken(there) }
+            return .failed(error, renaming: renaming)
         }
         if let aside {
             let fs = self.fs, engine = self.engine
@@ -670,8 +700,8 @@ private final class PasteRun {
             switch await put(source.path, at: target, replacing: replacing) {
             case .done: return nil
             case .taken(let there): return there
-            case .failed(let error):
-                guard Self.mayBeAnotherDisk(error) else { throw error }
+            case .failed(let error, let renaming):
+                guard renaming, Self.mayBeAnotherDisk(error) else { throw error }
                 attempt.renameRefused = true
                 if isStopped { throw .cancelled }
             }
@@ -708,12 +738,12 @@ private final class PasteRun {
         switch await put(staged.path, at: target, replacing: replacing) {
         case .done: return nil
         case .taken(let there): return there
-        case .failed(let error): throw error
+        case .failed(let error, _): throw error
         }
     }
 
     /// Servers give no reason of its own for a rename to another disk: SFTP reports a plain failure
-    /// (a missing right has a code), FTP only a refusal.
+    /// (a missing right has a code), FTP only a refusal. `error` must be the answer to that rename.
     private static func mayBeAnotherDisk(_ error: RemoteError) -> Bool {
         switch error {
         case .other, .serverRefused(action: .rename, _, _): true
@@ -725,7 +755,32 @@ private final class PasteRun {
 
     /// In the job's own task: a cancel stops it as long as the server was not asked to rename.
     private func put(_ path: String, at target: String, replacing: Bool) async -> PastePut {
-        await PastePutting(path: path, target: target, replacing: replacing, fs: fs, engine: engine).run()
+        do throws(RemoteError) {
+            return try await withTurn(at: target) { waited in
+                // Somebody has just written the file: "Replace" was not said about what is there now.
+                await PastePutting(path: path, target: target, replacing: replacing && !waited, fs: fs, engine: engine).run()
+            }
+        } catch {
+            return .failed(error, renaming: false)
+        }
+    }
+
+    /// Runs `body` while no editor writes at `path` or in it; `waited`: one did just before. A cancel
+    /// ends the wait. `body` must not ask for another turn.
+    private func withTurn<T: Sendable>(
+        at path: String, _ body: (_ waited: Bool) async throws(RemoteError) -> T
+    ) async throws(RemoteError) -> T {
+        guard let turns = engine.turns else { return try await body(false) }
+        guard let turn = await turns.turns.takeUnlessCancelled(server: turns.server, path: path) else { throw .cancelled }
+        let result: Result<T, RemoteError>
+        do throws(RemoteError) {
+            if isStopped { throw .cancelled }
+            result = .success(try await body(turn.waited))
+        } catch {
+            result = .failure(error)
+        }
+        await turns.turns.end(turn)
+        return try result.get()
     }
 
     // MARK: Copying on the server
@@ -912,8 +967,12 @@ private final class PasteRun {
             guard try await isCopied(tree, at: copy) else {
                 return progress.fail(source.name, PasteEngine.notTheSameMessage(source.name))
             }
-            guard try await self.tree(of: source).isUnchanged(since: tree) else { return progress.fail(source.name, notRemoved) }
-            try await tree.remove(from: source.path, on: fs, isStopped: { self.isStopped })
+            let isRemoved = try await withTurn(at: source.path) { _ throws(RemoteError) in
+                guard try await self.tree(of: source).isUnchanged(since: tree) else { return false }
+                try await tree.remove(from: source.path, on: fs, isStopped: { self.isStopped })
+                return true
+            }
+            if !isRemoved { progress.fail(source.name, notRemoved) }
         } catch {
             var text = notRemoved + " " + error.userMessage
             switch await remains(of: source) {

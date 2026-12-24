@@ -234,8 +234,14 @@ final class FTPFileSystem: RemoteFileSystem {
         return item
     }
 
-    private func exists(_ path: String, on control: any FTPControlling) async -> Bool {
-        (try? await stat(path, on: control)) != nil
+    /// false only when the server said so: a cancel, a timeout or a drop is thrown.
+    private func exists(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> Bool {
+        do throws(RemoteError) {
+            _ = try await stat(path, on: control)
+            return true
+        } catch .notFound {
+            return false
+        }
     }
 
     func realpath(_ path: String) async throws(RemoteError) -> String {
@@ -255,7 +261,7 @@ final class FTPFileSystem: RemoteFileSystem {
         try await withControl { control throws(RemoteError) in
             let reply = try await control.command("MKD", path)
             guard !Self.isPositive(reply) else { return }
-            if await exists(path, on: control) { throw .alreadyExists(path: path) }
+            if try await exists(path, on: control) { throw .alreadyExists(path: path) }
             throw .serverRefused(action: .mkdir, path: RemotePath.parent(path), reply: reply.text)
         }
     }
@@ -265,12 +271,12 @@ final class FTPFileSystem: RemoteFileSystem {
         try Self.requireAbsolute(from)
         try Self.requireAbsolute(to)
         try await withControl { control throws(RemoteError) in
-            if await exists(to, on: control), try await !isSameFile(from, to, on: control) {
+            if try await exists(to, on: control), try await !isSameFile(from, to, on: control) {
                 throw .alreadyExists(path: to)
             }
             let rnfr = try await control.command("RNFR", from)
             guard rnfr.code == 350 else {
-                if await !exists(from, on: control) { throw .notFound(path: from) }
+                if try await !exists(from, on: control) { throw .notFound(path: from) }
                 throw .serverRefused(action: .rename, path: from, reply: rnfr.text)
             }
             let rnto = try await control.command("RNTO", to)
@@ -369,7 +375,7 @@ final class FTPFileSystem: RemoteFileSystem {
         try await withControl { control throws(RemoteError) in
             let reply = try await control.command("DELE", path)
             guard !Self.isPositive(reply) else { return }
-            if await !exists(path, on: control) { throw .notFound(path: path) }
+            if try await !exists(path, on: control) { throw .notFound(path: path) }
             throw .serverRefused(action: .delete, path: path, reply: reply.text)
         }
     }

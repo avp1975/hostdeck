@@ -9,12 +9,17 @@ private final class FakeControl: FTPControlling {
     let number: Int
     /// Each command cancels the task that sent it (a cancel that lands while a command is answered).
     let cancelsCaller: Bool
-    private let state = Mutex((closed: false, dead: false, dataCommands: 0, sizes: [String]()))
+    /// `SIZE` of these paths ends so.
+    let sizeErrors: [String: RemoteError]
+    private let state = Mutex((closed: false, dead: false, dataCommands: 0, sizes: [String](), verbs: [String]()))
 
-    init(number: Int, cancelsCaller: Bool = false) {
+    init(number: Int, cancelsCaller: Bool = false, sizeErrors: [String: RemoteError] = [:]) {
         self.number = number
         self.cancelsCaller = cancelsCaller
+        self.sizeErrors = sizeErrors
     }
+
+    var verbs: [String] { state.withLock { $0.verbs } }
 
     var dataCommands: Int { state.withLock { $0.dataCommands } }
     /// The paths `SIZE` was sent for, in order.
@@ -33,8 +38,13 @@ private final class FakeControl: FTPControlling {
     func useListCommand(_ command: FTPListCommand) {}
     func command(_ verb: String, _ argument: String?) async throws(RemoteError) -> FTPReply {
         if cancelsCaller { withUnsafeCurrentTask { $0?.cancel() } }
-        if verb == "SIZE", let argument { state.withLock { $0.sizes.append(argument) } }
+        state.withLock { $0.verbs.append(verb) }
+        if verb == "SIZE", let argument {
+            state.withLock { $0.sizes.append(argument) }
+            if let error = sizeErrors[argument] { throw error }
+        }
         switch verb {
+        case "SIZE" where argument == "/none", "CWD" where argument == "/none": return FTPReply(code: 550, lines: ["No such file"])
         case "SIZE": return FTPReply(code: 213, lines: ["5"])
         case "MDTM": return FTPReply(code: 213, lines: ["20261121100000"])
         default: return FTPReply(code: 200, lines: ["OK"])
@@ -43,6 +53,7 @@ private final class FakeControl: FTPControlling {
     func currentDirectory() async throws(RemoteError) -> String { "/" }
     func openData(_ verb: String, _ argument: String?) async throws(RemoteError) -> FTPDataChannel {
         state.withLock { $0.dataCommands += 1 }
+        if verb == "LIST" || verb == "MLSD" { throw .serverRefused(action: .list, path: argument ?? "", reply: "550 no") }
         throw .other("not in this fake")
     }
     func settleCodec(sample: [Data]) {}
@@ -423,6 +434,25 @@ struct FTPFileSystemLeaseTests {
         #expect(number(next) == 0)
         #expect(opener.attempts == 0)
         await next.release(broken: false)
+        await pool.close()
+    }
+
+    /// A look that did not end says nothing about the name: neither "free" nor "not there".
+    @Test(arguments: [RemoteError.timeout, .cancelled, .connectionLost], ["/a", "/b"])
+    func renameNeedsAnAnswerAboutBothNames(error: RemoteError, path: String) async throws {
+        let control = FakeControl(number: 0, sizeErrors: [path: error])
+        let pool = FTPConnectionPool(maxConnections: 1, idleTimeout: nil, initial: control) { () async throws(RemoteError) in
+            throw .connectionLost
+        }
+        let fs = FTPFileSystem(pool: pool, user: "u", home: "/")
+        // `/b` is taken in the fake, unless its look fails; `/a` is looked at when `RNFR` is refused.
+        if path == "/b" {
+            await #expect(throws: error) { try await fs.rename("/a", to: "/b") }
+            #expect(!control.verbs.contains("RNFR"))
+        } else {
+            await #expect(throws: error) { try await fs.rename("/a", to: "/none") }
+            #expect(control.verbs.contains("RNFR") && !control.verbs.contains("RNTO"))
+        }
         await pool.close()
     }
 }

@@ -19,7 +19,8 @@ extension RemoteError {
 @MainActor @Observable
 public final class RemoteTextFile {
     public enum SaveError: Error, Equatable, Sendable {
-        /// The file on the server is no longer the one that was opened (or last saved).
+        /// The file on the server is no longer the one that was opened (or last saved), or, right
+        /// after it was written, not the one that was written.
         case changedOnServer(current: RemoteItem)
         /// The characters (up to 5) that the document's encoding cannot hold; nothing was written.
         case unrepresentable(String)
@@ -211,11 +212,13 @@ public final class RemoteTextFile {
             do { try await writer.close() } catch {}
             throw .remote(error)
         }
+        let there = try? await fs.stat(targetPath)
+        if let there, EditCopy.isAnother(there, than: UInt64(bytes.count)) { throw .changedOnServer(current: there) }
         serverCopyMayBeIncomplete = false
 
         updated.markSaved(bytes)
         document = updated
-        let written = (try? await fs.stat(targetPath))
+        let written = there
             ?? RemoteItem(path: targetPath, name: item.name, kind: .file, size: UInt64(bytes.count))
         snapshot = RemoteFileSnapshot(written)
         item.size = written.size

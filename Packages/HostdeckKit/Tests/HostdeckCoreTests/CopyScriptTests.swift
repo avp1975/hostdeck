@@ -375,7 +375,7 @@ struct CopyScriptTests {
             var bin = try tools(["cp": ownerRefused(in: dir, after: setID)], in: dir)
             #expect(try await copy("a", to: "b", in: dir, tools: bin) == .done)
             #expect(try sh("cat log", in: dir) == "-RPp\n-RP\n")
-            #expect(try sh("stat -f %Mp%Lp b b/f b/d b/d/g out", in: dir) == "0755\n0755\n0755\n0750\n4755\n")
+            #expect(try sh("stat -f %Mp%Lp b b/f b/d b/d/g out", in: dir) == "6755\n0755\n2755\n0750\n4755\n")
 
             // They cannot be taken away, or that cannot be checked: no copy.
             for broken in ["chmod", "find"] {
@@ -387,6 +387,16 @@ struct CopyScriptTests {
                 #expect(try names(dir) == ["a", "log", "out", "tools"])
                 try sh("mkdir b", in: dir)
             }
+        }
+    }
+
+    /// Folders keep their bits, also where they cannot be taken away (a mount with fixed modes).
+    @Test func foldersKeepTheirSetGID() async throws {
+        try await withFolder { dir async throws in
+            try sh("mkdir -p a/d; echo 1 > a/d/g; chmod 755 a a/d; chmod 644 a/d/g", in: dir)
+            let bin = try tools(["cp": ownerRefused(in: dir, after: "/bin/chmod 2755 \"$4\" \"$4\"/d"), "chmod": "exit 0"], in: dir)
+            #expect(try await copy("a", to: "b", in: dir, tools: bin) == .done)
+            #expect(try sh("stat -f %Mp%Lp b b/d b/d/g", in: dir) == "2755\n2755\n0644\n")
         }
     }
 

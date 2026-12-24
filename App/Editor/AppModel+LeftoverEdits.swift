@@ -140,7 +140,11 @@ extension AppModel {
         } catch {
             return .failed(error.userMessage)
         }
-        guard !Task.isCancelled, !isQuitting else { return nil }
+        guard !Task.isCancelled else { return nil }
+        guard !isQuitting else {
+            uploadsStoppedByQuit.append(FileBrowserController.displayName(edit.name))
+            return nil
+        }
         let write = Task { [leftoverEdits] in await leftoverEdits.upload(edit, on: fs, replacing: replacing) }
         session.finishBeforeClosing(write)
         leftoverUploads[edit.id]?.isWriting = true
@@ -197,6 +201,24 @@ extension AppModel {
     }
 
     // MARK: Closing and quitting
+
+    /// The person stays in the app after all: the pauses that a review of this quit has kept end, and
+    /// uploads of old edits that did not begin because of it are told about.
+    func quitCalledOff() {
+        releaseQuitUploadHold()
+        isQuitting = false
+        guard !uploadsStoppedByQuit.isEmpty else { return }
+        let names = uploadsStoppedByQuit.joined(separator: ", ")
+        uploadsStoppedByQuit = []
+        let title = String(localized: "Could not upload “\(names)” to the server")
+        let message = String(localized: "Quitting stopped the upload. The edit is kept: to upload it, choose File → Edits Not Uploaded…")
+        if let shown = alert {
+            // Why quitting was called off, set just now.
+            alert = AppAlert(title: shown.title, message: [shown.message, title + ".", message].joined(separator: "\n\n"))
+        } else {
+            alert = AppAlert(title: title, message: message)
+        }
+    }
 
     /// An edit is being written to its server.
     var isWritingLeftovers: Bool { leftoverUploads.values.contains(where: \.isWriting) }

@@ -321,7 +321,7 @@ final class ServerCopyTests {
             #expect(outcome == .done)
             #expect(try await sh(place.helper, "cat \(q(tools))/log") == "-RPp\n-RP\n")
             #expect(try await sh(place.helper, "cd \(q(base)); stat -c '%U %a' b b/f b/d b/d/g out")
-                    == "root 755\nroot 755\nroot 755\nroot 755\ntester 4755\n")
+                    == "root 755\nroot 755\nroot \(cp.contains("busybox") ? "2755" : "755")\nroot 755\ntester 4755\n")
             let removed = try await root.runCommand("sudo -n rm -rf -- \(q(base + "/b"))", input: [], timeout: .seconds(20))
             #expect(removed.exitStatus == 0)
         }

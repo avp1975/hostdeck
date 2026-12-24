@@ -267,6 +267,19 @@ import Testing
         #expect(manager.selectedID == previous.id)
     }
 
+    /// A tab that is still signing in gives way to a new one: that does not lead back to the servers.
+    @Test(arguments: [false, true]) func aReplacedTabIsNotClosedByThePerson(forReplacement: Bool) async throws {
+        let manager = makeManager(FakeConnectionFactory())
+        manager.askSecret = { _ in
+            try? await Task.sleep(for: .seconds(5))
+            return nil
+        }
+        let connecting = Task { await manager.connect(passwordServer(), forceNew: true) }
+        #expect(await waitUntil { manager.sessions.first?.state == .connecting })
+        await manager.close(try #require(manager.sessions.first).id, forReplacement: forReplacement)
+        #expect(await connecting.value.closedWhileSelected == !forReplacement)
+    }
+
     // MARK: Secrets
 
     @Test func missingPasswordAsksAndCancelReturnsNoSession() async throws {

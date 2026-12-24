@@ -162,9 +162,9 @@ public final class Session: Identifiable {
     /// The closes of retired listeners, chained; a bind waits for those begun before it.
     @ObservationIgnored var forwardCloses: Task<Void, Never>?
 
-    /// The server refused a command in this tab (an account without a shell, such as an SFTP-only
-    /// login): the owner and group cannot be changed here (`canChangeOwner`), and copies on the
-    /// server go through this Mac (`paste`).
+    /// The server refused a command on the installed connection (an account without a shell, such as
+    /// an SFTP-only login): the owner and group cannot be changed here (`canChangeOwner`), and copies
+    /// on the server go through this Mac (`paste`).
     var commandsRefused = false
 
     /// The sudo password, once sudo accepted it on the installed connection
@@ -321,13 +321,26 @@ public final class Session: Identifiable {
         transfers = TransferManager(fileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
             guard let session = owner.session else { throw .connectionLost }
             return try await session.transferFileSystem()
+        }, cleanupFileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
+            guard let session = owner.session else { throw .connectionLost }
+            return try await session.cleanupFileSystem()
         }, local: manager.localFileSystem)
+        // Not over FTP: there every request may have to wait for one of the few connections, and a turn
+        // must not be held meanwhile.
+        if server.proto == .sftp { transfers.pasteTurns = PasteTurns(turns: manager.fileWriteTurns, server: server.id) }
         owner.session = self
     }
 
     /// The installed connection's file system for transfers; `.connectionLost` unless connected.
     func transferFileSystem() async throws(RemoteError) -> RemoteFileSystem {
         guard state == .connected, !isClosed, let connection else { throw .connectionLost }
+        return try await connection.transferFileSystem()
+    }
+
+    /// The same for removing what pastes left on the server: in a closing tab too, until its
+    /// connection is detached.
+    private func cleanupFileSystem() async throws(RemoteError) -> RemoteFileSystem {
+        guard state == .connected, let connection else { throw .connectionLost }
         return try await connection.transferFileSystem()
     }
 
@@ -351,7 +364,9 @@ public final class Session: Identifiable {
     public func paste(_ items: [RemoteItem], to folder: String, move: Bool) -> TransferJob {
         var copier: ServerCopier?
         if server.proto.supportsTerminal, !commandsRefused, let connection {
-            copier = ServerCopier(connection) { [weak self] in self?.commandsRefused = true }
+            copier = ServerCopier(connection) { [weak self, id = connectionID] in
+                if let self, id == self.connectionID { self.commandsRefused = true }
+            }
         }
         return transfers.paste(items, to: folder, move: move, via: copier)
     }
@@ -671,6 +686,7 @@ public final class Session: Identifiable {
         connectionID += 1
         let id = connectionID
         sudoPassword = nil
+        commandsRefused = false
         self.connection = connection
         connection.setOnDisconnect { [weak self] in
             Task { @MainActor [weak self] in self?.connectionDropped(id) }
@@ -951,12 +967,14 @@ public final class Session: Identifiable {
         connectTask = nil
         setSignInProgress(isAwaiting: false, message: nil)
         stopLoading()
-        // A copy's upload that is running ends first (never cut off), on the open connection,
-        // unless that connection turns out to be dead.
+        // The transfers are told to stop first: a write below may wait for a connection that one of
+        // them holds. They remove their partial files from here on, while the connection is still open.
+        transfers.cancelAll()
+        // A copy's upload that is running ends (never cut off), on the open connection, unless that
+        // connection turns out to be dead.
         isFinishingWrites = true
         await closeEditors()
         isFinishingWrites = false
-        // Transfers stop and remove their partial files while the connection is still open.
         await transfers.cancelAll(waitingAtMost: Self.transferShutdownLimit)
         rememberedSecrets = [:]
         let oldShell = detachShell()

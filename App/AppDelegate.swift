@@ -83,8 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     externalEditsReviewed = true
                     sender.terminate(nil)
                 } else {
-                    model.releaseQuitUploadHold()  // kept by an earlier round of this quit, if any
-                    model.isQuitting = false
+                    model.quitCalledOff()
                 }
             }
             return .terminateCancel
@@ -92,8 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let count = model.activeTransferCount
         if count > 0 {
             guard TransferAbortConfirmation.quit(activeTransfers: count) else {
-                model.releaseQuitUploadHold()  // paused by the review of this quit
-                model.isQuitting = false
+                model.quitCalledOff()
                 return .terminateCancel
             }
         } else if !model.hasClosingTabs && !hasEditors && !model.isWritingLeftovers {

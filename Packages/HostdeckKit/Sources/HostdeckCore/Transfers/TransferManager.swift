@@ -35,6 +35,10 @@ public final class TransferManager {
         set { slots.setLimit(newValue) }
     }
     @ObservationIgnored private let fileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
+    /// For the removal of what pastes left: also while the tab is closing, when no job may start.
+    @ObservationIgnored private let cleanupFileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
+    /// The turns that pastes take at the server's files; nil: none (see `PasteEngine.turns`).
+    @ObservationIgnored var pasteTurns: PasteTurns?
     @ObservationIgnored private let local: LocalFileSystem
     @ObservationIgnored private let slots: TransferSlots
     @ObservationIgnored private let localPaths: LocalPathRegistry
@@ -52,17 +56,22 @@ public final class TransferManager {
     static var connectionLostMessage: String { loc("Connection lost") }
 
     /// `fileSystem` is asked once per job (it must give the current connection's transfer
-    /// file system, `.connectionLost` while there is none).
+    /// file system, `.connectionLost` while there is none). `cleanupFileSystem`: the same for removing
+    /// what pastes left, as long as there is a connection; nil: `fileSystem`.
     public convenience init(fileSystem: @escaping @MainActor () async throws(RemoteError) -> RemoteFileSystem,
+                            cleanupFileSystem: (@MainActor () async throws(RemoteError) -> RemoteFileSystem)? = nil,
                             local: LocalFileSystem, maxParallelFiles: Int = 3) {
-        self.init(fileSystem: fileSystem, local: local, maxParallelFiles: maxParallelFiles, localPaths: .shared)
+        self.init(fileSystem: fileSystem, cleanupFileSystem: cleanupFileSystem, local: local,
+                  maxParallelFiles: maxParallelFiles, localPaths: .shared)
     }
 
     /// `localPaths`: the local files being written; shared by every manager of the app (tests
     /// with an in-memory disk use their own).
     init(fileSystem: @escaping @MainActor () async throws(RemoteError) -> RemoteFileSystem,
+         cleanupFileSystem: (@MainActor () async throws(RemoteError) -> RemoteFileSystem)? = nil,
          local: LocalFileSystem, maxParallelFiles: Int, localPaths: LocalPathRegistry) {
         self.fileSystem = fileSystem
+        self.cleanupFileSystem = cleanupFileSystem ?? fileSystem
         self.local = local
         self.slots = TransferSlots(maxParallelFiles, small: TransferEngine.smallFilesAtOnce)
         self.localPaths = localPaths
@@ -87,6 +96,7 @@ public final class TransferManager {
         jobs.removeAll { !$0.isActive }
     }
 
+    /// Tells every job to stop, without waiting for it.
     public func cancelAll() {
         for job in jobs { job.cancel() }
     }
@@ -140,7 +150,7 @@ public final class TransferManager {
         for attempt in 0..<5 {
             if attempt > 0 { try? await Task.sleep(for: leftoverPause) }
             do throws(RemoteError) {
-                if let text = try await leftover.clear(on: try await fileSystem()) { leftover.job.report(leftover.name, text) }
+                if let text = try await leftover.clear(on: try await cleanupFileSystem()) { leftover.job.report(leftover.name, text) }
                 return true
             } catch .connectionLost {
                 return false
@@ -232,7 +242,7 @@ public final class TransferManager {
         let job = TransferJob(direction: move ? .move : .copy, title: title)
         let engine = PasteEngine(
             items: items, folder: folder, move: move, copier: copier, job: job, slots: slots,
-            pairOpening: pairOpening, sizeInterval: copySizeInterval,
+            pairOpening: pairOpening, sizeInterval: copySizeInterval, turns: pasteTurns,
             ask: { [weak self] question in await self?.ask(question) ?? nil },
             // Not weak: what is left is removed even when the tab goes. The job lets go when it ends.
             leave: { leftover in

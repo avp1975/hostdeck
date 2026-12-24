@@ -453,8 +453,16 @@ public final class EditSession: Identifiable {
         case nil:
             break
         }
+        let written: RemoteFileSnapshot
+        switch await EditCopy.written(result, at: targetPath, on: fs) {
+        case .upload(let snapshot): written = snapshot
+        case .another(let current):
+            // The edit did not get there: it stays one, whatever it holds.
+            serverCopyMayBeIncomplete = true
+            setState(.conflict(current))
+            return
+        }
         baseHash = result.hash
-        let written = await EditCopy.writtenSnapshot(of: result, at: targetPath, on: fs)
         snapshot = written
         await updateRecord { $0.noteUploaded(result, as: written) }
         setState(.uploaded(Date()))
@@ -692,12 +700,26 @@ enum EditCopy {
         return result
     }
 
-    /// The server's size and date after a complete upload; only the size when it does not say.
-    static func writtenSnapshot(of upload: Upload, at path: String, on fs: RemoteFileSystem) async -> RemoteFileSnapshot {
-        guard let written = try? await fs.stat(path) else {
-            return RemoteFileSnapshot(size: upload.size, modified: nil)
+    /// What the server has after an upload that went through.
+    enum Written {
+        /// The file as uploaded: its size and date; only the size when the server does not say.
+        case upload(RemoteFileSnapshot)
+        /// A file of another size. The one that was written has lost its name meanwhile (a server goes
+        /// on writing to an open file that is renamed or replaced), or not all of it was kept.
+        case another(RemoteItem)
+    }
+
+    static func written(_ upload: Upload, at path: String, on fs: RemoteFileSystem) async -> Written {
+        guard let there = try? await fs.stat(path) else {
+            return .upload(RemoteFileSnapshot(size: upload.size, modified: nil))
         }
-        return RemoteFileSnapshot(written)
+        return isAnother(there, than: upload.size) ? .another(there) : .upload(RemoteFileSnapshot(there))
+    }
+
+    /// `there`, looked at after a complete upload of `size` bytes, is not what was uploaded. An unknown
+    /// size says nothing.
+    static func isAnother(_ there: RemoteItem, than size: UInt64) -> Bool {
+        there.size.map { $0 != size } ?? false
     }
 
     /// Every stream is closed on every path.

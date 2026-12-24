@@ -111,6 +111,27 @@ import Testing
         withExtendedLifetime(manager) {}
     }
 
+    /// A paste replaces the file while it is written: what was written is not there.
+    @Test func saveThatDidNotGetThereIsNotASave() async throws {
+        let (manager, factory, session, item) = try await connected(Data("hello\n".utf8))
+        let fs = factory.fileSystem, path = path
+        let file = try await RemoteTextFile.open(item, in: session)
+        fs.onCall = { fs, call in
+            guard call == "stat \(path)", fs.calls.contains("write \(path)") else { return }
+            fs.setContent(Data("pasted meanwhile\n".utf8), at: path)
+        }
+        file.text = "mine\n"
+        await #expect { try await file.save(text: file.text, force: false) } throws: { error in
+            if case .changedOnServer(let current)? = error as? RemoteTextFile.SaveError { current.size == 17 } else { false }
+        }
+        #expect(file.isDirty && file.serverCopyMayBeIncomplete && file.text == "mine\n")
+
+        fs.onCall = nil
+        try await file.save(text: file.text, force: true)
+        #expect(fs.content(at: path) == Data("mine\n".utf8) && !file.isDirty)
+        withExtendedLifetime(manager) {}
+    }
+
     @Test func forceSaveOverwrites() async throws {
         let (manager, factory, session, item) = try await connected(Data("hello\n".utf8))
         let fs = factory.fileSystem

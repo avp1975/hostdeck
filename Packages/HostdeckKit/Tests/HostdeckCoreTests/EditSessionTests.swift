@@ -427,6 +427,66 @@ final class ManualFileWatcher: FileWatcher {
         #expect(s.session.editSessions.isEmpty)
     }
 
+    /// A paste replaces the file while it is written: the open file is another one by then.
+    private func replaceAfterTheWrite(_ fs: FakeFileSystem, size: Int = 30) {
+        let path = path
+        fs.onCall = { fs, call in
+            guard call == "stat \(path)", fs.calls.contains("write \(path)") else { return }
+            fs.setContent(Data(repeating: 65, count: size), at: path)
+        }
+    }
+
+    @Test func anUploadThatDidNotGetThereIsAConflict() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[ExactText(path)])
+        let url = try #require(edit.localURL)
+        replaceAfterTheWrite(s.fs)
+        save("mine\n", at: url, in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) || isUploaded(edit.state) })
+        #expect(isConflict(edit.state))
+        #expect(await edit.hasUnuploadedChanges())
+        #expect(s.local.content(url.path(percentEncoded: false)) == Data("mine\n".utf8))
+        let record = try #require(EditRecord.read(EditRecord.url(forCopyFolder: url.deletingLastPathComponent()), local: s.local))
+        #expect(record.writeStarted && record.hash == Data(SHA256.hash(data: Data("hello\n".utf8))))
+
+        s.fs.onCall = nil
+        await edit.resolveConflict(overwrite: true)
+        #expect(await waitUntil { isUploaded(edit.state) })
+        #expect(s.fs.content(at: path) == Data("mine\n".utf8))
+        #expect(await !edit.hasUnuploadedChanges())
+    }
+
+    /// Without a size nothing is known, and the upload counts.
+    @Test func anUnknownSizeAfterAnUploadIsNoConflict() async throws {
+        let s = try await stand()
+        await s.session.openInEditor(s.item, app: nil)
+        let edit = try #require(s.session.editSessions[ExactText(path)])
+        let path = path
+        s.fs.onCall = { fs, call in
+            if call == "stat \(path)", fs.calls.contains("write \(path)") { fs.update(path) { $0.size = nil } }
+        }
+        save("mine\n", at: try #require(edit.localURL), in: s.local)
+        s.watcher.fire()
+        #expect(await waitUntil { isConflict(edit.state) || isUploaded(edit.state) })
+        #expect(isUploaded(edit.state))
+    }
+
+    @Test func aLeftoverUploadThatDidNotGetThereIsAConflict() async throws {
+        let s = try await stand()
+        let (found, old) = try await leftover("from the earlier run\n", s)
+        replaceAfterTheWrite(s.fs)
+        let outcome = await found.upload(old, on: try await s.session.editingFileSystem())
+        guard case .conflict(let current) = outcome else {
+            Issue.record("\(outcome)")
+            return
+        }
+        #expect(current.size == 30)
+        #expect(found.edits.count == 1 && found.edits.first?.previousWriteMayBeCutShort == true)
+        #expect(s.local.content(old.copy.path(percentEncoded: false)) == Data("from the earlier run\n".utf8))
+    }
+
     /// An edit of `a.txt` left by an earlier run, of the text the server has now.
     private func leftover(_ text: String, _ s: Stand) async throws -> (LeftoverEdits, LeftoverEdit) {
         let copyFolder = cacheRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)

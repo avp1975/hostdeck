@@ -5497,6 +5497,16 @@
         }
       }
     },
+    "Quitting stopped the upload. The edit is kept: to upload it, choose File → Edits Not Uploaded…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантаження зупинено через вихід із програми. Зміни збережено: щоб їх вивантажити, виберіть «Файл» → «Невивантажені зміни…»."
+          }
+        }
+      }
+    },
     "Uploading…" : {
       "localizations" : {
         "uk" : {

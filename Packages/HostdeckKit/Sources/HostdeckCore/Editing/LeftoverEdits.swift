@@ -107,7 +107,8 @@ public final class LeftoverEdits {
         /// changed (or was missing, as between an app's delete and write) right after it was
         /// uploaded.
         case done
-        /// The server's file (this one) may not be the one that was edited; nothing was written.
+        /// The server's file (this one) may not be the one that was edited, and nothing was written; or
+        /// it is not the one that was written, right after that.
         /// Ask, then call `upload` with it as `replacing`.
         case conflict(RemoteItem)
         /// The edit is no longer listed and was not uploaded: it was moved to the Trash.
@@ -181,7 +182,12 @@ public final class LeftoverEdits {
         case .local(let message)?: return .failed(message)
         case nil: break
         }
-        let written = await EditCopy.writtenSnapshot(of: result, at: path, on: fs)
+        let written: RemoteFileSnapshot
+        switch await EditCopy.written(result, at: path, on: fs) {
+        case .upload(let snapshot): written = snapshot
+        // The record keeps saying that a write was started.
+        case .another(let current): return .conflict(current)
+        }
         await updateRecord(of: id) { $0.noteUploaded(result, as: written) }
 
         if case .hash(let now) = await EditCopy.hash(url, local: local), now == result.hash {

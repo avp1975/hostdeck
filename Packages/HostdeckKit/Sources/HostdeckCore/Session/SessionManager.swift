@@ -168,18 +168,19 @@ public final class SessionManager {
 
     /// Closes the tab: pending work and auto-reconnect are cancelled, the shell and
     /// connection closed. If it was selected, the next tab (else the previous) is selected.
-    public func close(_ id: UUID) async {
-        await close(id, selecting: nil)
+    /// `forReplacement`: another tab takes its place, so it does not count as `closedWhileSelected`.
+    public func close(_ id: UUID, forReplacement: Bool = false) async {
+        await close(id, selecting: nil, forReplacement: forReplacement)
     }
 
     /// `preferred`: the tab to select in place of the neighbour, if it is open. A tab that is not
     /// selected (any more) leaves the selection alone.
-    private func close(_ id: UUID, selecting preferred: UUID?) async {
+    private func close(_ id: UUID, selecting preferred: UUID?, forReplacement: Bool = false) async {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         let session = sessions.remove(at: index)
         dropUnusedDoubts()
         if selectedID == id {
-            session.closedWhileSelected = true
+            session.closedWhileSelected = !forReplacement
             if let preferred, self.session(preferred) != nil {
                 selectedID = preferred
             } else {
