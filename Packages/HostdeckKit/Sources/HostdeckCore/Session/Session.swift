@@ -247,7 +247,7 @@ public final class Session: Identifiable {
     /// Identifies the installed connection; disconnect callbacks from older ones are ignored.
     @ObservationIgnored private(set) var connectionID = 0
     @ObservationIgnored private var loadGeneration = 0
-    @ObservationIgnored private var loadTask: Task<Result<[RemoteItem], RemoteError>, Never>?
+    @ObservationIgnored private var loadTask: Task<Result<LoadedFolder, RemoteError>, Never>?
     @ObservationIgnored private var connectTask: Task<ConnectOutcome, Never>?
     @ObservationIgnored private var autoReconnectTask: Task<Void, Never>?
     /// Checks the installed connection every `keepAliveInterval`; stops with it.
@@ -341,6 +341,8 @@ public final class Session: Identifiable {
 
     private enum Navigation {
         case go, refresh
+        /// Like `go`, for a path that was typed.
+        case typed
         /// Back/forward: the history to adopt once the listing succeeds.
         case history(NavigationHistory)
     }
@@ -348,6 +350,13 @@ public final class Session: Identifiable {
     public func open(_ path: String) async throws(RemoteError) {
         try ensureConnected()
         try await load(path, .go)
+    }
+
+    /// Opens a folder whose path was typed: when the server has no folder of that name, but has it
+    /// in another spelling (composed, decomposed), that one is opened.
+    public func openTyped(_ path: String) async throws(RemoteError) {
+        try ensureConnected()
+        try await load(path, .typed)
     }
 
     /// Shows `path` (absolute). Connected: opens it like `open` (errors are thrown). Otherwise
@@ -399,21 +408,23 @@ public final class Session: Identifiable {
         guard state == .connected, fileSystem != nil else { throw .connectionLost }
     }
 
-    /// Lists `target`; a newer load supersedes this one (`.cancelled`, nothing applied).
-    private func load(_ target: String, _ navigation: Navigation) async throws(RemoteError) {
+    /// Lists `requested` and shows it; a newer load supersedes this one (`.cancelled`, nothing
+    /// applied).
+    private func load(_ requested: String, _ navigation: Navigation) async throws(RemoteError) {
         guard let fs = fileSystem else { throw .connectionLost }
         loadGeneration += 1
         let generation = loadGeneration
         loadTask?.cancel()
-        let task = Task { () -> Result<[RemoteItem], RemoteError> in
+        let typed = if case .typed = navigation { true } else { false }
+        let task = Task { () -> Result<LoadedFolder, RemoteError> in
             do throws(RemoteError) {
-                return .success(try await fs.list(target))
+                return .success(try await Self.list(requested, typed: typed, on: fs))
             } catch {
                 return .failure(error)
             }
         }
         loadTask = task
-        loadingPath = target
+        loadingPath = requested
 
         let result = await withTaskCancellationHandler {
             await task.value
@@ -424,12 +435,12 @@ public final class Session: Identifiable {
         guard generation == loadGeneration else { throw .cancelled }
         loadTask = nil
         loadingPath = nil
-        let listed = try result.get()
+        let (target, listed) = try result.get()
         if path.isEmpty {
             history = NavigationHistory(target)
         } else {
             switch navigation {
-            case .go: history.go(target)
+            case .go, .typed: history.go(target)
             case .history(let moved): history = moved
             case .refresh: break
             }
@@ -441,6 +452,31 @@ public final class Session: Identifiable {
         path = target
         items = listed
         listingGeneration += 1
+    }
+
+    private typealias LoadedFolder = (path: String, items: [RemoteItem])
+
+    /// The folder at `path`; one that is not there is looked for in another spelling if the path was
+    /// `typed`. With the path of what was listed.
+    private nonisolated static func list(_ path: String, typed: Bool,
+                                         on fs: RemoteFileSystem) async throws(RemoteError) -> LoadedFolder {
+        do throws(RemoteError) {
+            return (path, try await fs.list(path))
+        } catch {
+            guard typed, case .notFound = error else { throw error }
+            let stored: String?
+            do throws(RemoteError) {
+                stored = try await fs.storedSpelling(of: path)
+            } catch .connectionLost {
+                throw .connectionLost
+            } catch .cancelled {
+                throw .cancelled
+            } catch {
+                stored = nil  // a folder on the way cannot be listed
+            }
+            guard let stored, ExactText(stored) != ExactText(path) else { throw error }
+            return (stored, try await fs.list(stored))
+        }
     }
 
     // MARK: Operations (in the shown folder, then refresh)

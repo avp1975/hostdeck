@@ -397,6 +397,17 @@ struct FTPFileSystemTests {
         }
     }
 
+    /// A file with a composed name, downloaded (the Mac's URL of it is decomposed) and uploaded again: one file.
+    @Test(arguments: StandServer.allCases)
+    func downloadedFileGoesBackToItsName(server: StandServer) async throws {
+        let temp = FileManager.default.temporaryDirectory.appending(path: "hostdeck-it-names-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            try await checkRoundTripOfComposedNames(fs, dir: dir, temp: temp)
+        }
+    }
+
     /// vsftpd serves names as bytes on disk; in «Auto» the cp1251 folder settles new names on Windows-1251.
     @Test func cp1251RoundTrip() async throws {
         try await withScratch(.vsftpd, encoding: .auto) { (fs: FTPFileSystem, dir: String) async throws in
@@ -520,6 +531,76 @@ struct FTPFileSystemScriptedTests {
         #expect(try await !renamed(from, to: to, listed: [from, to]))
         #expect(try await !renamed(from, to: to, listed: [to]))
         #expect(try await !renamed(from, to: to, listed: nil))
+    }
+
+    /// `action` on a server with Windows-1251 names and neither `MLST` nor `SIZE`: `stat` has only the folder's
+    /// listing, where `/d` has `listed` (`ls -l` lines without the date). What the server was told.
+    private func onPlainCp1251Server(listed: [String], _ action: (FTPFileSystem) async throws -> Void) async throws -> [String] {
+        let lines = listed.map { $0.replacingOccurrences(of: "|", with: " 1 u u 2 Nov 21 10:00 ") + "\r\n" }.joined()
+        let data = try await ScriptedTCPServer.start(reply: try #require(lines.data(using: .windowsCP1251)))
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script(
+            feat: "211-Features:\r\n EPSV\r\n211 End\r\n"
+        ) { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case "CWD /d": "250 OK\r\n"
+            case _ where line.hasPrefix("CWD "): "550 No such folder\r\n"
+            case _ where line.hasPrefix("LIST"): "150 Here it comes\r\n226 Done\r\n"
+            case _ where line.hasPrefix("STOR "): "150 Go on\r\n226 Done\r\n"
+            case _ where line.hasPrefix("RNFR "): "350 Go on\r\n"
+            case _ where line.hasPrefix("RNTO "), _ where line.hasPrefix("DELE "): "250 Done\r\n"
+            default: "500 ?\r\n"
+            }
+        })
+        var server = Server(proto: .ftp, host: "127.0.0.1", port: scripted.port, user: "u")
+        server.nameEncoding = .windows1251
+        let (fs, pool) = try await makeFileSystem(server, password: "p")
+        do { try await action(fs) } catch {
+            await pool.close(); await scripted.stop(); await data.stop()
+            throw error
+        }
+        await pool.close(); await scripted.stop(); await data.stop()
+        return scripted.received
+    }
+
+    /// Both spellings of U+0439 are one byte in Windows-1251, so they are one file: an upload or a rename to the
+    /// other spelling would replace it.
+    @Test func bothSpellingsAreOneNameInASingleByteEncoding() async throws {
+        let typed = "/d/\u{438}\u{306}.txt"
+        let received = try await onPlainCp1251Server(listed: ["-rw-r--r--|\u{439}.txt", "-rw-r--r--|a.txt"]) { (fs: FTPFileSystem) async throws in
+            #expect(try await fs.stat(typed).kind == .file)
+            await #expect(throws: RemoteError.alreadyExists(path: typed)) {
+                let writer = try await fs.openWrite(typed, mode: .createNew, permissions: nil)
+                try await writer.close()
+            }
+            await #expect(throws: RemoteError.alreadyExists(path: typed)) { try await fs.rename("/d/a.txt", to: typed) }
+        }
+        #expect(!received.contains { $0.hasPrefix("STOR ") || $0.hasPrefix("RNTO ") })
+    }
+
+    /// U+0439 to its capital: the capital is another file when both are listed, whatever spelling is typed.
+    @Test func caseOnlyRenameInASingleByteEncoding() async throws {
+        let capital = "/d/\u{418}\u{306}.txt"
+        let refused = try await onPlainCp1251Server(listed: ["-rw-r--r--|\u{439}.txt", "-rw-r--r--|\u{419}.txt"]) { fs in
+            await #expect(throws: RemoteError.alreadyExists(path: capital)) {
+                try await fs.rename("/d/\u{439}.txt", to: capital)
+            }
+        }
+        #expect(!refused.contains { $0.hasPrefix("RNTO ") })
+        // The same name for the server: nothing else can be replaced.
+        let same = try await onPlainCp1251Server(listed: ["-rw-r--r--|\u{439}.txt"]) { fs in
+            try await fs.rename("/d/\u{439}.txt", to: "/d/\u{438}\u{306}.txt")
+        }
+        #expect(same.contains { $0.hasPrefix("RNTO ") })
+    }
+
+    /// A folder that has become a link is still seen as one.
+    @Test func linkInTheOtherSpellingIsRemovedAsALink() async throws {
+        let path = "/d/\u{438}\u{306}"
+        let received = try await onPlainCp1251Server(listed: ["lrwxrwxrwx|\u{439} -> x"]) { fs in
+            try await fs.delete(RemoteItem(path: path, name: "\u{438}\u{306}", kind: .directory))
+        }
+        #expect(received.contains { $0.hasPrefix("DELE ") })
     }
 
     /// `FEAT` names only `MLST`, the server does not know `MLSD`: `LIST -a`, and `MLSD` is not tried again on that

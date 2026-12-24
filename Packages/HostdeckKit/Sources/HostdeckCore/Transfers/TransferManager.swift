@@ -275,7 +275,8 @@ struct TransferEngine: Sendable {
         switch work.source {
         case .upload:
             direction = .upload
-            destination = RemoteDestination(fs: fs, base: work.remoteFolder ?? "/", topName: work.exactName)
+            destination = RemoteDestination(fs: fs, base: work.remoteFolder ?? "/", topName: work.exactName,
+                                            matching: .macSpelling)
         case .download:
             direction = .download
             destination = LocalDestination(local: local, base: work.localFolder ?? URL(filePath: "/"),
@@ -295,10 +296,6 @@ struct TransferEngine: Sendable {
         var decisionForAll: ConflictDecision?
         var filesSeen = 0
         var pending = 0
-        // The Mac's names of the files downloaded so far, as its disk compares them. Two files of
-        // the server can have one name there (spelling, letter case): the second never replaces the
-        // first unless the person says so for that file.
-        var downloaded: Set<String> = []
         let exact = work.exactName != nil
         // Every path of the plan, folded: a download's temporary name never takes the name of
         // another file of the same job (`x` and `x.hostdeck-download`).
@@ -339,12 +336,12 @@ struct TransferEngine: Sendable {
 
                 // Conflicts: settled before the destination is opened.
                 let folder = Array(relative.dropLast())
-                let original = destination.name(of: relative)
-                var name = original
+                var name = relative[relative.count - 1]
                 var replace = false
                 var answered = false
                 var decision: ConflictDecision? = exact ? (work.exactPolicy == .replace ? .replace : .keepBoth) : nil
                 do throws(RemoteError) {
+                    let original = try await destination.resolvedName(of: relative)
                     // Another transfer may take the name between the check and the reservation:
                     // then it is checked again (with the decision already made, if any).
                     while true {
@@ -375,7 +372,12 @@ struct TransferEngine: Sendable {
                             case .skip:
                                 progress.skipFile(planned: planned)
                                 continue entries
-                            case .replace where !answered && destination.localKey(in: folder, name).map(downloaded.contains) == true:
+                            case .replace where !answered && destination.isOwn(in: folder, name):
+                                // Two sources can have one name at the destination (spelling, letter
+                                // case): the second never replaces the first unless the person says so
+                                // for that file. So "Replace" for all, repeated on two spellings that
+                                // the Mac takes for one, adds a numbered copy every time: which of the
+                                // files there came from which spelling is not known.
                                 name = try await destination.freeName(in: folder, for: name)
                             case .replace where destination.isTemporary(in: folder, name):
                                 // Another download's temporary file: never replaced; kept apart.
@@ -396,7 +398,6 @@ struct TransferEngine: Sendable {
                     break entries
                 }
 
-                if let key = destination.localKey(in: folder, name) { downloaded.insert(key) }
                 let temporaryClash = planPaths.contains(
                     LocalPathRegistry.fold(Self.key(folder + [name + FileTransfer.temporarySuffix])))
                 let small = fs.opensManySmallFiles && entry.size <= Self.smallFile
@@ -692,6 +693,8 @@ enum TransferTarget: Sendable {
 protocol TransferDestination: AnyObject {
     /// The name at the destination of the item at `relative` (the selected item may be renamed).
     func name(of relative: [String]) -> String
+    /// The name the item at `relative` goes under: `name(of:)`, or what the destination has it as.
+    func resolvedName(of relative: [String]) async throws(RemoteError) -> String
     /// Creates the folder at `relative`, or merges into an existing one; an existing file with
     /// that name is `.alreadyExists`.
     func makeFolder(_ relative: [String]) async throws(RemoteError)
@@ -705,13 +708,16 @@ protocol TransferDestination: AnyObject {
     /// other transfer holds it (false: check again); a replacement may share it.
     func reserve(in folder: [String], _ name: String, replace: Bool) -> Bool
     func target(in folder: [String], _ name: String) -> TransferTarget
-    /// `name` in `folder` as the Mac's disk compares it; nil for a destination on a server.
-    func localKey(in folder: [String], _ name: String) -> String?
+    /// `name` was given to a file of this job, which is there now or on its way (names compared as
+    /// the destination does).
+    func isOwn(in folder: [String], _ name: String) -> Bool
     /// The destination path, for messages.
     func display(_ folder: [String], _ name: String) -> String
 }
 
 extension TransferDestination {
+    func resolvedName(of relative: [String]) async throws(RemoteError) -> String { name(of: relative) }
+
     /// `relative` with the selected item's name mapped to its destination name.
     func mapped(_ relative: [String]) -> [String] {
         guard let first = relative.first else { return relative }
@@ -731,38 +737,74 @@ private struct SpelledNames<Value> {
     /// The value of `name` in any spelling.
     func anySpelling(of name: String) -> Value? { bySpelling[name]?.first?.value }
 
+    /// `name` as it is written here: itself, or its other spelling when there is exactly one.
+    func written(_ name: String) -> String? {
+        if self[name] != nil { return name }
+        guard let spellings = bySpelling[name], spellings.count == 1 else { return nil }
+        return spellings[0].name
+    }
+
     /// A name that is there already keeps its value.
     mutating func add(_ name: String, _ value: Value) {
         if self[name] == nil { bySpelling[name, default: []].append((name, value)) }
     }
 }
 
+/// How `RemoteDestination` looks for a name on the server.
+enum NameMatching {
+    /// Byte for byte, as the server does. The one for names that came from a server.
+    case bytes
+    /// For uploads from the Mac, where a file URL always holds the decomposed spelling whatever the
+    /// name was: a name the folder does not have, but has in exactly one other spelling, is that one.
+    case macSpelling
+}
+
 final class RemoteDestination: TransferDestination {
     private let fs: RemoteFileSystem
     private let base: String
     private let topName: String?
+    private let matching: NameMatching
+    /// The server's paths of the job's folders, by their path in the job. A folder that has another
+    /// spelling on the server changes the path of everything in it.
+    private var folders: [ExactText: String] = [:]
     /// Known contents of destination folders (by path), filled by one listing per folder.
     private var listings: [ExactText: SpelledNames<RemoteItem>] = [:]
     /// Names given to files of the job, by folder path.
     private var reserved: [ExactText: SpelledNames<ExistingItem>] = [:]
 
-    init(fs: RemoteFileSystem, base: String, topName: String?) {
+    init(fs: RemoteFileSystem, base: String, topName: String?, matching: NameMatching = .bytes) {
         self.fs = fs
         self.base = base
         self.topName = topName
+        self.matching = matching
     }
 
     func name(of relative: [String]) -> String {
         relative.count == 1 ? (topName ?? relative[0]) : relative[relative.count - 1]
     }
 
+    func resolvedName(of relative: [String]) async throws(RemoteError) -> String {
+        let name = name(of: relative)
+        switch matching {
+        case .bytes: return name
+        case .macSpelling: return try await listing(path(Array(relative.dropLast()))).written(name) ?? name
+        }
+    }
+
     private func path(_ folder: [String]) -> String {
-        mapped(folder).reduce(base) { RemotePath.join($0, $1) }
+        guard !folder.isEmpty else { return base }
+        if let known = folders[ExactText(folder.joined(separator: "/"))] { return known }
+        return RemotePath.join(path(Array(folder.dropLast())), name(of: folder))
     }
 
     func display(_ folder: [String], _ name: String) -> String { RemotePath.join(path(folder), name) }
 
-    func localKey(in folder: [String], _ name: String) -> String? { nil }
+    func isOwn(in folder: [String], _ name: String) -> Bool {
+        let path = ExactText(path(folder))
+        guard let given = reserved[path] else { return false }
+        // Another spelling given by this job is the same file, unless both are listed.
+        return given[name] != nil || (given.anySpelling(of: name) != nil && listings[path]?[name] == nil)
+    }
 
     func target(in folder: [String], _ name: String) -> TransferTarget { .remote(display(folder, name)) }
 
@@ -783,14 +825,16 @@ final class RemoteDestination: TransferDestination {
 
     /// What is at `name` in the folder `path`. When only another spelling of the name is known
     /// there, the server says whether it takes both for one file; if it does not say, they count
-    /// as one, so that the person is asked.
+    /// as one, so that the person is asked. So does a spelling this job is only about to write,
+    /// where a new file could be written over it: the server may not have it yet.
     private func item(in path: String, _ name: String) async throws(RemoteError) -> ExistingItem? {
         let listed = try await listing(path)
         let given = reserved[ExactText(path)]
         if given?[name] != nil { return ExistingItem(isFolder: false) }
         if let item = listed[name] { return ExistingItem(item) }
-        guard let other = listed.anySpelling(of: name).map(ExistingItem.init) ?? given?.anySpelling(of: name)
-        else { return nil }
+        let listedOther = listed.anySpelling(of: name).map(ExistingItem.init)
+        guard let other = listedOther ?? given?.anySpelling(of: name) else { return nil }
+        if listedOther == nil, !fs.createsExclusively { return other }
         do {
             _ = try await fs.stat(RemotePath.join(path, name))
             return other
@@ -807,8 +851,9 @@ final class RemoteDestination: TransferDestination {
 
     func makeFolder(_ relative: [String]) async throws(RemoteError) {
         let parent = path(Array(relative.dropLast()))
-        let name = name(of: relative)
+        let name = try await resolvedName(of: relative)
         let target = RemotePath.join(parent, name)
+        folders[ExactText(relative.joined(separator: "/"))] = target
         if let existing = try await item(in: parent, name) {
             guard existing.isFolder else { throw .alreadyExists(path: target) }
             return  // merged; its listing is read when a file goes there
@@ -863,6 +908,9 @@ final class LocalDestination: TransferDestination {
     /// The selected folder is always created new, never merged into an existing one (it takes
     /// the next free name instead).
     private let exclusiveTop: Bool
+    private let distinguishesCase: Bool
+    /// The files of this job, by `key`.
+    private var own: Set<String> = []
 
     init(local: LocalFileSystem, base: URL, topName: String?, paths: LocalPathRegistry, exclusiveTop: Bool = false) {
         self.local = local
@@ -870,6 +918,7 @@ final class LocalDestination: TransferDestination {
         self.topName = topName
         self.paths = paths
         self.exclusiveTop = exclusiveTop
+        distinguishesCase = local.distinguishesCase(base)
     }
 
     func name(of relative: [String]) -> String {
@@ -888,7 +937,13 @@ final class LocalDestination: TransferDestination {
 
     func target(in folder: [String], _ name: String) -> TransferTarget { .local(url(folder, name)) }
 
-    func localKey(in folder: [String], _ name: String) -> String? { LocalPathRegistry.key(url(folder, name)) }
+    /// `name` in `folder` as the disk there compares it.
+    private func key(_ folder: [String], _ name: String) -> String {
+        let path = url(folder, name).path(percentEncoded: false)
+        return distinguishesCase ? path.precomposedStringWithCanonicalMapping : LocalPathRegistry.fold(path)
+    }
+
+    func isOwn(in folder: [String], _ name: String) -> Bool { own.contains(key(folder, name)) }
 
     func makeFolder(_ relative: [String]) async throws(RemoteError) {
         if exclusiveTop, relative.count == 1 {
@@ -957,13 +1012,16 @@ final class LocalDestination: TransferDestination {
     }
 
     func reserve(in folder: [String], _ name: String, replace: Bool) -> Bool {
-        paths.reserveFinal(url(folder, name), sharing: replace)
+        guard paths.reserveFinal(url(folder, name), sharing: replace) else { return false }
+        own.insert(key(folder, name))
+        return true
     }
 }
 
 /// Local files that downloads are writing, over all transfer managers of the app (two tabs
-/// may download into the same folder). Paths are folded like the Mac's disk compares them
-/// (case and Unicode normalization insensitive).
+/// may download into the same folder). Paths are folded like the Mac's disk usually compares them
+/// (case and Unicode normalization insensitive); on a disk that keeps letter case apart this only
+/// holds more names than needed.
 final class LocalPathRegistry: Sendable {
     static let shared = LocalPathRegistry()
 
@@ -977,7 +1035,8 @@ final class LocalPathRegistry: Sendable {
     private let entries = Mutex<[String: Entry]>([:])
 
     static func fold(_ text: String) -> String {
-        text.precomposedStringWithCanonicalMapping.lowercased()
+        // Full case folding, as on the disk: `lowercased()` keeps a sharp s and "ss" apart.
+        text.folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping
     }
 
     static func key(_ url: URL) -> String { fold(url.path(percentEncoded: false)) }

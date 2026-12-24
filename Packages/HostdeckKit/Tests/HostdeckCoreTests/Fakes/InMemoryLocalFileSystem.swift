@@ -25,6 +25,19 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
     }
 
     private let state = Mutex(State())
+    private let casePaths = Mutex<(distinguishes: Bool, asked: Int)>((true, 0))
+
+    /// What the disk says about letter case. The nodes here always keep it apart.
+    var distinguishesCase: Bool {
+        get { casePaths.withLock { $0.distinguishes } }
+        set { casePaths.withLock { $0.distinguishes = newValue } }
+    }
+    /// How often it was asked.
+    var caseQuestions: Int { casePaths.withLock { $0.asked } }
+
+    func distinguishesCase(_ url: URL) -> Bool {
+        casePaths.withLock { $0.asked += 1; return $0.distinguishes }
+    }
 
     static func key(_ url: URL) -> String { normalize(url.path(percentEncoded: false)) }
 

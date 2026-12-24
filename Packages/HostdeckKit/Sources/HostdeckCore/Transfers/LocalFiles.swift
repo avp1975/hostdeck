@@ -82,6 +82,9 @@ public protocol LocalFileSystem: Sendable {
     /// Whether something (also a broken symlink) is at `url`.
     func exists(_ url: URL) -> Bool
     func setModificationDate(_ date: Date, for url: URL) throws(LocalFileError)
+    /// Whether the volume of the folder `url` can hold two names that differ only in letter case;
+    /// false when that is not known.
+    func distinguishesCase(_ url: URL) -> Bool
     /// Sets the POSIX permission bits (`chmod`) of a file or folder (a symlink is followed).
     func setPermissions(_ permissions: UInt16, for url: URL) throws(LocalFileError)
 }
@@ -225,6 +228,10 @@ public struct RealLocalFileSystem: LocalFileSystem {
         } catch {
             throw Self.error(error, path)
         }
+    }
+
+    public func distinguishesCase(_ url: URL) -> Bool {
+        pathconf(Self.path(url), Int32(_PC_CASE_SENSITIVE)) == 1
     }
 
     public func setPermissions(_ permissions: UInt16, for url: URL) throws(LocalFileError) {

@@ -185,6 +185,11 @@ final class FileBrowserController {
         navigate { (session: Session) async throws(RemoteError) in try await session.open(path) }
     }
 
+    /// Opens a folder whose path was typed (see `Session.openTyped`).
+    func openTyped(_ path: String) {
+        navigate { (session: Session) async throws(RemoteError) in try await session.openTyped(path) }
+    }
+
     func goUp() {
         guard canGoUp else { return }
         navigate { (session: Session) async throws(RemoteError) in try await session.up() }

@@ -172,6 +172,9 @@ final class FTPFileSystem: RemoteFileSystem {
 
     // MARK: Stat
 
+    /// `.createNew` is a `stat` before `STOR`.
+    var createsExclusively: Bool { false }
+
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
         try Self.requireAbsolute(path)
         return try await withControl { control throws(RemoteError) in try await stat(path, on: control) }
@@ -203,7 +206,7 @@ final class FTPFileSystem: RemoteFileSystem {
             guard case .serverRefused = error else { throw error }
             throw .notFound(path: path)
         }
-        guard var item = siblings.first(where: { ExactText($0.name) == ExactText(name) }) else { throw .notFound(path: path) }
+        guard var item = siblings.first(where: Self.isNamed(name, control.codec)) else { throw .notFound(path: path) }
         if case .symlink = item.kind { item.kind = .symlink(target: nil) }
         return item
     }
@@ -280,8 +283,8 @@ final class FTPFileSystem: RemoteFileSystem {
     /// has the one name and not the other. Without the listing the answer is no.
     private func isSameFile(_ from: String, _ to: String, on control: any FTPControlling) async throws(RemoteError) -> Bool {
         guard from.lowercased() == to.lowercased() else { return false }
-        if ExactText(from) == ExactText(to) { return true }
-        guard ExactText(RemotePath.parent(from)) == ExactText(RemotePath.parent(to)) else { return false }
+        if Self.isSameName(from, to, control.codec) { return true }
+        guard Self.isSameName(RemotePath.parent(from), RemotePath.parent(to), control.codec) else { return false }
         let siblings: [RemoteItem]
         do throws(RemoteError) {
             siblings = try await listing(RemotePath.parent(from), on: control)
@@ -289,8 +292,22 @@ final class FTPFileSystem: RemoteFileSystem {
             guard case .serverRefused = error else { throw error }
             return false
         }
-        let names = Set(siblings.map { ExactText($0.name) })
-        return names.contains(ExactText(Self.name(from))) && !names.contains(ExactText(Self.name(to)))
+        return siblings.contains(where: Self.isNamed(Self.name(from), control.codec))
+            && !siblings.contains(where: Self.isNamed(Self.name(to), control.codec))
+    }
+
+    /// Whether the server gets the same bytes for both names (or paths): in a single-byte encoding the composed and
+    /// decomposed spellings are one. A name the encoding cannot hold is only itself.
+    private static func isSameName(_ a: String, _ b: String, _ codec: FTPNameCodec) -> Bool {
+        guard ExactText(a) != ExactText(b) else { return true }
+        guard let bytes = codec.encode(a) else { return false }
+        return codec.encode(b) == bytes
+    }
+
+    /// Finds `name` in a listing, compared like `isSameName`.
+    private static func isNamed(_ name: String, _ codec: FTPNameCodec) -> (RemoteItem) -> Bool {
+        let exact = ExactText(name), bytes = codec.encode(name)
+        return { ExactText($0.name) == exact || (bytes != nil && codec.encode($0.name) == bytes) }
     }
 
     func delete(_ item: RemoteItem) async throws(RemoteError) {
@@ -334,7 +351,7 @@ final class FTPFileSystem: RemoteFileSystem {
                 }
             }
             let name = Self.name(path)
-            guard let entry = try await listing(RemotePath.parent(path), on: control).first(where: { ExactText($0.name) == ExactText(name) }) else {
+            guard let entry = try await listing(RemotePath.parent(path), on: control).first(where: Self.isNamed(name, control.codec)) else {
                 throw .notFound(path: path)
             }
             if case .symlink = entry.kind { return true }

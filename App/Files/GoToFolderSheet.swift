@@ -46,7 +46,7 @@ struct GoToFolderSheet: View {
     private func go() {
         guard let target else { return }
         close()
-        model.browser(for: request.session).open(target)
+        model.browser(for: request.session).openTyped(target)
     }
 
     private func close() {

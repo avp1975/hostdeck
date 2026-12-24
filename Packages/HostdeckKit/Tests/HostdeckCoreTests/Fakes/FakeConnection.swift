@@ -588,7 +588,8 @@ final class FakeFileSystem: RemoteFileSystem {
         var listings: PathMap<[RemoteItem]> = ["/home/tester": []]
         var realpaths: PathMap<String> = [:]
         var delays: [String: Duration] = [:]
-        var errors: [String: RemoteError] = [:]
+        var createsExclusively = true
+        var errors: [ExactText: RemoteError] = [:]
         var onceErrors: [String: RemoteError] = [:]
         var calls: [String] = []
         var ignoresCancellation = false
@@ -687,7 +688,7 @@ final class FakeFileSystem: RemoteFileSystem {
     }
 
     func setError(_ op: Op, _ path: String, _ error: RemoteError?) {
-        state.withLock { $0.errors[Self.key(op, path)] = error }
+        state.withLock { $0.errors[ExactText(Self.key(op, path))] = error }
     }
 
     /// Log of calls as `"<op> <path>"` (`rename` logs `"rename <from> -> <to>"`).
@@ -711,7 +712,7 @@ final class FakeFileSystem: RemoteFileSystem {
         let (delay, error, stubborn, dead) = state.withLock { s in
             s.calls.append(log ?? Self.key(op, path))
             let once = s.onceErrors.removeValue(forKey: Self.key(op, path))
-            return (delays ? s.delays[Self.key(op, path)] : nil, once ?? s.errors[Self.key(op, path)], s.ignoresCancellation,
+            return (delays ? s.delays[Self.key(op, path)] : nil, once ?? s.errors[ExactText(Self.key(op, path))], s.ignoresCancellation,
                     s.disconnected)
         }
         if dead { throw .connectionLost }
@@ -868,6 +869,11 @@ final class FakeFileSystem: RemoteFileSystem {
     var opensManySmallFiles: Bool {
         get { state.withLock { $0.opensManySmallFiles } }
         set { state.withLock { $0.opensManySmallFiles = newValue } }
+    }
+
+    var createsExclusively: Bool {
+        get { state.withLock { $0.createsExclusively } }
+        set { state.withLock { $0.createsExclusively = newValue } }
     }
 
     /// The server's limit of open handles: `openRead`/`openWrite` beyond it fail with `.other`

@@ -1,5 +1,6 @@
 import Foundation
 import HostdeckCore
+import HostdeckTestSupport
 import Testing
 @testable import HostdeckSSH
 
@@ -38,6 +39,29 @@ import Testing
         var failure: Error?
         do {
             try await roundTrip(connection, base: base, temp: temp)
+        } catch {
+            failure = error
+        }
+        _ = try? await connection.client.executeCommand("rm -rf -- \(RemotePath.shellQuote(base))")
+        await connection.close()
+        if let failure { throw failure }
+    }
+
+    /// A file with a composed name, downloaded (the Mac's URL of it is decomposed) and uploaded
+    /// again: one file.
+    @Test func downloadedFileGoesBackToItsName() async throws {
+        let connection = try await SSHConnection.open(
+            server: stand.server(), credentials: Credentials(password: stand.password),
+            knownHosts: knownHosts.store, decide: { _, _ in true })
+        let base = "/config/rw/hostdeck-\(UUID().uuidString)"
+        let temp = FileManager.default.temporaryDirectory.appending(path: "hostdeck-it-names-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        var failure: Error?
+        do {
+            try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+            let fs = try await connection.transferFileSystem()
+            try await fs.mkdir(base)
+            try await checkRoundTripOfComposedNames(fs, dir: base, temp: temp)
         } catch {
             failure = error
         }

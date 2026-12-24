@@ -240,6 +240,9 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
     /// Many files can be open at once at no cost (their requests share one connection), so
     /// transfers open small files many at a time. false unless the file system says otherwise.
     var opensManySmallFiles: Bool { get }
+    /// `openWrite(.createNew)` never writes over a file, even one that appears at that moment.
+    /// true unless the file system says otherwise.
+    var createsExclusively: Bool { get }
     func home() async throws(RemoteError) -> String
     func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem
@@ -267,4 +270,26 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
 
 extension RemoteFileSystem {
     public var opensManySmallFiles: Bool { false }
+    public var createsExclusively: Bool { true }
+
+    /// The folder at `path` as the server spells it, when a name in the path was typed in another
+    /// spelling (composed, decomposed). nil: there is none, or not exactly one.
+    public func storedSpelling(of path: String) async throws(RemoteError) -> String? {
+        guard path != "/" else { return path }
+        let typedParent = RemotePath.parent(path)
+        var parent = typedParent
+        var items: [RemoteItem]
+        do throws(RemoteError) {
+            items = try await list(parent)
+        } catch .notFound {
+            guard let stored = try await storedSpelling(of: typedParent),
+                  ExactText(stored) != ExactText(typedParent) else { return nil }
+            parent = stored
+            items = try await list(parent)
+        }
+        let name = RemotePath.lastName(path)
+        if items.contains(where: { ExactText($0.name) == ExactText(name) }) { return RemotePath.join(parent, name) }
+        items.removeAll { $0.name != name }
+        return items.count == 1 ? items[0].path : nil
+    }
 }

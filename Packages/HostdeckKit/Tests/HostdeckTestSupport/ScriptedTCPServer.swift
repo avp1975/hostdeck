@@ -25,7 +25,12 @@ public final class ScriptedTCPServer: Sendable {
     public var received: [String] { recorder.lines.withLock { $0 } }
 
     public static func start(reply: String, reset: Bool = false) async throws -> ScriptedTCPServer {
-        let bytes = Array(reply.utf8)
+        try await start(reply: Data(reply.utf8), reset: reset)
+    }
+
+    /// For a reply that is not UTF-8.
+    public static func start(reply: Data, reset: Bool = false) async throws -> ScriptedTCPServer {
+        let bytes = Array(reply)
         return try await start { _ in ReplyAndClose(reply: bytes, reset: reset) }
     }
 

@@ -41,6 +41,7 @@ let package = Package(
                 resources: [.process("Resources")]),
         // Test servers shared by the integration test targets.
         .target(name: "HostdeckTestSupport", dependencies: [
+            "HostdeckCore",
             .product(name: "NIOCore", package: "swift-nio"),
             .product(name: "NIOPosix", package: "swift-nio"),
         ], path: "Tests/HostdeckTestSupport"),

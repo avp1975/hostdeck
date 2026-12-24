@@ -411,8 +411,8 @@ final class PermissionsForm {
     /// Whether some selected item is not among `failures`, so the other items were changed. When
     /// every selected item failed, nothing is claimed (not even for what is inside folders).
     func changedOthers(besides failures: [AttributeFailure]) -> Bool {
-        let failed = Set(failures.map(\.path))
-        return items.contains { !failed.contains($0.path) }
+        let failed = Set(failures.map { ExactText($0.path) })
+        return items.contains { !failed.contains(ExactText($0.path)) }
     }
 
     /// Owner and group exist on SFTP tabs only (FTP has no way to change them).
