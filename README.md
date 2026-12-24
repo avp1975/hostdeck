@@ -16,9 +16,10 @@ Website: [hostdeck.didyk.pp.ua](https://hostdeck.didyk.pp.ua/) (English and Ukra
 - Search Everywhere (⌘K, also ⌘J): one palette over the window for open tabs, saved and recent servers, recently opened folders, terminal snippets and menu commands. Return opens, Option-Return opens a new tab.
 - Import of hosts from `~/.ssh/config`.
 - A filter for the files of the current folder (⌘F): part of a name, or a mask with `*` and `?`. Selecting, downloading and deleting then touch only the files you see.
-- File browser with a transfers queue; up to 10 files of one connection transfer at once.
+- File browser with a transfers queue; up to 10 files of one connection transfer at once. Over SFTP up to 32 small files run together, and big files use the whole line also to a distant server.
+- Cut, Copy and Paste (⌘X, ⌘C, ⌘V) for files on the server, also between tabs of one server, and from Finder to upload. The server makes the copy itself where it can; otherwise the data goes through your Mac.
 - Built-in text editor and Quick Look preview.
-- "Open With" to edit a remote file in an external app; changes are uploaded when you save.
+- "Open With" to edit a remote file in an external app; changes are uploaded when you save. An edit that did not reach the server is kept and offered again at the next launch.
 - FTPS certificate trust: you decide whether to trust a self-signed or mismatched certificate.
 - Known-hosts verification for SSH servers.
 - SSH agent sign-in: the system agent, 1Password and Secretive; the key is chosen from the agent and its private part never reaches Hostdeck.
