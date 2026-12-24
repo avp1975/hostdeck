@@ -179,9 +179,9 @@ public final class Session: Identifiable {
 
     /// Files opened in other apps («Open With…»), by remote path. Kept while the tab is open (a
     /// second «Open With…» reuses the copy); stopped, and their folder removed, when it closes.
-    public private(set) var editSessions: [String: EditSession] = [:]
+    public private(set) var editSessions: [ExactText: EditSession] = [:]
     /// First downloads of «Open With…» still running, by remote path.
-    @ObservationIgnored private var editorDownloads: [String: Task<EditSession?, Never>] = [:]
+    @ObservationIgnored private var editorDownloads: [ExactText: Task<EditSession?, Never>] = [:]
     /// Writes that closing the tab waits for (`finishBeforeClosing`).
     @ObservationIgnored private var writes: [UUID: Task<Void, Never>] = [:]
     /// The tab's folder of copies and the disk it is on, once a copy was made.
@@ -922,10 +922,10 @@ public final class Session: Identifiable {
     public func openInEditor(_ item: RemoteItem, app: URL?) async {
         guard let manager, let editing = manager.externalEditing, !isClosed else { return }
         let edit: EditSession
-        if let existing = editSessions[item.path] {
+        if let existing = editSessions[item.id] {
             await existing.refreshFromServerIfUnchanged()
             edit = existing
-        } else if let download = editorDownloads[item.path] {
+        } else if let download = editorDownloads[item.id] {
             guard let started = await download.value else { return }
             edit = started
         } else {
@@ -947,15 +947,15 @@ public final class Session: Identifiable {
                     return nil
                 }
             }
-            editorDownloads[item.path] = download
+            editorDownloads[item.id] = download
             let started = await download.value
-            editorDownloads[item.path] = nil
+            editorDownloads[item.id] = nil
             guard let started else { return }
             guard !isClosed else {
                 started.stop()
                 return
             }
-            editSessions[item.path] = started
+            editSessions[item.id] = started
             edit = started
         }
         guard let url = edit.localURL, !isClosed else { return }
@@ -1212,7 +1212,7 @@ public final class Session: Identifiable {
         guard var tracker = folderTracker else { return }
         change(&tracker)
         folderTracker = tracker
-        if terminalFolder != tracker.folder { terminalFolder = tracker.folder }
+        if terminalFolder.map(ExactText.init) != tracker.folder.map(ExactText.init) { terminalFolder = tracker.folder }
         if terminalAtPrompt != tracker.isAtPrompt { terminalAtPrompt = tracker.isAtPrompt }
         if tracker.isAtPrompt { shellAwaitsFirstPrompt = false }
     }

@@ -10,7 +10,7 @@ import SwiftUI
 final class QuickLookWindows {
     struct Key: Hashable {
         let session: UUID
-        let path: String
+        let file: RemoteItem.ID
     }
 
     @ObservationIgnored private var controllers: [Key: QuickLookWindowController] = [:]
@@ -32,7 +32,7 @@ final class QuickLookWindows {
     /// could not load the file (e.g. opened while disconnected) loads it again.
     func show(_ item: RemoteItem, in session: Session, makeKey: Bool) {
         guard !isShutDown else { return }
-        let key = Key(session: session.id, path: item.path)
+        let key = Key(session: session.id, file: item.id)
         if let existing = controllers[key] {
             existing.reloadIfFailed()
             existing.present(makeKey: makeKey)
@@ -51,7 +51,7 @@ final class QuickLookWindows {
     /// Space: closes the file's window when it is in front of `mainWindow` and has no unsaved
     /// edits (like Quick Look), otherwise opens it or brings it forward.
     func toggle(_ item: RemoteItem, in session: Session, over mainWindow: NSWindow?) {
-        if let existing = controllers[Key(session: session.id, path: item.path)],
+        if let existing = controllers[Key(session: session.id, file: item.id)],
            existing.isInFront(of: mainWindow), !existing.needsAttention {
             existing.closeNow()
             return
@@ -152,7 +152,7 @@ final class QuickLookWindowController: NSWindowController, NSWindowDelegate {
     private static var nextTopLeft: NSPoint?
 
     init(item: RemoteItem, session: Session, registry: QuickLookWindows) {
-        self.key = QuickLookWindows.Key(session: session.id, path: item.path)
+        self.key = QuickLookWindows.Key(session: session.id, file: item.id)
         self.item = item
         self.session = session
         self.registry = registry

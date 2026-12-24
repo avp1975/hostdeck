@@ -1,26 +1,46 @@
 import Foundation
 
-/// POSIX absolute-path helpers.
+/// POSIX absolute-path helpers. `/` is looked for in the UTF-8 bytes: with a combining mark after
+/// it, it is another character to Swift, but still a separator to the server.
 public enum RemotePath {
+    private static let slash = UInt8(ascii: "/")
+
+    public static func isAbsolute(_ path: String) -> Bool { path.utf8.first == slash }
+
     public static func join(_ base: String, _ name: String) -> String {
-        var b = base
-        while b.count > 1, b.hasSuffix("/") { b.removeLast() }
-        return b == "/" ? "/" + name : b + "/" + name
+        let folder = withoutTrailingSlashes(base)
+        return folder.utf8.elementsEqual([slash]) ? "/" + name : folder + "/" + name
     }
 
     public static func parent(_ path: String) -> String {
-        var p = path
-        while p.count > 1, p.hasSuffix("/") { p.removeLast() }
-        guard let idx = p.lastIndex(of: "/"), p != "/" else { return "/" }
-        return idx == p.startIndex ? "/" : String(p[..<idx])
+        let path = withoutTrailingSlashes(path)
+        guard let last = path.utf8.lastIndex(of: slash), last != path.startIndex else { return "/" }
+        return String(path[..<last])
+    }
+
+    /// The path without the slashes at its end; `/` stays.
+    private static func withoutTrailingSlashes(_ path: String) -> Substring {
+        var rest = path[...]
+        while rest.utf8.last == slash, rest.utf8.count > 1 { rest = rest[..<rest.utf8.index(before: rest.endIndex)] }
+        return rest
+    }
+
+    /// The names between the slashes; empty ones are left out.
+    static func names(in path: String) -> [String] {
+        path.utf8.split(separator: slash).map { String(Substring($0)) }
+    }
+
+    /// The last name of `path`; `/` for the root.
+    public static func lastName(_ path: String) -> String {
+        path.utf8.split(separator: slash).last.map { String(Substring($0)) } ?? "/"
     }
 
     public static func components(_ path: String) -> [(name: String, path: String)] {
         var result: [(name: String, path: String)] = [("/", "/")]
         var current = "/"
-        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
-            current = join(current, String(part))
-            result.append((String(part), current))
+        for name in names(in: path) {
+            current = join(current, name)
+            result.append((name, current))
         }
         return result
     }
@@ -47,18 +67,18 @@ public enum RemotePath {
         while let last = text.last, last.isNewline { text.removeLast() }
         guard !text.allSatisfy(\.isWhitespace) else { return nil }
         let start: String
-        if text == "~" || text.hasPrefix("~/") {
+        if text == "~" || text.utf8.starts(with: "~/".utf8) {
             guard let home else { return nil }
-            start = text == "~" ? home : join(home, String(text.dropFirst(2)))
+            start = join(home, String(text.unicodeScalars.dropFirst(2)))
         } else {
-            start = text.hasPrefix("/") ? text : join(base, text)
+            start = isAbsolute(text) ? text : join(base, text)
         }
-        var parts: [Substring] = []
-        for part in start.split(separator: "/", omittingEmptySubsequences: true) {
-            switch part {
+        var parts: [String] = []
+        for name in names(in: start) {
+            switch name {
             case ".": continue
             case "..": if !parts.isEmpty { parts.removeLast() }
-            default: parts.append(part)
+            default: parts.append(name)
             }
         }
         return "/" + parts.joined(separator: "/")

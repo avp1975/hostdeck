@@ -16,7 +16,7 @@ final class FTPNameCodec: @unchecked Sendable {
     private let lock = NSLock()
     private var current: String.Encoding
     private var settled: Bool
-    private var known: [String: Data] = [:]
+    private var known: [ExactText: Data] = [:]
 
     init(encoding: String.Encoding) {
         auto = false
@@ -68,7 +68,7 @@ final class FTPNameCodec: @unchecked Sendable {
         // Auto: every non-ASCII name is remembered, as `encoding` may still change.
         if s.data(using: encoding) != d || (auto && d.contains { $0 >= 0x80 }) {
             lock.lock()
-            known[s] = d
+            known[ExactText(s)] = d
             lock.unlock()
         }
         return s
@@ -88,11 +88,11 @@ final class FTPNameCodec: @unchecked Sendable {
     func encode(_ s: String) -> Data? {
         let encoding = self.encoding
         var out = Data()
-        for (i, comp) in s.split(separator: "/", omittingEmptySubsequences: false).enumerated() {
+        for (i, comp) in s.utf8.split(separator: 0x2F, omittingEmptySubsequences: false).enumerated() {
             if i > 0 { out.append(0x2F) }
-            let c = String(comp)
+            let c = String(Substring(comp))
             lock.lock()
-            let remembered = known[c]
+            let remembered = known[ExactText(c)]
             lock.unlock()
             if let remembered { out.append(remembered) }
             else if let d = c.data(using: encoding) { out.append(d) }

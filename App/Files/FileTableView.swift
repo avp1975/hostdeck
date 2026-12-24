@@ -6,14 +6,14 @@ import UniformTypeIdentifiers
 /// What makes the table reload its rows. Cheap to compare: a new listing bumps the generation,
 /// so SwiftUI updates that change nothing else never touch the 10 000 items.
 struct FileListToken: Equatable {
-    var path: String
+    var path: ExactText
     var generation: Int
     var showHidden: Bool
     var nameFilter: String
     var reloadRequest: Int
 
     @MainActor init(_ browser: FileBrowserController) {
-        path = browser.session.path
+        path = ExactText(browser.session.path)
         generation = browser.session.listingGeneration
         showHidden = browser.session.showHidden
         nameFilter = browser.session.nameFilter
@@ -29,8 +29,8 @@ struct FileTableView: NSViewRepresentable {
     let browser: FileBrowserController
     /// These only make SwiftUI update the table when one of them changes.
     let token: FileListToken
-    let selection: Set<String>
-    let pendingEdit: String?
+    let selection: Set<RemoteItem.ID>
+    let pendingEdit: RemoteItem.ID?
 
     func makeCoordinator() -> Coordinator { Coordinator(browser: browser) }
 
@@ -313,12 +313,12 @@ extension FileTableView {
         private var rows: [RemoteItem] = []
         private var shown: FileListToken?
         /// The selection last applied to or read from the table.
-        private var appliedSelection: Set<String> = []
+        private var appliedSelection: Set<RemoteItem.ID> = []
         private var isApplyingSelection = false
         private var editing: Editing?
         private let rowMenu = NSMenu()
         /// The folder row last highlighted as a drop target (its id), nil for the whole table.
-        private var validatedDropFolder: String?
+        private var validatedDropFolder: RemoteItem.ID?
         private let headerMenu = NSMenu()
 
         private struct Editing {
@@ -388,7 +388,7 @@ extension FileTableView {
 
         // MARK: Updates from SwiftUI
 
-        func update(token: FileListToken, selection: Set<String>, pendingEdit: String?) {
+        func update(token: FileListToken, selection: Set<RemoteItem.ID>, pendingEdit: RemoteItem.ID?) {
             if token != shown {
                 if editing != nil {
                     if token.path == shown?.path {
@@ -409,7 +409,7 @@ extension FileTableView {
             }
         }
 
-        private func reload(_ token: FileListToken, keeping selection: Set<String>) {
+        private func reload(_ token: FileListToken, keeping selection: Set<RemoteItem.ID>) {
             let folderChanged = token.path != shown?.path
             let filterChanged = token.nameFilter != shown?.nameFilter
             shown = token
@@ -426,7 +426,7 @@ extension FileTableView {
         }
 
         /// Shows `ids` as the table's selection (those still present) and tells the browser.
-        private func select(_ ids: Set<String>) {
+        private func select(_ ids: Set<RemoteItem.ID>) {
             guard let table else { return }
             var indexes = IndexSet()
             if !ids.isEmpty {
@@ -701,7 +701,7 @@ extension FileTableView {
             beginEditing(rows[row].id)
         }
 
-        private func beginEditing(_ id: String) {
+        private func beginEditing(_ id: RemoteItem.ID) {
             guard editing == nil, let table, browser.session.state == .connected,
                   let row = rows.firstIndex(where: { $0.id == id }) else { return }
             select([id])
@@ -762,7 +762,7 @@ extension FileTableView {
                 table?.window?.makeFirstResponder(table)
             }
             browser.isEditing = false
-            let started = commit && browser.commitRename(state.item, to: typed, in: shown?.path ?? "")
+            let started = commit && browser.commitRename(state.item, to: typed, in: shown?.path.text ?? "")
             // Deferred: this may run inside the table's own callbacks (cell reuse, row removal),
             // where reloading rows is not safe.
             DispatchQueue.main.async { [weak self] in

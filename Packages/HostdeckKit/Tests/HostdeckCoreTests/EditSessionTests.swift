@@ -263,7 +263,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func disconnectedWaitsAndUploadsAfterReconnect() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
 
         s.factory.lastConnection?.simulateDisconnect()
@@ -302,10 +302,23 @@ final class ManualFileWatcher: FileWatcher {
         #expect(s.fs.calls.isEmpty)
     }
 
+    /// Two files whose names differ only in spelling have a copy each.
+    @Test func eachSpellingHasItsOwnCopy() async throws {
+        let s = try await stand()
+        let composed = folder + "/" + Spelling.composed, decomposed = folder + "/" + Spelling.decomposed
+        s.fs.setContent(Data("one".utf8), at: composed)
+        s.fs.setContent(Data("two".utf8), at: decomposed)
+        await s.session.openInEditor(FakeFileSystem.file(composed), app: nil)
+        await s.session.openInEditor(FakeFileSystem.file(decomposed), app: nil)
+        #expect(s.session.editSessions.count == 2)
+        let copies = s.log.calls.map { s.local.content($0.file.path(percentEncoded: false)) }
+        #expect(copies == [Data("one".utf8), Data("two".utf8)])
+    }
+
     @Test func reopenReusesSession() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         save("not uploaded yet\n", at: url, in: s.local)
 
@@ -313,7 +326,7 @@ final class ManualFileWatcher: FileWatcher {
         await s.session.openInEditor(s.item, app: textEdit)
 
         #expect(s.session.editSessions.count == 1)
-        #expect(s.session.editSessions[path] === edit)
+        #expect(s.session.editSessions[ExactText(path)] === edit)
         #expect(s.fs.calls(.read).count == 1)  // not downloaded again
         #expect(s.local.content(url.path(percentEncoded: false)) == Data("not uploaded yet\n".utf8))
         #expect(s.log.calls.count == 2)
@@ -329,7 +342,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func reopenRefreshesUnchangedCopyWhenServerChanged() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
 
         s.fs.setContent(Data("changed on server\n".utf8), at: path)
@@ -337,7 +350,7 @@ final class ManualFileWatcher: FileWatcher {
         s.fs.clearCalls()
         await s.session.openInEditor(s.item, app: nil)
 
-        #expect(s.session.editSessions[path] === edit)
+        #expect(s.session.editSessions[ExactText(path)] === edit)
         #expect(s.fs.calls(.read).count == 1)
         #expect(s.local.content(url.path(percentEncoded: false)) == Data("changed on server\n".utf8))
         #expect(edit.snapshot?.modified == openedAt.addingTimeInterval(120))
@@ -356,7 +369,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func reopenNeverDownloadsOverLocalChanges() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         save("my edit\n", at: url, in: s.local)
 
@@ -397,7 +410,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func closingTabWaitsForUploadAndRemovesFolder() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         let sessionFolder = url.deletingLastPathComponent().deletingLastPathComponent()
 
@@ -438,7 +451,7 @@ final class ManualFileWatcher: FileWatcher {
         let s = try await stand()
         let (found, old) = try await leftover("from the earlier run\n", s)
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         s.fs.setDelay(.write, path, .milliseconds(300))
 
@@ -549,7 +562,7 @@ final class ManualFileWatcher: FileWatcher {
         let big = Data(repeating: 0x61, count: 4 * EditSession.blockSize)
         let s = try await stand(big)
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
 
         s.fs.setContent(Data(repeating: 0x62, count: 4 * EditSession.blockSize), at: path)
         changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(120) }
@@ -576,7 +589,7 @@ final class ManualFileWatcher: FileWatcher {
         let big = Data(repeating: 0x61, count: 4 * EditSession.blockSize)
         let s = try await stand(big)
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         let copyFolder = url.deletingLastPathComponent()
 
@@ -633,7 +646,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func uploadNowWhileDisconnectedReportsWaiting() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         s.factory.lastConnection?.simulateDisconnect()
         #expect(await waitUntil { s.session.state == .disconnected })
@@ -682,7 +695,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func connectionLostWhileConnectedRetriesOnce() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         s.fs.clearCalls()
 
@@ -701,7 +714,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func connectionLostWhileConnectedDoesNotSpin() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         s.fs.clearCalls()
 
@@ -764,7 +777,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func interruptedUploadAsksBeforeOverwriting() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
 
         s.fs.setDropAfter(.write, path, bytes: 3)
@@ -1035,7 +1048,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func reopenAfterACutOffWriteKeepsTheCopy() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         s.fs.setDropAfter(.write, path, bytes: 3)
         save("a much longer text\n", at: url, in: s.local)
@@ -1071,7 +1084,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func refreshUpdatesTheRecord() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let url = try #require(s.session.editSessions[path]?.localURL)
+        let url = try #require(s.session.editSessions[ExactText(path)]?.localURL)
 
         s.fs.setContent(Data("changed on server\n".utf8), at: path)
         changeListed(s.fs) { $0.modified = openedAt.addingTimeInterval(120.25) }
@@ -1112,7 +1125,7 @@ final class ManualFileWatcher: FileWatcher {
     @Test func closingEditorsRemovesTheRecord() async throws {
         let s = try await stand()
         await s.session.openInEditor(s.item, app: nil)
-        let url = try #require(s.session.editSessions[path]?.localURL)
+        let url = try #require(s.session.editSessions[ExactText(path)]?.localURL)
         #expect(s.local.exists(recordURL(url)))
         await s.session.closeEditors()
         #expect(!s.local.exists(recordURL(url)))
@@ -1139,7 +1152,7 @@ final class ManualFileWatcher: FileWatcher {
         let s = try await stand()
         s.local.setMoveError(suffix: ".json", LocalFileError("Not enough disk space."))
         await s.session.openInEditor(s.item, app: nil)
-        let edit = try #require(s.session.editSessions[path])
+        let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
         #expect(s.log.calls.map(\.file) == [url])
         #expect(!s.local.exists(recordURL(url)))

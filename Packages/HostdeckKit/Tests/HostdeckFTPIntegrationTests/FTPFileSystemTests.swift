@@ -324,6 +324,68 @@ struct FTPFileSystemTests {
         }
     }
 
+    /// Both spellings of one name are two files on the server.
+    @Test(arguments: StandServer.allCases)
+    func spellingsAreTwoFiles(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let composed = "\(dir)/\u{E9}.txt", decomposed = "\(dir)/e\u{301}.txt"
+            func names() async throws -> Set<ExactText> { Set(try await fs.list(dir).map { ExactText($0.name) }) }
+            try await writeAll(fs, composed, Data("one".utf8))
+            try await writeAll(fs, decomposed, Data("two".utf8))
+            #expect(try await names() == [ExactText("\u{E9}.txt"), ExactText("e\u{301}.txt")])
+            #expect(try await readAll(fs, composed) == Data("one".utf8))
+            #expect(try await readAll(fs, decomposed) == Data("two".utf8))
+
+            // Neither is renamed over the other, and each can be renamed.
+            for (from, to) in [(composed, decomposed), (decomposed, composed)] {
+                await #expect(throws: RemoteError.alreadyExists(path: to)) { try await fs.rename(from, to: to) }
+            }
+            #expect(try await names().count == 2)
+            try await fs.rename(decomposed, to: "\(dir)/x.txt")
+            #expect(try await readAll(fs, "\(dir)/x.txt") == Data("two".utf8))
+            #expect(try await readAll(fs, composed) == Data("one".utf8))
+            // From one spelling to the other.
+            try await fs.rename(composed, to: decomposed)
+            #expect(try await names() == [ExactText("e\u{301}.txt"), ExactText("x.txt")])
+            try await fs.rename("\(dir)/x.txt", to: composed)
+
+            let item = try #require(try await fs.list(dir).first { ExactText($0.path) == ExactText(decomposed) })
+            try await fs.delete(item)
+            #expect(try await names() == [ExactText("\u{E9}.txt")])
+            #expect(try await readAll(fs, composed) == Data("two".utf8))
+        }
+    }
+
+    /// A folder is not taken for the link that has the other spelling of its name, nor the link for the folder.
+    @Test(arguments: StandServer.allCases)
+    func linkWithTheOtherSpellingOfAFolder(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let folder = "\(dir)/caf\u{E9}", link = "\(dir)/cafe\u{301}"
+            try await fs.mkdir(folder)
+            try await writeAll(fs, "\(folder)/keep.txt", Data("k".utf8))
+            _ = try sshdExec("ln", "-s", folder, link)
+            // Listed before the link took the folder's place.
+            try await fs.delete(RemoteItem(path: link, name: "cafe\u{301}", kind: .directory))
+            #expect(Set(try await fs.list(dir).map { ExactText($0.name) }) == [ExactText("caf\u{E9}")])
+            #expect(try await readAll(fs, "\(folder)/keep.txt") == Data("k".utf8))
+        }
+    }
+
+    /// A name that begins with a combining mark.
+    @Test(arguments: StandServer.allCases)
+    func nameBeginningWithACombiningMark(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let folder = RemotePath.join(dir, "\u{301}d"), file = RemotePath.join(folder, "\u{301}f")
+            try await fs.mkdir(folder)
+            try await writeAll(fs, file, Data("f".utf8))
+            #expect(try await fs.list(folder).map { ExactText($0.path) } == [ExactText(file)])
+            #expect(ExactText(try await fs.stat(file).name) == ExactText("\u{301}f"))
+            #expect(try await readAll(fs, file) == Data("f".utf8))
+            try await fs.delete(try await fs.stat(folder))
+            #expect(try await fs.list(dir).isEmpty)
+        }
+    }
+
     @Test(arguments: StandServer.allCases)
     func chmodWorksOrSaysUnsupported(server: StandServer) async throws {
         try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
@@ -419,6 +481,45 @@ struct FTPFileSystemScriptedTests {
         #expect(scripted.received.contains("SITE CHMOD 0644 /home/u/a.txt"))
         await pool.close()
         await scripted.stop()
+    }
+
+    /// Renames `from` to another case or spelling of it, which the server says exists. `listed`: the names in the
+    /// folder; nil: it cannot be listed. Whether the server was told to rename.
+    private func renamed(_ from: String, to: String, listed: [String]?) async throws -> Bool {
+        let lines = (listed ?? []).map { "type=file;size=1; \($0)\r\n" }.joined()
+        let data = try await ScriptedTCPServer.start(reply: lines)
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script(
+            feat: "211-Features:\r\n EPSV\r\n MLSD\r\n MLST type*;size*;\r\n211 End\r\n"
+        ) { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case "MLSD /d": listed == nil ? "550 No permission\r\n" : "150 Here it comes\r\n226 Done\r\n"
+            case _ where line.hasPrefix("MLST "): "250-Begin\r\n type=file;size=1; x\r\n250 End\r\n"
+            case _ where line.hasPrefix("RNFR "): "350 Go on\r\n"
+            case _ where line.hasPrefix("RNTO "): "250 Renamed\r\n"
+            default: "500 ?\r\n"
+            }
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        do {
+            try await fs.rename("/d/" + from, to: "/d/" + to)
+        } catch {
+            #expect(error == .alreadyExists(path: "/d/" + to))
+        }
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+        return scripted.received.contains { $0.hasPrefix("RNTO ") }
+    }
+
+    /// On a server that takes both names for one file (a Mac) the "existing" file is the one renamed. Only the
+    /// folder's listing tells that from another file, which `RNTO` would replace.
+    @Test(arguments: [("\u{E9}", "e\u{301}"), ("e\u{301}", "\u{E9}"), ("a", "A")])
+    func renameToAnotherSpelling(from: String, to: String) async throws {
+        #expect(try await renamed(from, to: to, listed: [from, "other"]))
+        #expect(try await !renamed(from, to: to, listed: [from, to]))
+        #expect(try await !renamed(from, to: to, listed: [to]))
+        #expect(try await !renamed(from, to: to, listed: nil))
     }
 
     /// `FEAT` names only `MLST`, the server does not know `MLSD`: `LIST -a`, and `MLSD` is not tried again on that

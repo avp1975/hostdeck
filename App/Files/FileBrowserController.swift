@@ -26,7 +26,7 @@ final class FileBrowserController {
 
     /// Selected items, in table order, and the folder they were selected in.
     private var selection: [RemoteItem] = []
-    private var selectionFolder = ""
+    private var selectionFolder = ExactText("")
     /// What the table showed when the rows were selected. It only saves looking for them again, so
     /// a change of it alone is nothing to observe.
     @ObservationIgnored private var selectionToken: FileListToken?
@@ -35,7 +35,7 @@ final class FileBrowserController {
     /// each answer takes its time.
     @ObservationIgnored private var narrowed: (token: FileListToken, items: [RemoteItem])?
     /// A row to start inline editing on (after "New Folder" or "Rename"); the table clears it.
-    var pendingEdit: String?
+    var pendingEdit: RemoteItem.ID?
     /// An inline name field is open: commands stay off so ⌘⌫ etc. go to the text, not the files.
     var isEditing = false
     /// The cursor is in the filter field: the file commands stay on, but their shortcuts are
@@ -71,7 +71,7 @@ final class FileBrowserController {
     /// The selection, if it was made in the shown folder. Never an item out of sight (see
     /// `Session.inSight`), even before the table has reloaded its rows.
     var selectedItems: [RemoteItem] {
-        guard selectionFolder == session.path else { return [] }
+        guard selectionFolder == ExactText(session.path) else { return [] }
         let token = FileListToken(self)
         let selection = selection
         guard selectionToken != token, !selection.isEmpty else { return selection }
@@ -80,7 +80,7 @@ final class FileBrowserController {
         narrowed = (token, items)
         return items
     }
-    var selectedIDs: Set<String> { Set(selectedItems.map(\.id)) }
+    var selectedIDs: Set<RemoteItem.ID> { Set(selectedItems.map(\.id)) }
 
     /// `items` are rows of the list that `token` stands for.
     func setSelection(_ items: [RemoteItem], shownAs token: FileListToken) {
@@ -323,7 +323,7 @@ final class FileBrowserController {
     /// under is cleared: it would hide the new row, now or as soon as it has its real name. Text
     /// typed while the server was answering stays, unless it hides the row.
     private func editNameOfCreated(_ name: String, in folder: String, filterBefore filter: String) {
-        let id = RemotePath.join(folder, name)
+        let id = ExactText(RemotePath.join(folder, name))
         guard session.path == folder, let created = session.items.first(where: { $0.id == id }) else { return }
         if session.nameFilter == filter { session.nameFilter = "" } else { session.clearFilter(ifItHides: name) }
         if selectIfShown(created) { pendingEdit = id }
@@ -337,10 +337,9 @@ final class FileBrowserController {
     /// The inline field closed with `typed`. Returns whether a rename was started; if not, the
     /// table shows the old name again.
     func commitRename(_ item: RemoteItem, to typed: String, in folder: String) -> Bool {
-        guard folder == session.path, session.state == .connected else { return false }
-        let name = Self.name(fromDisplayed: typed, original: item.name)
-        guard !name.isEmpty, name != item.name else { return false }
-        if name.contains("/") {
+        guard ExactText(folder) == ExactText(session.path), session.state == .connected else { return false }
+        guard let name = DisplayedName.renamed(item.name, to: typed) else { return false }
+        if DisplayedName.hasSlash(name) {
             model?.alert = AppAlert(title: String(localized: "Invalid name"), message: String(localized: "A name cannot contain /"))
             return false
         }
@@ -352,7 +351,7 @@ final class FileBrowserController {
         Task {
             do throws(RemoteError) {
                 try await session.rename(item, to: name)
-                let id = RemotePath.join(folder, name)
+                let id = ExactText(RemotePath.join(folder, name))
                 if session.path == folder, let renamed = session.items.first(where: { $0.id == id }) {
                     // Text typed into the filter while the server was answering stays.
                     if session.nameFilter == filter { session.clearFilter(ifItHides: name) }
@@ -378,7 +377,7 @@ final class FileBrowserController {
 
     func confirmDelete(_ request: DeleteRequest) {
         pendingDelete = nil
-        guard request.folder == session.path else {
+        guard ExactText(request.folder) == ExactText(session.path) else {
             // A navigation finished while the dialog was open: the rows on screen are different now.
             model?.alert = AppAlert(
                 title: String(localized: "Deletion cancelled"),
@@ -545,15 +544,6 @@ final class FileBrowserController {
 
     /// A name as the table shows it: one line, a line break as `⏎`.
     static func displayName(_ name: String) -> String {
-        guard name.contains(where: \.isNewline) else { return name }
-        return String(name.map { $0.isNewline ? "⏎" : $0 })
-    }
-
-    /// The real name for what was typed in the inline field. Unchanged text keeps the original
-    /// (which may contain line breaks); in a name that had line breaks, `⏎` stands for one.
-    static func name(fromDisplayed typed: String, original: String) -> String {
-        if typed == displayName(original) { return original }
-        guard original.contains(where: \.isNewline) else { return typed }
-        return typed.replacingOccurrences(of: "⏎", with: "\n")
+        DisplayedName.text(for: name)
     }
 }

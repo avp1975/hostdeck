@@ -510,7 +510,7 @@ actor FTPControl {
                 throw .other(loc("The name “\(argument)” cannot be sent over FTP: it contains a line break."))
             }
             guard let encoded = codec.encode(argument) else {
-                let name = argument.split(separator: "/").first { codec.encode(String($0)) == nil }.map(String.init)
+                let name = argument.utf8.split(separator: 0x2F).map { String(Substring($0)) }.first { codec.encode($0) == nil }
                 throw .other(loc("The name “\(name ?? argument)” cannot be written in this server's encoding, \(Self.name(of: codec.encoding))."))
             }
             data.append(0x20)

@@ -61,7 +61,8 @@ public struct Permissions: Hashable, Sendable {
 }
 
 public struct RemoteItem: Identifiable, Hashable, Sendable {
-    public var id: String { path }
+    /// The path byte for byte: a folder may hold two files whose names Swift takes for equal.
+    public var id: ExactText { ExactText(path) }
     public var name: String
     public var path: String
     public var kind: RemoteItemKind
@@ -84,4 +85,13 @@ public struct RemoteItem: Identifiable, Hashable, Sendable {
     }
 
     public var isHidden: Bool { name.hasPrefix(".") }
+
+    public static func == (a: RemoteItem, b: RemoteItem) -> Bool {
+        a.id == b.id && ExactText(a.name) == ExactText(b.name) && a.kind == b.kind && a.size == b.size
+            && a.modified == b.modified && a.permissions == b.permissions && a.owner == b.owner && a.group == b.group
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
 }

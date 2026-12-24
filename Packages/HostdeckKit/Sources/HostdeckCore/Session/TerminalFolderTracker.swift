@@ -104,7 +104,7 @@ public struct TerminalFolderTracker: Sendable {
         let scheme = "file://"
         guard url.lowercased().hasPrefix(scheme) else { return }
         let afterScheme = url.dropFirst(scheme.count)
-        guard let slash = afterScheme.firstIndex(of: "/"),
+        guard let slash = afterScheme.utf8.firstIndex(of: UInt8(ascii: "/")),
               let path = afterScheme[slash...].removingPercentEncoding else { return }
         setFolder(path)
     }
@@ -143,7 +143,7 @@ public struct TerminalFolderTracker: Sendable {
     }
 
     private mutating func setFolder(_ path: String) {
-        guard path.hasPrefix("/"), RemoteShellCommand.isSafeForTerminal(path) else { return }
+        guard RemotePath.isAbsolute(path), RemoteShellCommand.isSafeForTerminal(path) else { return }
         folder = path
     }
 

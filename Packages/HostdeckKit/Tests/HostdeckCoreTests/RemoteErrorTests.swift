@@ -79,6 +79,6 @@ struct RemoteErrorTests {
     @Test func itemBasics() {
         let item = RemoteItem(path: "/a/.env", name: ".env", kind: .file)
         #expect(item.isHidden)
-        #expect(item.id == "/a/.env")
+        #expect(item.id == ExactText("/a/.env"))
     }
 }

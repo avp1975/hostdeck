@@ -20,7 +20,7 @@ struct PathBar: View {
         let name: String
         let path: String
         let pending: Bool
-        var id: String { path }
+        var id: ExactText { ExactText(path) }
     }
 
     var body: some View {

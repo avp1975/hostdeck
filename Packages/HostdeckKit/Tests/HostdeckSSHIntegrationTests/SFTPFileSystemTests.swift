@@ -79,6 +79,66 @@ final class SFTPFileSystemTests {
         }
     }
 
+    /// Both spellings of one name are two files on the server.
+    @Test func spellingsAreTwoFiles() async throws {
+        try await withScratch { connection, fs, base in
+            let composed = RemotePath.join(base, "\u{E9}.txt"), decomposed = RemotePath.join(base, "e\u{301}.txt")
+            func names() async throws -> Set<ExactText> { Set(try await fs.list(base).map { ExactText($0.name) }) }
+            func text(_ path: String) async throws -> Data {
+                let reader = try await fs.openRead(path)
+                let data = try await reader.read(maxLength: 100)
+                await reader.close()
+                return data
+            }
+            for (path, content) in [(composed, "one"), (decomposed, "two")] {
+                let writer = try await fs.openWrite(path, mode: .createNew, permissions: nil)
+                try await writer.write(Data(content.utf8))
+                try await writer.close()
+            }
+            #expect(try await names() == [ExactText("\u{E9}.txt"), ExactText("e\u{301}.txt")])
+            #expect(try await text(composed) == Data("one".utf8))
+            #expect(try await text(decomposed) == Data("two".utf8))
+
+            await #expect(throws: RemoteError.alreadyExists(path: decomposed)) { try await fs.rename(composed, to: decomposed) }
+            let item = try #require(try await fs.list(base).first { ExactText($0.path) == ExactText(composed) })
+            try await fs.delete(item)
+            #expect(try await names() == [ExactText("e\u{301}.txt")])
+            try await fs.rename(decomposed, to: composed)
+            #expect(try await names() == [ExactText("\u{E9}.txt")])
+            #expect(try await text(composed) == Data("two".utf8))
+        }
+    }
+
+    /// A link to the folder with the other spelling of its name is still a link: deleting it must not empty the folder.
+    @Test func linkToTheOtherSpellingIsALink() async throws {
+        try await withScratch { connection, fs, base in
+            let folder = RemotePath.join(base, "caf\u{E9}"), link = RemotePath.join(base, "cafe\u{301}")
+            try await fs.mkdir(folder)
+            try await fs.mkdir(RemotePath.join(folder, "keep"))
+            try await sh(connection, "ln -s \(RemotePath.shellQuote(folder)) \(RemotePath.shellQuote(link))")
+            #expect(try await fs.stat(link).kind == .symlink(target: .directory))
+            // Listed as a folder before the link took its place.
+            try await fs.delete(RemoteItem(path: link, name: "cafe\u{301}", kind: .directory))
+            #expect(try await fs.list(base).map { ExactText($0.name) } == [ExactText("caf\u{E9}")])
+            #expect(try await fs.list(folder).map(\.name) == ["keep"])
+        }
+    }
+
+    /// `/` separates names also before a combining mark.
+    @Test func nameBeginningWithACombiningMark() async throws {
+        try await withScratch { _, fs, base in
+            let folder = RemotePath.join(base, "\u{301}d"), inner = RemotePath.join(folder, "\u{301}e")
+            try await fs.mkdir(folder)
+            try await fs.mkdir(inner)
+            #expect(try await fs.list(folder).map { ExactText($0.path) } == [ExactText(inner)])
+            let item = try await fs.stat(folder)
+            #expect(ExactText(item.name) == ExactText("\u{301}d"))
+            #expect(item.kind == .directory)
+            try await fs.delete(item)
+            #expect(try await fs.list(base).isEmpty)
+        }
+    }
+
     @Test func mkdirRenameChmodDelete() async throws {
         try await withScratch { _, fs, base in
             let dir = RemotePath.join(base, "d")

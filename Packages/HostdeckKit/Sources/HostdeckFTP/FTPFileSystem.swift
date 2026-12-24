@@ -203,7 +203,7 @@ final class FTPFileSystem: RemoteFileSystem {
             guard case .serverRefused = error else { throw error }
             throw .notFound(path: path)
         }
-        guard var item = siblings.first(where: { $0.name == name }) else { throw .notFound(path: path) }
+        guard var item = siblings.first(where: { ExactText($0.name) == ExactText(name) }) else { throw .notFound(path: path) }
         if case .symlink = item.kind { item.kind = .symlink(target: nil) }
         return item
     }
@@ -257,13 +257,12 @@ final class FTPFileSystem: RemoteFileSystem {
         }
     }
 
-    /// Never over an existing item (as over SFTP; `RNTO` would replace a file). Only a change of letter case is
-    /// let through to the server: on a server that ignores case the "existing" item is the one renamed.
+    /// Never over an existing item (as over SFTP; `RNTO` would replace a file).
     func rename(_ from: String, to: String) async throws(RemoteError) {
         try Self.requireAbsolute(from)
         try Self.requireAbsolute(to)
         try await withControl { control throws(RemoteError) in
-            if from.lowercased() != to.lowercased(), await exists(to, on: control) {
+            if await exists(to, on: control), try await !isSameFile(from, to, on: control) {
                 throw .alreadyExists(path: to)
             }
             let rnfr = try await control.command("RNFR", from)
@@ -274,6 +273,24 @@ final class FTPFileSystem: RemoteFileSystem {
             let rnto = try await control.command("RNTO", to)
             guard Self.isPositive(rnto) else { throw .serverRefused(action: .rename, path: from, reply: rnto.text) }
         }
+    }
+
+    /// `to` exists; whether it is `from` itself, on a server that ignores letter case or takes the composed and
+    /// decomposed spellings of a name for one (a Mac). Only the folder's listing tells that from another file: it
+    /// has the one name and not the other. Without the listing the answer is no.
+    private func isSameFile(_ from: String, _ to: String, on control: any FTPControlling) async throws(RemoteError) -> Bool {
+        guard from.lowercased() == to.lowercased() else { return false }
+        if ExactText(from) == ExactText(to) { return true }
+        guard ExactText(RemotePath.parent(from)) == ExactText(RemotePath.parent(to)) else { return false }
+        let siblings: [RemoteItem]
+        do throws(RemoteError) {
+            siblings = try await listing(RemotePath.parent(from), on: control)
+        } catch {
+            guard case .serverRefused = error else { throw error }
+            return false
+        }
+        let names = Set(siblings.map { ExactText($0.name) })
+        return names.contains(ExactText(Self.name(from))) && !names.contains(ExactText(Self.name(to)))
     }
 
     func delete(_ item: RemoteItem) async throws(RemoteError) {
@@ -317,7 +334,7 @@ final class FTPFileSystem: RemoteFileSystem {
                 }
             }
             let name = Self.name(path)
-            guard let entry = try await listing(RemotePath.parent(path), on: control).first(where: { $0.name == name }) else {
+            guard let entry = try await listing(RemotePath.parent(path), on: control).first(where: { ExactText($0.name) == ExactText(name) }) else {
                 throw .notFound(path: path)
             }
             if case .symlink = entry.kind { return true }
@@ -434,12 +451,12 @@ final class FTPFileSystem: RemoteFileSystem {
     }
 
     private static func name(_ path: String) -> String {
-        RemotePath.components(path).last?.name ?? path
+        RemotePath.lastName(path)
     }
 
     /// A relative path would be resolved against the server's working directory, which `CWD` moves.
     static func requireAbsolute(_ path: String) throws(RemoteError) {
-        guard path.hasPrefix("/") else {
+        guard RemotePath.isAbsolute(path) else {
             throw .other(loc("The path “\(path)” is not absolute — the operation was not performed."))
         }
     }

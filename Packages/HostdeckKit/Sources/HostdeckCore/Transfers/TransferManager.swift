@@ -291,10 +291,14 @@ struct TransferEngine: Sendable {
                          fs: RemoteFileSystem) async -> Outcome {
         var lost = false
         var cancelled = false
-        var failedFolders: Set<String> = []
+        var failedFolders: Set<ExactText> = []
         var decisionForAll: ConflictDecision?
         var filesSeen = 0
         var pending = 0
+        // The Mac's names of the files downloaded so far, as its disk compares them. Two files of
+        // the server can have one name there (spelling, letter case): the second never replaces the
+        // first unless the person says so for that file.
+        var downloaded: Set<String> = []
         let exact = work.exactName != nil
         // Every path of the plan, folded: a download's temporary name never takes the name of
         // another file of the same job (`x` and `x.hostdeck-download`).
@@ -312,8 +316,8 @@ struct TransferEngine: Sendable {
                 if !entry.isFolder { filesSeen += 1 }
 
                 // Inside a folder that could not be created: left out (the folder is reported).
-                if (1..<relative.count).contains(where: { failedFolders.contains(Self.key(relative.prefix($0))) }) {
-                    if entry.isFolder { failedFolders.insert(display) } else { progress.skipFile(planned: planned) }
+                if (1..<relative.count).contains(where: { failedFolders.contains(ExactText(Self.key(relative.prefix($0)))) }) {
+                    if entry.isFolder { failedFolders.insert(ExactText(display)) } else { progress.skipFile(planned: planned) }
                     continue
                 }
 
@@ -328,7 +332,7 @@ struct TransferEngine: Sendable {
                         break entries
                     } catch {
                         progress.fail(display, error.userMessage)
-                        failedFolders.insert(display)
+                        failedFolders.insert(ExactText(display))
                     }
                     continue
                 }
@@ -338,6 +342,7 @@ struct TransferEngine: Sendable {
                 let original = destination.name(of: relative)
                 var name = original
                 var replace = false
+                var answered = false
                 var decision: ConflictDecision? = exact ? (work.exactPolicy == .replace ? .replace : .keepBoth) : nil
                 do throws(RemoteError) {
                     // Another transfer may take the name between the check and the reservation:
@@ -363,12 +368,15 @@ struct TransferEngine: Sendable {
                                     break entries
                                 }
                                 decision = answer.decision
+                                answered = true
                                 if answer.applyToAll { decisionForAll = answer.decision }
                             }
                             switch decision ?? .skip {
                             case .skip:
                                 progress.skipFile(planned: planned)
                                 continue entries
+                            case .replace where !answered && destination.localKey(in: folder, name).map(downloaded.contains) == true:
+                                name = try await destination.freeName(in: folder, for: name)
                             case .replace where destination.isTemporary(in: folder, name):
                                 // Another download's temporary file: never replaced; kept apart.
                                 name = try await destination.freeName(in: folder, for: name)
@@ -388,6 +396,7 @@ struct TransferEngine: Sendable {
                     break entries
                 }
 
+                if let key = destination.localKey(in: folder, name) { downloaded.insert(key) }
                 let temporaryClash = planPaths.contains(
                     LocalPathRegistry.fold(Self.key(folder + [name + FileTransfer.temporarySuffix])))
                 let small = fs.opensManySmallFiles && entry.size <= Self.smallFile
@@ -666,6 +675,12 @@ struct ExistingItem: Sendable {
     var modified: Date?
 }
 
+private extension ExistingItem {
+    init(_ item: RemoteItem) {
+        self.init(isFolder: item.opensAsFolder, size: item.size, modified: item.modified)
+    }
+}
+
 /// Where a file goes.
 enum TransferTarget: Sendable {
     case remote(String)
@@ -690,6 +705,8 @@ protocol TransferDestination: AnyObject {
     /// other transfer holds it (false: check again); a replacement may share it.
     func reserve(in folder: [String], _ name: String, replace: Bool) -> Bool
     func target(in folder: [String], _ name: String) -> TransferTarget
+    /// `name` in `folder` as the Mac's disk compares it; nil for a destination on a server.
+    func localKey(in folder: [String], _ name: String) -> String?
     /// The destination path, for messages.
     func display(_ folder: [String], _ name: String) -> String
 }
@@ -702,13 +719,32 @@ extension TransferDestination {
     }
 }
 
+/// Values by name, byte for byte, that also finds a name's other spellings (composed, decomposed).
+private struct SpelledNames<Value> {
+    /// By the name as `String` compares it: all spellings together.
+    private var bySpelling: [String: [(name: String, value: Value)]] = [:]
+
+    subscript(name: String) -> Value? {
+        bySpelling[name]?.first { ExactText($0.name) == ExactText(name) }?.value
+    }
+
+    /// The value of `name` in any spelling.
+    func anySpelling(of name: String) -> Value? { bySpelling[name]?.first?.value }
+
+    /// A name that is there already keeps its value.
+    mutating func add(_ name: String, _ value: Value) {
+        if self[name] == nil { bySpelling[name, default: []].append((name, value)) }
+    }
+}
+
 final class RemoteDestination: TransferDestination {
     private let fs: RemoteFileSystem
     private let base: String
     private let topName: String?
     /// Known contents of destination folders (by path), filled by one listing per folder.
-    private var listings: [String: [String: RemoteItem]] = [:]
-    private var reserved: [String: Set<String>] = [:]
+    private var listings: [ExactText: SpelledNames<RemoteItem>] = [:]
+    /// Names given to files of the job, by folder path.
+    private var reserved: [ExactText: SpelledNames<ExistingItem>] = [:]
 
     init(fs: RemoteFileSystem, base: String, topName: String?) {
         self.fs = fs
@@ -726,29 +762,55 @@ final class RemoteDestination: TransferDestination {
 
     func display(_ folder: [String], _ name: String) -> String { RemotePath.join(path(folder), name) }
 
+    func localKey(in folder: [String], _ name: String) -> String? { nil }
+
     func target(in folder: [String], _ name: String) -> TransferTarget { .remote(display(folder, name)) }
 
     /// A folder that cannot be listed counts as empty: a clash then shows up when writing.
-    private func listing(_ path: String) async throws(RemoteError) -> [String: RemoteItem] {
-        if let known = listings[path] { return known }
-        var byName: [String: RemoteItem] = [:]
+    private func listing(_ path: String) async throws(RemoteError) -> SpelledNames<RemoteItem> {
+        if let known = listings[ExactText(path)] { return known }
+        var byName = SpelledNames<RemoteItem>()
         do {
-            for item in try await fs.list(path) { byName[item.name] = item }
+            for item in try await fs.list(path) { byName.add(item.name, item) }
         } catch .connectionLost {
             throw .connectionLost
         } catch .cancelled {
             throw .cancelled
         } catch {}
-        listings[path] = byName
+        listings[ExactText(path)] = byName
         return byName
+    }
+
+    /// What is at `name` in the folder `path`. When only another spelling of the name is known
+    /// there, the server says whether it takes both for one file; if it does not say, they count
+    /// as one, so that the person is asked.
+    private func item(in path: String, _ name: String) async throws(RemoteError) -> ExistingItem? {
+        let listed = try await listing(path)
+        let given = reserved[ExactText(path)]
+        if given?[name] != nil { return ExistingItem(isFolder: false) }
+        if let item = listed[name] { return ExistingItem(item) }
+        guard let other = listed.anySpelling(of: name).map(ExistingItem.init) ?? given?.anySpelling(of: name)
+        else { return nil }
+        do {
+            _ = try await fs.stat(RemotePath.join(path, name))
+            return other
+        } catch .notFound {
+            return nil
+        } catch .connectionLost {
+            throw .connectionLost
+        } catch .cancelled {
+            throw .cancelled
+        } catch {
+            return other
+        }
     }
 
     func makeFolder(_ relative: [String]) async throws(RemoteError) {
         let parent = path(Array(relative.dropLast()))
         let name = name(of: relative)
         let target = RemotePath.join(parent, name)
-        if let existing = try await listing(parent)[name] {
-            guard existing.opensAsFolder else { throw .alreadyExists(path: target) }
+        if let existing = try await item(in: parent, name) {
+            guard existing.isFolder else { throw .alreadyExists(path: target) }
             return  // merged; its listing is read when a file goes there
         }
         do throws(RemoteError) {
@@ -768,28 +830,26 @@ final class RemoteDestination: TransferDestination {
             }
             return
         }
-        listings[parent]?[name] = RemoteItem(path: target, name: name, kind: .directory)
-        listings[target] = [:]
+        listings[ExactText(parent)]?.add(name, RemoteItem(path: target, name: name, kind: .directory))
+        listings[ExactText(target)] = SpelledNames()
     }
 
     func existing(in folder: [String], _ name: String) async throws(RemoteError) -> ExistingItem? {
-        let path = path(folder)
-        if reserved[path]?.contains(name) == true { return ExistingItem(isFolder: false) }
-        guard let item = try await listing(path)[name] else { return nil }
-        return ExistingItem(isFolder: item.opensAsFolder, size: item.size, modified: item.modified)
+        try await item(in: path(folder), name)
     }
 
     func freeName(in folder: [String], for name: String) async throws(RemoteError) -> String {
+        // A name taken in another spelling is not free either: the server may take both for one.
         let path = path(folder)
         let known = try await listing(path)
-        let taken = reserved[path] ?? []
-        return UniqueName.next(for: name) { known[$0] != nil || taken.contains($0) }
+        let taken = reserved[ExactText(path)]
+        return UniqueName.next(for: name) { known.anySpelling(of: $0) != nil || taken?.anySpelling(of: $0) != nil }
     }
 
     func isTemporary(in folder: [String], _ name: String) -> Bool { false }
 
     func reserve(in folder: [String], _ name: String, replace: Bool) -> Bool {
-        reserved[path(folder), default: []].insert(name)
+        reserved[ExactText(path(folder)), default: SpelledNames()].add(name, ExistingItem(isFolder: false))
         return true
     }
 }
@@ -827,6 +887,8 @@ final class LocalDestination: TransferDestination {
     func display(_ folder: [String], _ name: String) -> String { url(folder, name).path(percentEncoded: false) }
 
     func target(in folder: [String], _ name: String) -> TransferTarget { .local(url(folder, name)) }
+
+    func localKey(in folder: [String], _ name: String) -> String? { LocalPathRegistry.key(url(folder, name)) }
 
     func makeFolder(_ relative: [String]) async throws(RemoteError) {
         if exclusiveTop, relative.count == 1 {

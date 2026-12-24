@@ -153,7 +153,7 @@ public final class SFTPFileSystem: RemoteFileSystem {
     /// Every path must be absolute: a relative one would be resolved against the SFTP session's
     /// working directory, which is not the folder the user sees.
     static func requireAbsolute(_ path: String) throws(RemoteError) {
-        guard path.hasPrefix("/") else {
+        guard RemotePath.isAbsolute(path) else {
             throw .other(loc("The path “\(path)” is not absolute — the operation was not performed."))
         }
     }
@@ -204,7 +204,7 @@ public final class SFTPFileSystem: RemoteFileSystem {
         async let resolvedParent = withClient(action: action, path: parentPath) { try await $0.getRealPath(atPath: parentPath) }
         do {
             let (real, parent) = try await (resolved, resolvedParent)
-            return real != RemotePath.join(parent, name)
+            return ExactText(real) != ExactText(RemotePath.join(parent, name))
         } catch let error as RemoteError {
             throw error
         } catch {
@@ -251,7 +251,7 @@ public final class SFTPFileSystem: RemoteFileSystem {
     }
 
     private static func lastComponent(_ path: String) -> String {
-        RemotePath.components(path).last?.name ?? path
+        RemotePath.lastName(path)
     }
 
     static func item(_ entry: SFTPPathComponent, in directory: String) -> RemoteItem {

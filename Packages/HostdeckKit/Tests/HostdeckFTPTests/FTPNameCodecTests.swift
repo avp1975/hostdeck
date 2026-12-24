@@ -18,6 +18,26 @@ struct FTPNameCodecTests {
         #expect(mixed.map { m.encode(m.decode($0)) } == mixed.map { Optional($0) })
     }
 
+    /// Both spellings of a name in one folder: each goes back to the server as it came.
+    @Test func bothSpellingsKeepTheirBytes() {
+        let names = [Data("\u{E9}.txt".utf8), Data("e\u{301}.txt".utf8)]
+        for sample in [names, names.reversed()] {
+            let c = FTPNameCodec.resolve(setting: .auto, sample: sample)
+            let decoded = sample.map { c.decode($0) }
+            #expect(decoded.map { c.encode($0) } == sample.map { Optional($0) })
+            #expect(decoded.map { c.encode("/dir/" + $0) } == sample.map { Data("/dir/".utf8) + $0 })
+        }
+    }
+
+    /// `/` separates names whatever follows it, so a remembered name is found after it.
+    @Test func slashBeforeACombiningMarkSeparates() {
+        let c = FTPNameCodec.resolve(setting: .auto, sample: [Data([0xCE, 0xF2, 0xF7, 0xB8, 0xF2])])
+        let bytes = Data("\u{301}b".utf8)
+        let name = c.decode(bytes)
+        #expect(c.encoding == .windowsCP1251)
+        #expect(c.encode("/a/" + name) == Data("/a/".utf8) + bytes)
+    }
+
     /// Reply lines (`550 /Report: …`) are text, not names: they must not land in the remembered names.
     @Test func replyTextIsNotRemembered() {
         let c = FTPNameCodec.resolve(setting: .auto, sample: [])

@@ -15,7 +15,7 @@ public struct NavigationHistory: Equatable, Sendable {
 
     /// Visiting a new folder clears the forward list; the current folder is a no-op.
     public mutating func go(_ path: String) {
-        guard path != current else { return }
+        guard ExactText(path) != ExactText(current) else { return }
         backStack.append(current)
         forwardStack.removeAll()
         current = path

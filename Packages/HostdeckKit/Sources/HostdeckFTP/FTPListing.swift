@@ -204,16 +204,15 @@ enum FTPListing {
     static func parseMLSTFacts(text line: String, path: String) -> RemoteItem? {
         let trimmed = line.drop { $0 == " " }
         guard let space = trimmed.firstIndex(of: " ") else { return nil }
-        let name = path == "/" ? "/" : String(path.split(separator: "/").last ?? "")
-        return item(facts: String(trimmed[..<space]), name: name, path: path)
+        return item(facts: String(trimmed[..<space]), name: RemotePath.lastName(path), path: path)
     }
 
     private static func parseFacts(_ b: [UInt8], folder: String, path: String?, codec: FTPNameCodec) -> RemoteItem? {
         guard let sp = b.firstIndex(of: 0x20) else { return nil }
         let facts = String(decoding: b[..<sp], as: UTF8.self)
         var rawName = codec.decode(Data(b[(sp + 1)...]))
-        if path != nil, let slash = rawName.lastIndex(of: "/"), rawName.count > 1 {
-            rawName = String(rawName[rawName.index(after: slash)...])
+        if path != nil, let slash = rawName.utf8.lastIndex(of: 0x2F), rawName.utf8.count > 1 {
+            rawName = String(rawName[rawName.utf8.index(after: slash)...])
         }
         guard !rawName.isEmpty, rawName != ".", rawName != ".." else { return nil }
         return item(facts: facts, name: rawName, path: path ?? RemotePath.join(folder, rawName))

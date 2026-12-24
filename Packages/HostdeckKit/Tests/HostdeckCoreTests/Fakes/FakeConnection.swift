@@ -552,19 +552,47 @@ final class FakeShell: RemoteShell {
 
 // MARK: - File system
 
+/// Values by path. Two spellings of one path are different keys, unless `folds`.
+struct PathMap<Value>: ExpressibleByDictionaryLiteral {
+    var folds = false
+    private var values: [ExactText: Value] = [:]
+
+    init(dictionaryLiteral elements: (String, Value)...) {
+        for (path, value) in elements { values[ExactText(path)] = value }
+    }
+
+    private func key(_ path: String) -> ExactText {
+        ExactText(folds ? path.precomposedStringWithCanonicalMapping : path)
+    }
+
+    subscript(path: String) -> Value? {
+        get { values[key(path)] }
+        set { values[key(path)] = newValue }
+    }
+
+    subscript(path: String, default fallback: @autoclosure () -> Value) -> Value {
+        get { values[key(path)] ?? fallback() }
+        set { values[key(path)] = newValue }
+    }
+
+    mutating func removeValue(forKey path: String) -> Value? { values.removeValue(forKey: key(path)) }
+}
+
 final class FakeFileSystem: RemoteFileSystem {
     enum Op: String, Sendable { case home, list, stat, realpath, mkdir, rename, delete, chmod, read, write, remove }
 
     private struct State {
         var home = "/home/tester"
-        var listings: [String: [RemoteItem]] = ["/home/tester": []]
-        var realpaths: [String: String] = [:]
+        /// A server that takes both spellings of a name (composed, decomposed) for one, like a Mac.
+        var foldsSpellings = false
+        var listings: PathMap<[RemoteItem]> = ["/home/tester": []]
+        var realpaths: PathMap<String> = [:]
         var delays: [String: Duration] = [:]
         var errors: [String: RemoteError] = [:]
         var onceErrors: [String: RemoteError] = [:]
         var calls: [String] = []
         var ignoresCancellation = false
-        var contents: [String: Data] = [:]
+        var contents: PathMap<Data> = [:]
         var dropAfter: [String: Int] = [:]
         var openReaders = 0
         var peakOpenReaders = 0
@@ -577,6 +605,11 @@ final class FakeFileSystem: RemoteFileSystem {
         var opensManySmallFiles = false
         var openLimit: Int?
         var peakOpen = 0
+
+        /// Whether two paths name one file here.
+        var same: (String, String) -> Bool {
+            foldsSpellings ? { $0 == $1 } : { ExactText($0) == ExactText($1) }
+        }
     }
 
     let user: String
@@ -593,6 +626,19 @@ final class FakeFileSystem: RemoteFileSystem {
     var homePath: String {
         get { state.withLock { $0.home } }
         set { state.withLock { $0.home = newValue } }
+    }
+
+    /// The server takes both spellings of a name for one file, as a Mac does (false: it compares
+    /// bytes). Set it before adding anything.
+    var foldsSpellings: Bool {
+        get { state.withLock { $0.foldsSpellings } }
+        set {
+            state.withLock {
+                $0.foldsSpellings = newValue
+                $0.listings.folds = newValue
+                $0.contents.folds = newValue
+            }
+        }
     }
 
     /// Contents of `path`; unknown paths list as `.notFound`.
@@ -686,7 +732,7 @@ final class FakeFileSystem: RemoteFileSystem {
         try await begin(.list, path)
         let closed = state.withLock { s in
             guard s.refusesClosedFolders,
-                  let mode = s.listings[RemotePath.parent(path)]?.first(where: { $0.path == path })?.permissions?.mode
+                  let mode = s.listings[RemotePath.parent(path)]?.first(where: { s.same($0.path, path) })?.permissions?.mode
             else { return false }
             return mode & 0o500 != 0o500
         }
@@ -697,7 +743,7 @@ final class FakeFileSystem: RemoteFileSystem {
 
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
         try await begin(.stat, path)
-        guard let item = listing(RemotePath.parent(path))?.first(where: { $0.path == path }) else {
+        guard let item = state.withLock({ s in s.listings[RemotePath.parent(path)]?.first { s.same($0.path, path) } }) else {
             throw .notFound(path: path)
         }
         return item
@@ -717,7 +763,7 @@ final class FakeFileSystem: RemoteFileSystem {
         try await begin(.mkdir, path)
         try state.withLock { s throws(RemoteError) in
             let parent = RemotePath.parent(path)
-            if s.listings[parent]?.contains(where: { $0.path == path }) == true { throw .alreadyExists(path: path) }
+            if s.listings[parent]?.contains(where: { s.same($0.path, path) }) == true { throw .alreadyExists(path: path) }
             s.listings[parent, default: []].append(Self.dir(path))
             s.listings[path] = []
         }
@@ -727,10 +773,11 @@ final class FakeFileSystem: RemoteFileSystem {
         try await begin(.rename, from, log: "rename \(from) -> \(to)")
         try state.withLock { s throws(RemoteError) in
             let parent = RemotePath.parent(from)
-            guard var item = s.listings[parent]?.first(where: { $0.path == from }) else {
+            guard var item = s.listings[parent]?.first(where: { s.same($0.path, from) }) else {
                 throw .notFound(path: from)
             }
-            s.listings[parent]?.removeAll { $0.path == from }
+            let same = s.same
+            s.listings[parent]?.removeAll { same($0.path, from) }
             item.path = to
             item.name = (to as NSString).lastPathComponent
             s.listings[RemotePath.parent(to), default: []].append(item)
@@ -741,7 +788,8 @@ final class FakeFileSystem: RemoteFileSystem {
     func delete(_ item: RemoteItem) async throws(RemoteError) {
         try await begin(.delete, item.path)
         state.withLock { s in
-            s.listings[RemotePath.parent(item.path)]?.removeAll { $0.path == item.path }
+            let same = s.same
+            s.listings[RemotePath.parent(item.path)]?.removeAll { same($0.path, item.path) }
             s.listings[item.path] = nil
         }
     }
@@ -750,7 +798,7 @@ final class FakeFileSystem: RemoteFileSystem {
         try await begin(.chmod, path)
         state.withLock { s in
             let parent = RemotePath.parent(path)
-            guard let i = s.listings[parent]?.firstIndex(where: { $0.path == path }) else { return }
+            guard let i = s.listings[parent]?.firstIndex(where: { s.same($0.path, path) }) else { return }
             s.listings[parent]?[i].permissions = p
         }
     }
@@ -773,7 +821,7 @@ final class FakeFileSystem: RemoteFileSystem {
 
     private static func existing(_ s: State, _ path: String) -> Existing {
         if s.contents[path] != nil { return .file }
-        if let item = s.listings[RemotePath.parent(path)]?.first(where: { $0.path == path }) {
+        if let item = s.listings[RemotePath.parent(path)]?.first(where: { s.same($0.path, path) }) {
             switch item.kind {
             case .file, .symlink(target: .file): return .file
             case .symlink(target: nil): return .missing  // broken link: STAT finds nothing
@@ -899,20 +947,21 @@ final class FakeFileSystem: RemoteFileSystem {
         try await begin(.remove, path)
         try state.withLock { s throws(RemoteError) in
             // REMOVE takes a file or a symlink (any target), never a directory.
-            let item = s.listings[RemotePath.parent(path)]?.first { $0.path == path }
+            let item = s.listings[RemotePath.parent(path)]?.first { s.same($0.path, path) }
             if item?.kind == .directory || (item == nil && s.listings[path] != nil) {
                 throw .other("SFTP error (\(path)): Failure.")
             }
             guard item != nil || s.contents[path] != nil else { throw .notFound(path: path) }
             s.contents[path] = nil
-            s.listings[RemotePath.parent(path)]?.removeAll { $0.path == path }
+            let same = s.same
+            s.listings[RemotePath.parent(path)]?.removeAll { same($0.path, path) }
         }
     }
 
     private static func upsertFile(_ s: inout State, _ path: String, size: Int, permissions: Permissions?) {
         let parent = RemotePath.parent(path)
         guard s.listings[parent] != nil else { return }
-        if let i = s.listings[parent]?.firstIndex(where: { $0.path == path }) {
+        if let i = s.listings[parent]?.firstIndex(where: { s.same($0.path, path) }) {
             s.listings[parent]?[i].size = UInt64(size)
             if let permissions { s.listings[parent]?[i].permissions = permissions }
         } else {
