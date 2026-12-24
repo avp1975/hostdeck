@@ -576,6 +576,17 @@ struct PathMap<Value>: ExpressibleByDictionaryLiteral {
     }
 
     mutating func removeValue(forKey path: String) -> Value? { values.removeValue(forKey: key(path)) }
+
+    /// Takes out `path` and everything under it: the values by the rest of their paths.
+    mutating func removeTree(_ path: String) -> [(rest: String, value: Value)] {
+        let root = Array(key(path).text.utf8), inside = root + [UInt8(ascii: "/")]
+        var taken: [(rest: String, value: Value)] = []
+        for (at, value) in values where at.text.utf8.elementsEqual(root) || at.text.utf8.starts(with: inside) {
+            taken.append((String(decoding: at.text.utf8.dropFirst(root.count), as: UTF8.self), value))
+            values[at] = nil
+        }
+        return taken
+    }
 }
 
 final class FakeFileSystem: RemoteFileSystem {
@@ -589,6 +600,7 @@ final class FakeFileSystem: RemoteFileSystem {
         var realpaths: PathMap<String> = [:]
         var delays: [String: Duration] = [:]
         var createsExclusively = true
+        var onCall: (@Sendable (FakeFileSystem, String) -> Void)?
         var errors: [ExactText: RemoteError] = [:]
         var onceErrors: [String: RemoteError] = [:]
         var calls: [String] = []
@@ -696,6 +708,13 @@ final class FakeFileSystem: RemoteFileSystem {
     func calls(_ op: Op) -> [String] { calls.filter { $0.hasPrefix(op.rawValue + " ") } }
     func clearCalls() { state.withLock { $0.calls.removeAll() } }
 
+    /// Called with every call as it is logged, before the call does anything: a test can change what
+    /// the server has at that very moment.
+    var onCall: (@Sendable (FakeFileSystem, String) -> Void)? {
+        get { state.withLock { $0.onCall } }
+        set { state.withLock { $0.onCall = newValue } }
+    }
+
     static func file(_ path: String) -> RemoteItem {
         RemoteItem(path: path, name: (path as NSString).lastPathComponent, kind: .file, size: 1)
     }
@@ -709,6 +728,7 @@ final class FakeFileSystem: RemoteFileSystem {
     /// Logs the call, waits the scripted delay and throws the scripted error.
     /// `delays: false` skips the delay (`.read`/`.write` delays apply per chunk instead).
     private func begin(_ op: Op, _ path: String, log: String? = nil, delays: Bool = true) async throws(RemoteError) {
+        onCall?(self, log ?? Self.key(op, path))
         let (delay, error, stubborn, dead) = state.withLock { s in
             s.calls.append(log ?? Self.key(op, path))
             let once = s.onceErrors.removeValue(forKey: Self.key(op, path))
@@ -770,6 +790,7 @@ final class FakeFileSystem: RemoteFileSystem {
         }
     }
 
+    /// Like the real ones, never over something that is there.
     func rename(_ from: String, to: String) async throws(RemoteError) {
         try await begin(.rename, from, log: "rename \(from) -> \(to)")
         try state.withLock { s throws(RemoteError) in
@@ -778,21 +799,59 @@ final class FakeFileSystem: RemoteFileSystem {
                 throw .notFound(path: from)
             }
             let same = s.same
+            if !same(from, to), s.listings[RemotePath.parent(to)]?.contains(where: { same($0.path, to) }) == true {
+                throw .alreadyExists(path: to)
+            }
             s.listings[parent]?.removeAll { same($0.path, from) }
             item.path = to
             item.name = (to as NSString).lastPathComponent
             s.listings[RemotePath.parent(to), default: []].append(item)
-            if let contents = s.listings.removeValue(forKey: from) { s.listings[to] = contents }
+            for (rest, items) in s.listings.removeTree(from) { s.listings[to + rest] = Self.moved(items, to: to + rest) }
+            for (rest, data) in s.contents.removeTree(from) { s.contents[to + rest] = data }
+        }
+    }
+
+    private static func moved(_ items: [RemoteItem], to folder: String) -> [RemoteItem] {
+        items.map { item in
+            var item = item
+            item.path = RemotePath.join(folder, item.name)
+            return item
+        }
+    }
+
+    /// Copies `from`, a file or a folder with all it has, as the server's `cp` would.
+    func duplicate(_ from: String, to: String) {
+        state.withLock { s in
+            guard var item = s.listings[RemotePath.parent(from)]?.first(where: { s.same($0.path, from) }) else { return }
+            item.path = to
+            item.name = RemotePath.lastName(to)
+            let same = s.same
+            s.listings[RemotePath.parent(to), default: []].removeAll { same($0.path, to) }
+            s.listings[RemotePath.parent(to), default: []].append(item)
+            for (rest, items) in s.listings.removeTree(from) {
+                s.listings[from + rest] = items
+                s.listings[to + rest] = Self.moved(items, to: to + rest)
+            }
+            for (rest, data) in s.contents.removeTree(from) {
+                s.contents[from + rest] = data
+                s.contents[to + rest] = data
+            }
+        }
+    }
+
+    /// Takes the item away without a call, as another user of the server would.
+    func vanish(_ path: String) {
+        state.withLock { s in
+            let same = s.same
+            s.listings[RemotePath.parent(path)]?.removeAll { same($0.path, path) }
+            _ = s.listings.removeTree(path)
+            _ = s.contents.removeTree(path)
         }
     }
 
     func delete(_ item: RemoteItem) async throws(RemoteError) {
         try await begin(.delete, item.path)
-        state.withLock { s in
-            let same = s.same
-            s.listings[RemotePath.parent(item.path)]?.removeAll { same($0.path, item.path) }
-            s.listings[item.path] = nil
-        }
+        vanish(item.path)
     }
 
     func chmod(_ path: String, _ p: Permissions) async throws(RemoteError) {

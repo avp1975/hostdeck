@@ -91,6 +91,12 @@
 "Trust the server certificate?" = "Довіряти сертифікату сервера?";
 "Turn on “Track the terminal's folder” in Settings → Terminal." = "Увімкніть «Стежити за папкою термінала» в розділі Параметри → Термінал.";
 "Uploading “%@”" = "Вивантаження «%@»";
+"Copying “%@”" = "Копіювання «%@»";
+"Moving “%@”" = "Переміщення «%@»";
+"A folder cannot be pasted into itself." = "Папку не можна вставити в неї саму.";
+"“%@” was copied but could not be removed from its old place." = "«%@» скопійовано, але не вдалося видалити зі старого місця.";
+"Still in the old place: %@" = "На старому місці залишилося: %@";
+"Not copied: links cannot be copied through this Mac." = "Не скопійовано: посилання не можна копіювати через цей Mac.";
 "Valid" = "Термін дії";
 "Yesterday, %@" = "Учора, %@";
 "expired on %@" = "термін дії сплив %@";

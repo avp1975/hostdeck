@@ -73,6 +73,8 @@ public final class Preferences {
         switch direction {
         case .upload: conflictActionUpload
         case .download: conflictActionDownload
+        // The settings are about the Mac and the server; a paste always asks.
+        case .copy, .move: .ask
         }
     }
     /// Path of the app chosen for «Open With», stored as given.

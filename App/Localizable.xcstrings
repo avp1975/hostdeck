@@ -1331,6 +1331,16 @@
         }
       }
     },
+    "Copy transfer" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копіювання"
+          }
+        }
+      }
+    },
     "Could not connect" : {
       "localizations" : {
         "uk" : {
@@ -2589,6 +2599,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ще запитів у черзі: %lld"
+          }
+        }
+      }
+    },
+    "Move transfer" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переміщення"
           }
         }
       }
@@ -4355,6 +4375,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ця вкладка не під’єднується знову зі старими даними. Відкрийте з’єднання ще раз через «Під’єднатися» (⌘T) або закрийте вкладку."
+          }
+        }
+      }
+    },
+    "through this Mac" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "через цей Mac"
           }
         }
       }

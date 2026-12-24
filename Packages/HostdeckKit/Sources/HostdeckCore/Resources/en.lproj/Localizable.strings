@@ -91,6 +91,12 @@
 "Trust the server certificate?" = "Trust the server certificate?";
 "Turn on “Track the terminal's folder” in Settings → Terminal." = "Turn on “Track the terminal's folder” in Settings → Terminal.";
 "Uploading “%@”" = "Uploading “%@”";
+"Copying “%@”" = "Copying “%@”";
+"Moving “%@”" = "Moving “%@”";
+"A folder cannot be pasted into itself." = "A folder cannot be pasted into itself.";
+"“%@” was copied but could not be removed from its old place." = "“%@” was copied but could not be removed from its old place.";
+"Still in the old place: %@" = "Still in the old place: %@";
+"Not copied: links cannot be copied through this Mac." = "Not copied: links cannot be copied through this Mac.";
 "Valid" = "Valid";
 "Yesterday, %@" = "Yesterday, %@";
 "expired on %@" = "expired on %@";

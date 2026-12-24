@@ -264,6 +264,12 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
     /// here; the returned writer throws `.cancelled` on its first `write`/`close`. Other errors
     /// (`.connectionLost` included) leave it unknown whether the server opened the file.
     func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter
+    /// Opens `source` for reading and `copy`, a new file, for writing, to copy one into the other.
+    /// For file systems whose open files each take a connection of a limited number: this waits
+    /// only as long as the two can be had, and throws `.tooManyConnections` when they never can.
+    /// After an error neither is open. At most one call at a time on a connection.
+    func openToCopy(_ source: String, to copy: String,
+                    permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter)
     /// Removes one file or symlink (not a directory), e.g. a partial upload.
     func remove(_ path: String) async throws(RemoteError)
 }
@@ -271,6 +277,17 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
 extension RemoteFileSystem {
     public var opensManySmallFiles: Bool { false }
     public var createsExclusively: Bool { true }
+
+    public func openToCopy(_ source: String, to copy: String,
+                           permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter) {
+        let reader = try await openRead(source)
+        do throws(RemoteError) {
+            return (reader, try await openWrite(copy, mode: .createNew, permissions: permissions))
+        } catch {
+            await reader.close()
+            throw error
+        }
+    }
 
     /// The folder at `path` as the server spells it, when a name in the path was typed in another
     /// spelling (composed, decomposed). nil: there is none, or not exactly one.

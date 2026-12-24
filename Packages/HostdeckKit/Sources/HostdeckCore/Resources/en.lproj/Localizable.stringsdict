@@ -34,6 +34,38 @@
 			<string>Downloading %lld objects to %@</string>
 		</dict>
 	</dict>
+	<key>Copying %lld objects to %@</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@objects@</string>
+		<key>objects</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Copying %lld object to %@</string>
+			<key>other</key>
+			<string>Copying %lld objects to %@</string>
+		</dict>
+	</dict>
+	<key>Moving %lld objects to %@</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@objects@</string>
+		<key>objects</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Moving %lld object to %@</string>
+			<key>other</key>
+			<string>Moving %lld objects to %@</string>
+		</dict>
+	</dict>
 	<key>%lld items</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>

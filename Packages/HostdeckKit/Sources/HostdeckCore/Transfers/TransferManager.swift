@@ -2,10 +2,11 @@ import Foundation
 import Observation
 import Synchronization
 
-/// Uploads and downloads of one connection (a tab): a list of jobs, at most `maxParallelFiles`
-/// files at a time over all of them. Where the file system opens many small files at once
-/// (`opensManySmallFiles`), up to `TransferEngine.smallFilesAtOnce` of those go on top of that,
-/// unless `maxParallelFiles` is 1; a server that refuses so many gets fewer.
+/// Uploads and downloads of one connection (a tab), and pastes, which have rules of their own
+/// (`PasteEngine`): a list of jobs, at most `maxParallelFiles` files at a time over all of them.
+/// Where the file system opens many small files at once (`opensManySmallFiles`), up to
+/// `TransferEngine.smallFilesAtOnce` of those go on top of that, unless `maxParallelFiles` is 1; a
+/// server that refuses so many gets fewer.
 ///
 /// Rules: folders are expanded recursively (symlinks to folders are never followed: «Skipped:
 /// link to a folder»; FIFOs, sockets, devices and broken links: «Skipped: not a regular file»).
@@ -37,6 +38,17 @@ public final class TransferManager {
     @ObservationIgnored private let local: LocalFileSystem
     @ObservationIgnored private let slots: TransferSlots
     @ObservationIgnored private let localPaths: LocalPathRegistry
+    /// Held while a paste opens a file to read and one to write: two pastes that each got one of
+    /// the server's last two connections would wait for each other for ever.
+    @ObservationIgnored private let pairOpening = TransferSlots(1, small: 1)
+    /// What pastes left on the server; kept until it could be removed.
+    @ObservationIgnored private(set) var leftovers: [PasteLeftover] = []
+    @ObservationIgnored private var cleaning: Task<Void, Never>?
+    @ObservationIgnored private var cleansAgain = false
+    /// The pause before a leftover that could not be removed is tried again, and how often the size
+    /// of a copy on the server is asked for.
+    @ObservationIgnored var leftoverPause: Duration = .seconds(2)
+    @ObservationIgnored var copySizeInterval: Duration = .seconds(1)
 
     static var connectionLostMessage: String { loc("Connection lost") }
 
@@ -84,12 +96,13 @@ public final class TransferManager {
     public func cancelAll(waitingAtMost limit: Duration) async {
         let tasks = jobs.compactMap(\.task)
         cancelAll()
-        guard !tasks.isEmpty else { return }
+        guard !tasks.isEmpty || cleaning != nil else { return }
         let done = ResumeOnce()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             done.install(continuation)
             Task {
                 for task in tasks { await task.value }
+                await self.cleaning?.value
                 done.fire()
             }
             Task {
@@ -102,6 +115,38 @@ public final class TransferManager {
     /// The session lost its connection: every active job stops as `.failed("Connection lost")`.
     func connectionLost() {
         for job in jobs { job.stop(.connectionLost) }
+    }
+
+    /// The session is connected again: what a paste left behind when the connection went is removed.
+    func connectionRestored() { removeLeftovers() }
+
+    private func removeLeftovers() {
+        guard !leftovers.isEmpty else { return }
+        cleansAgain = true
+        guard cleaning == nil else { return }
+        cleaning = Task {
+            while cleansAgain {
+                cleansAgain = false
+                for leftover in leftovers where await isCleared(leftover) {
+                    leftovers.removeAll { $0.id == leftover.id }
+                }
+            }
+            cleaning = nil
+        }
+    }
+
+    /// Tried a few times: the server may still be ending the copy itself.
+    private func isCleared(_ leftover: PasteLeftover) async -> Bool {
+        for attempt in 0..<5 {
+            if attempt > 0 { try? await Task.sleep(for: leftoverPause) }
+            do throws(RemoteError) {
+                try await leftover.clear(on: try await fileSystem())
+                return true
+            } catch .connectionLost {
+                return false
+            } catch {}
+        }
+        return false
     }
 
     // MARK: Starting jobs
@@ -171,20 +216,51 @@ public final class TransferManager {
         }
     }
 
+    /// Copies or moves `items` (of any folders of this server) into `folder` (absolute). See
+    /// `PasteEngine` for the rules. `copier`: copies on the server itself; nil when the server runs
+    /// no commands for this account, and copies then go through this Mac.
+    @discardableResult
+    public func paste(_ items: [RemoteItem], to folder: String, move: Bool, via copier: ServerCopier?) -> TransferJob {
+        let title: String
+        if items.count == 1 {
+            title = move ? loc("Moving “\(items[0].name)”") : loc("Copying “\(items[0].name)”")
+        } else {
+            title = move ? loc("Moving \(items.count) objects to \(folder)")
+                : loc("Copying \(items.count) objects to \(folder)")
+        }
+        let job = TransferJob(direction: move ? .move : .copy, title: title)
+        let engine = PasteEngine(
+            items: items, folder: folder, move: move, copier: copier, job: job, slots: slots,
+            pairOpening: pairOpening, sizeInterval: copySizeInterval,
+            ask: { [weak self] question in await self?.ask(question) ?? nil },
+            // Not weak: what is left is removed even when the tab goes. The job lets go when it ends.
+            leave: { leftover in
+                self.leftovers.append(leftover)
+                self.removeLeftovers()
+            })
+        start(job) { fs in await engine.run(fs: fs) }
+        return job
+    }
+
     private func start(_ job: TransferJob, _ work: TransferEngine.Work) {
+        let engine = TransferEngine(
+            work: work, job: job, local: local, localPaths: localPaths, slots: slots,
+            ask: { [weak self] question in await self?.ask(question) ?? nil })
+        start(job) { fs in await engine.run(fs: fs) }
+    }
+
+    private func start(_ job: TransferJob,
+                       _ run: @escaping @Sendable (RemoteFileSystem) async -> TransferEngine.Outcome) {
         // What an earlier job learned about the server may no longer hold.
         if activeCount == 0 { slots.restoreSmallLimit(evenConfirmed: true) }
         jobs.append(job)
         job.startTicker()
-        let engine = TransferEngine(
-            work: work, job: job, local: local, localPaths: localPaths, slots: slots,
-            ask: { [weak self] question in await self?.ask(question) ?? nil })
         let provider = fileSystem
         job.task = Task { @MainActor in
             let outcome: TransferEngine.Outcome
             do throws(RemoteError) {
                 let fs = try await provider()
-                outcome = await engine.run(fs: fs)
+                outcome = await run(fs)
             } catch .connectionLost {
                 outcome = .connectionLost
             } catch {
@@ -360,7 +436,7 @@ struct TransferEngine: Sendable {
                                     existingSize: existing.size, existingModified: existing.modified,
                                     incomingSize: entry.size, incomingModified: entry.modified,
                                     remaining: plan.fileCount - filesSeen)
-                                guard let answer = await askCancellable(question), !Task.isCancelled else {
+                                guard let answer = await Self.answer(to: question, ask), !Task.isCancelled else {
                                     cancelled = true
                                     break entries
                                 }
@@ -443,9 +519,10 @@ struct TransferEngine: Sendable {
     }
 
     /// Asks on the main actor; a cancelled job stops waiting at once (nil).
-    private func askCancellable(_ question: ConflictQuestion) async -> ConflictAnswer? {
+    static func answer(
+        to question: ConflictQuestion, _ ask: @escaping @Sendable (ConflictQuestion) async -> ConflictAnswer?
+    ) async -> ConflictAnswer? {
         let box = AnswerBox()
-        let ask = self.ask
         let asking = Task { box.resolve(await ask(question)) }
         return await withTaskCancellationHandler {
             await box.value()
@@ -665,6 +742,40 @@ final class TransferSlots: Sendable {
         }
         for continuation in granted { continuation.resume(returning: true) }
     }
+
+    /// How often a file is opened at most when the server refuses.
+    private static let openTries = 6
+
+    /// Opens a remote file. Servers limit how many files are open, and SFTP reports that as a
+    /// plain failure: such a refusal while other files are open is not final where many are opened
+    /// at once (`retries`). The file then gives its slot back and is opened again in a new one.
+    /// Nothing else has been done for the file by then that a new try would repeat. Without a slot
+    /// (`holdsSlot == false`) it always throws `.cancelled`.
+    func opening<Stream>(
+        small: Bool, job: UUID, retries: Bool, holdsSlot: inout Bool, isStopped: () -> Bool,
+        _ open: () async throws(RemoteError) -> Stream
+    ) async throws(RemoteError) -> Stream {
+        var tries = 1
+        while true {
+            let others = others(small: small)
+            do throws(RemoteError) {
+                let stream = try await open()
+                if tries > 1 { openedAfterRefusal() }
+                return stream
+            } catch {
+                guard case .other = error, retries else { throw error }
+                guard tries < Self.openTries, let refusedAt = refused(small: small, before: others) else {
+                    // Failed for good: the refusals may have had nothing to do with open files.
+                    restoreSmallLimit(evenConfirmed: false)
+                    throw error
+                }
+                holdsSlot = false
+                holdsSlot = await acquire(small: small, job: job, refusedAt: refusedAt)
+                guard holdsSlot, !isStopped() else { throw .cancelled }
+                tries += 1
+            }
+        }
+    }
 }
 
 // MARK: - Destinations
@@ -676,8 +787,8 @@ struct ExistingItem: Sendable {
     var modified: Date?
 }
 
-private extension ExistingItem {
-    init(_ item: RemoteItem) {
+extension ExistingItem {
+    fileprivate init(_ item: RemoteItem) {
         self.init(isFolder: item.opensAsFolder, size: item.size, modified: item.modified)
     }
 }
@@ -744,6 +855,11 @@ private struct SpelledNames<Value> {
         return spellings[0].name
     }
 
+    mutating func set(_ name: String, _ value: Value) {
+        bySpelling[name]?.removeAll { ExactText($0.name) == ExactText(name) }
+        bySpelling[name, default: []].append((name, value))
+    }
+
     /// A name that is there already keeps its value.
     mutating func add(_ name: String, _ value: Value) {
         if self[name] == nil { bySpelling[name, default: []].append((name, value)) }
@@ -769,6 +885,8 @@ final class RemoteDestination: TransferDestination {
     private var folders: [ExactText: String] = [:]
     /// Known contents of destination folders (by path), filled by one listing per folder.
     private var listings: [ExactText: SpelledNames<RemoteItem>] = [:]
+    /// Why a folder could not be listed.
+    private var unlistable: [ExactText: RemoteError] = [:]
     /// Names given to files of the job, by folder path.
     private var reserved: [ExactText: SpelledNames<ExistingItem>] = [:]
 
@@ -818,7 +936,9 @@ final class RemoteDestination: TransferDestination {
             throw .connectionLost
         } catch .cancelled {
             throw .cancelled
-        } catch {}
+        } catch {
+            unlistable[ExactText(path)] = error
+        }
         listings[ExactText(path)] = byName
         return byName
     }
@@ -830,7 +950,7 @@ final class RemoteDestination: TransferDestination {
     private func item(in path: String, _ name: String) async throws(RemoteError) -> ExistingItem? {
         let listed = try await listing(path)
         let given = reserved[ExactText(path)]
-        if given?[name] != nil { return ExistingItem(isFolder: false) }
+        if let item = given?[name] { return item }
         if let item = listed[name] { return ExistingItem(item) }
         let listedOther = listed.anySpelling(of: name).map(ExistingItem.init)
         guard let other = listedOther ?? given?.anySpelling(of: name) else { return nil }
@@ -889,6 +1009,30 @@ final class RemoteDestination: TransferDestination {
         let known = try await listing(path)
         let taken = reserved[ExactText(path)]
         return UniqueName.next(for: name) { known.anySpelling(of: $0) != nil || taken?.anySpelling(of: $0) != nil }
+    }
+
+    /// The server's `.notFound` when the base folder is not there.
+    func missingBase() async throws(RemoteError) -> RemoteError? {
+        _ = try await listing(base)
+        if let error = unlistable[ExactText(base)], case .notFound = error { return error }
+        return nil
+    }
+
+    /// The name for a copy of `name` in the folder it is in («name copy»).
+    func copyName(for name: String) async throws(RemoteError) -> String {
+        let known = try await listing(base)
+        let taken = reserved[ExactText(base)]
+        return UniqueName.copy(of: name) { known.anySpelling(of: $0) != nil || taken?.anySpelling(of: $0) != nil }
+    }
+
+    /// `name` in the base folder is now `item`, put there by this job.
+    func landed(_ name: String, _ item: RemoteItem) {
+        reserved[ExactText(base), default: SpelledNames()].add(name, ExistingItem(item))
+    }
+
+    /// `item` turned out to be in the base folder, though the listing did not have it so.
+    func found(_ item: RemoteItem) {
+        listings[ExactText(base), default: SpelledNames()].set(RemotePath.lastName(item.path), item)
     }
 
     func isTemporary(in folder: [String], _ name: String) -> Bool { false }
@@ -1194,40 +1338,12 @@ struct FileTransfer: Sendable {
         }
     }
 
-    // MARK: Opening
-
-    /// How often a file is opened at most when the server refuses.
-    private static let openTries = 6
-
-    /// Opens the remote file. Servers limit how many files are open, and SFTP reports that as a
-    /// plain failure: such a refusal while other files are open is not final where many are opened
-    /// at once. The file then gives its slot back and is opened again in a new one. Nothing else
-    /// has been done for the file by then that a new try would repeat. Without a slot
-    /// (`holdsSlot == false`) it always throws `.cancelled`.
+    /// `TransferSlots.opening` for this file's slot.
     private func opened<Stream>(
         holdsSlot: inout Bool, _ open: () async throws(RemoteError) -> Stream
     ) async throws(RemoteError) -> Stream {
-        var tries = 1
-        while true {
-            let others = slots.others(small: small)
-            do throws(RemoteError) {
-                let stream = try await open()
-                if tries > 1 { slots.openedAfterRefusal() }
-                return stream
-            } catch {
-                guard case .other = error, fs.opensManySmallFiles else { throw error }
-                guard tries < Self.openTries,
-                      let refusedAt = slots.refused(small: small, before: others) else {
-                    // Failed for good: the refusals may have had nothing to do with open files.
-                    slots.restoreSmallLimit(evenConfirmed: false)
-                    throw error
-                }
-                holdsSlot = false
-                holdsSlot = await slots.acquire(small: small, job: jobID, refusedAt: refusedAt)
-                guard holdsSlot, progress.stop == nil else { throw .cancelled }
-                tries += 1
-            }
-        }
+        try await slots.opening(small: small, job: jobID, retries: fs.opensManySmallFiles, holdsSlot: &holdsSlot,
+                                isStopped: { progress.stop != nil }, open)
     }
 
     // MARK: Upload

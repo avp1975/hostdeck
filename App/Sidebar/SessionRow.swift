@@ -51,9 +51,9 @@ struct SessionRow: View {
     }
 
     /// "⬆ 42%" / "⬇ 42%" over the active jobs of that direction; with both, the direction with
-    /// more bytes still to go. nil when nothing runs.
+    /// more bytes still to go. nil when nothing runs (copies and moves on the server do not count).
     private var transferProgress: String? {
-        let active = session.transfers.jobs.filter(\.isActive)
+        let active = session.transfers.jobs.filter { $0.isActive && ($0.direction == .upload || $0.direction == .download) }
         guard !active.isEmpty else { return nil }
         func totals(_ direction: TransferDirection) -> (done: UInt64, total: UInt64) {
             active.filter { $0.direction == direction }.reduce((UInt64(0), UInt64(0))) { sum, job in

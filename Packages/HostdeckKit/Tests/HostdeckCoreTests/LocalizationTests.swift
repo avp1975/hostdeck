@@ -12,5 +12,9 @@ struct LocalizationTests {
         #expect(loc("Uploading \(3) objects to \("www")") == "Uploading 3 objects to www")
         #expect(loc("Downloading \(1) objects to \("Downloads")") == "Downloading 1 object to Downloads")
         #expect(loc("Downloading \(2) objects to \("Downloads")") == "Downloading 2 objects to Downloads")
+        #expect(loc("Copying \(1) objects to \("www")") == "Copying 1 object to www")
+        #expect(loc("Copying \(2) objects to \("www")") == "Copying 2 objects to www")
+        #expect(loc("Moving \(1) objects to \("www")") == "Moving 1 object to www")
+        #expect(loc("Moving \(2) objects to \("www")") == "Moving 2 objects to www")
     }
 }

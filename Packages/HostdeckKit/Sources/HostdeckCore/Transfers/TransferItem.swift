@@ -4,14 +4,17 @@ import Synchronization
 
 public enum TransferDirection: Sendable {
     case upload, download
+    /// From one folder of the server to another (`TransferManager.paste`).
+    case copy, move
 }
 
 public enum ConflictDecision: Sendable {
     case replace, skip, keepBoth
 }
 
-/// A file with the same name already exists at the destination (asked only for files; a folder
-/// with the same name is merged).
+/// Something with the same name already exists at the destination. An upload or download asks only
+/// about files (a folder with the same name is merged); a paste also about folders, which it never
+/// merges or replaces (`canReplace`).
 public struct ConflictQuestion: Sendable {
     /// The job that asks (`TransferJob.id`) and its title, for the prompt.
     public let jobID: UUID
@@ -24,10 +27,13 @@ public struct ConflictQuestion: Sendable {
     public let incomingModified: Date?
     /// How many more files of this job come after this one (for «Apply to All»).
     public let remaining: Int
+    /// `.replace` is a possible answer: false when either of the two is a folder.
+    public let canReplace: Bool
 
     public init(jobID: UUID, jobTitle: String, direction: TransferDirection, name: String,
                 existingSize: UInt64?, existingModified: Date?,
-                incomingSize: UInt64?, incomingModified: Date?, remaining: Int) {
+                incomingSize: UInt64?, incomingModified: Date?, remaining: Int,
+                canReplace: Bool = true) {
         self.jobID = jobID
         self.jobTitle = jobTitle
         self.direction = direction
@@ -37,6 +43,7 @@ public struct ConflictQuestion: Sendable {
         self.incomingSize = incomingSize
         self.incomingModified = incomingModified
         self.remaining = remaining
+        self.canReplace = canReplace
     }
 }
 
@@ -62,19 +69,31 @@ public enum UniqueName {
     /// before the last extension; a leading dot (`.htaccess`) is not an extension.
     public static func next(for name: String, isTaken: (String) -> Bool) -> String {
         guard isTaken(name) else { return name }
-        var base = name
-        var ext = ""
-        if let dot = name.lastIndex(of: "."), dot != name.startIndex, name.index(after: dot) != name.endIndex {
-            base = String(name[..<dot])
-            ext = String(name[dot...])
-        }
+        let (base, ext) = split(name)
+        return numbered(base, ext, isTaken)
+    }
+
+    /// The first free name for a copy next to the original: `a copy.txt`, `a copy 2.txt`, …
+    static func copy(of name: String, isTaken: (String) -> Bool) -> String {
+        let (base, ext) = split(name)
+        let first = "\(base) copy\(ext)"
+        return isTaken(first) ? numbered("\(base) copy", ext, isTaken) : first
+    }
+
+    private static func numbered(_ base: String, _ ext: String, _ isTaken: (String) -> Bool) -> String {
         var number = 2
         while isTaken("\(base) \(number)\(ext)") { number += 1 }
         return "\(base) \(number)\(ext)"
     }
+
+    private static func split(_ name: String) -> (base: String, ext: String) {
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex, name.index(after: dot) != name.endIndex
+        else { return (name, "") }
+        return (String(name[..<dot]), String(name[dot...]))
+    }
 }
 
-/// One upload or download (a batch of items) and its progress, published on the main actor at
+/// One upload, download or paste (a batch of items) and its progress, published on the main actor at
 /// most ~10 times a second.
 @MainActor @Observable
 public final class TransferJob: Identifiable {
@@ -99,7 +118,13 @@ public final class TransferJob: Identifiable {
     public private(set) var bytesPerSecond: Double = 0
     /// The file being transferred (the last one started, when several are).
     public private(set) var currentName: String?
-    /// Files in the job (folders not counted).
+    /// The size of what runs now is not known (a folder that the server copies itself, a rename):
+    /// show a running bar instead of `doneBytes` of `totalBytes`.
+    public private(set) var isIndeterminate = false
+    /// A paste whose data travels through this Mac, as the server cannot copy by itself. Stays true
+    /// once an item of the job went that way.
+    public private(set) var goesThroughMac = false
+    /// Files in the job (folders not counted); for a paste, the pasted items.
     public private(set) var fileCount = 0
     /// Files that are over: transferred, skipped or failed.
     public private(set) var doneFiles = 0
@@ -191,6 +216,7 @@ public final class TransferJob: Identifiable {
         ticker = nil
         publish()
         currentName = nil
+        isIndeterminate = false
         bytesPerSecond = 0
         self.state = state
         finishedAt = now()
@@ -208,6 +234,8 @@ public final class TransferJob: Identifiable {
         if doneFiles != snapshot.doneFiles { doneFiles = snapshot.doneFiles }
         if transferredFiles != snapshot.transferredFiles { transferredFiles = snapshot.transferredFiles }
         if currentName != snapshot.currentName { currentName = snapshot.currentName }
+        if isIndeterminate != snapshot.isIndeterminate { isIndeterminate = snapshot.isIndeterminate }
+        if goesThroughMac != snapshot.goesThroughMac { goesThroughMac = snapshot.goesThroughMac }
         if !snapshot.newFailures.isEmpty { failures.append(contentsOf: snapshot.newFailures) }
         updateSpeed(done)
     }
@@ -242,6 +270,8 @@ final class TransferProgress: Sendable {
         var doneFiles: Int
         var transferredFiles: Int
         var currentName: String?
+        var isIndeterminate: Bool
+        var goesThroughMac: Bool
         var newFailures: [(name: String, message: String)]
     }
 
@@ -255,6 +285,8 @@ final class TransferProgress: Sendable {
         var active: [(id: Int, name: String)] = []
         var failures: [(name: String, message: String)] = []
         var stop: Stop?
+        var isIndeterminate = false
+        var goesThroughMac = false
         var peakUndrained = 0
     }
 
@@ -264,6 +296,7 @@ final class TransferProgress: Sendable {
         state.withLock { s in
             Snapshot(totalBytes: s.totalBytes, doneBytes: s.doneBytes, fileCount: s.fileCount,
                      doneFiles: s.doneFiles, transferredFiles: s.transferredFiles, currentName: s.active.last?.name,
+                     isIndeterminate: s.isIndeterminate, goesThroughMac: s.goesThroughMac,
                      newFailures: index < s.failures.count ? Array(s.failures[index...]) : [])
         }
     }
@@ -299,6 +332,14 @@ final class TransferProgress: Sendable {
 
     func add(_ bytes: Int) {
         state.withLock { $0.doneBytes += Int64(bytes) }
+    }
+
+    func setIndeterminate(_ value: Bool) {
+        state.withLock { $0.isIndeterminate = value }
+    }
+
+    func noteGoesThroughMac() {
+        state.withLock { $0.goesThroughMac = true }
     }
 
     /// The file turned out to have a different size than planned.

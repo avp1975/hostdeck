@@ -28,12 +28,35 @@ import SwiftUI
         dateFormatter.string(from: date)
     }
 
-    /// "12.4 MB of 50 MB · 3.1 MB/s · footer.php"
+    /// "12.4 MB of 50 MB · 3.1 MB/s · footer.php"; without the sizes while they are not known.
     static func progress(_ job: TransferJob) -> String {
-        var parts = [String(localized: "\(bytes(job.doneBytes)) of \(bytes(job.totalBytes))")]
-        if job.bytesPerSecond > 0 { parts.append(speed(job.bytesPerSecond)) }
+        var parts: [String] = []
+        if !job.isIndeterminate {
+            parts.append(String(localized: "\(bytes(job.doneBytes)) of \(bytes(job.totalBytes))"))
+        }
+        if !job.isIndeterminate, job.bytesPerSecond > 0 { parts.append(speed(job.bytesPerSecond)) }
         if let name = job.currentName { parts.append(FileBrowserController.displayName(name)) }
         return parts.joined(separator: " · ")
+    }
+}
+
+private extension TransferDirection {
+    var symbol: String {
+        switch self {
+        case .upload: "arrow.up.circle"
+        case .download: "arrow.down.circle"
+        case .copy: "doc.on.doc"
+        case .move: "folder"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .upload: String(localized: "Upload transfer")
+        case .download: String(localized: "Download transfer")
+        case .copy: String(localized: "Copy transfer")
+        case .move: String(localized: "Move transfer")
+        }
     }
 }
 
@@ -45,15 +68,20 @@ struct TransferRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: job.direction == .upload ? "arrow.up.circle" : "arrow.down.circle")
+            Image(systemName: job.direction.symbol)
                 .font(.title2)
                 .foregroundStyle(.secondary)
-                .accessibilityLabel(job.direction == .upload ? String(localized: "Upload transfer") : String(localized: "Download transfer"))
+                .accessibilityLabel(job.direction.label)
             VStack(alignment: .leading, spacing: 3) {
                 Text(job.title)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(job.title)
+                if job.goesThroughMac {
+                    Text("through this Mac")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if job.isActive {
                     progress
                 } else {
@@ -84,7 +112,7 @@ struct TransferRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
-            ProgressView(value: fraction)
+            ProgressView(value: job.isIndeterminate ? nil : fraction)
                 .progressViewStyle(.linear)
                 .controlSize(.small)
             Text(TransferFormat.progress(job))

@@ -163,7 +163,8 @@ public final class Session: Identifiable {
     @ObservationIgnored var forwardCloses: Task<Void, Never>?
 
     /// The server refused a command in this tab (an account without a shell, such as an SFTP-only
-    /// login): the owner and group cannot be changed here (`canChangeOwner`).
+    /// login): the owner and group cannot be changed here (`canChangeOwner`), and copies on the
+    /// server go through this Mac (`paste`).
     var commandsRefused = false
 
     /// The sudo password, once sudo accepted it on the installed connection
@@ -335,6 +336,24 @@ public final class Session: Identifiable {
     public func editingFileSystem() async throws(RemoteError) -> RemoteFileSystem {
         guard state == .connected, !isClosed, let connection else { throw .connectionLost }
         return try await connection.editingFileSystem()
+    }
+
+    /// Whether `paste` has something to do: connected, and not only items cut from `folder` itself.
+    public func canPaste(_ items: [RemoteItem], to folder: String, move: Bool) -> Bool {
+        guard state == .connected, !isClosed, !items.isEmpty else { return false }
+        return !move || items.contains { ExactText(RemotePath.parent($0.path)) != ExactText(folder) }
+    }
+
+    /// Copies or moves `items` of this server (from any folder and any of its tabs) into `folder`
+    /// (absolute), as a job in `transfers`. Copies are made by the server itself where it runs
+    /// commands for this account, otherwise they go through this Mac.
+    @discardableResult
+    public func paste(_ items: [RemoteItem], to folder: String, move: Bool) -> TransferJob {
+        var copier: ServerCopier?
+        if server.proto.supportsTerminal, !commandsRefused, let connection {
+            copier = ServerCopier(connection) { [weak self] in self?.commandsRefused = true }
+        }
+        return transfers.paste(items, to: folder, move: move, via: copier)
     }
 
     // MARK: Navigation
@@ -674,6 +693,7 @@ public final class Session: Identifiable {
         state = .connected
         startKeepAlive(connection, connectionID: id)
         startForwards()
+        transfers.connectionRestored()
         for edit in editSessions.values { edit.connectionRestored() }
         // Connected again: the panel no longer says the connection is lost. A reopened shell
         // (below) clears the notice once it is installed.

@@ -116,6 +116,45 @@ struct FTPConnectionPoolTests {
         await pool.close()
     }
 
+    /// Who holds the only connection the server allows would wait for itself.
+    @Test func secondConnectionThatNeverComes() async throws {
+        let refusing = FakeOpener(failures: [2: .tooManyConnections])
+        let one = refusing.pool(max: 2)
+        let held = try await one.lease()
+        for _ in 0..<2 {
+            await #expect(throws: RemoteError.tooManyConnections) { _ = try await one.lease(holdingAnother: true) }
+        }
+        #expect(refusing.attempts == 2)
+        await held.release(broken: false)
+        await one.close()
+
+        // It waits for a second one that somebody else is opening, and that is refused.
+        let slow = FakeOpener(failures: [2: .tooManyConnections], delays: [2: .milliseconds(150)])
+        let pool = slow.pool(max: 2)
+        let first = try await pool.lease()
+        let other = Task {
+            let lease = try await pool.lease()
+            await lease.release(broken: false)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        await #expect(throws: RemoteError.tooManyConnections) { _ = try await pool.lease(holdingAnother: true) }
+        await first.release(broken: false)
+        try await other.value
+        await pool.close()
+    }
+
+    @Test func secondConnectionIsWaitedFor() async throws {
+        let pool = FakeOpener().pool(max: 2)
+        let first = try await pool.lease(), other = try await pool.lease()
+        let second = Task { try await pool.lease(holdingAnother: true) }
+        try await Task.sleep(for: .milliseconds(50))
+        await other.release(broken: false)
+        #expect(number(try await second.value) == number(other))
+        #expect(await pool.leasedCount == 2)
+        await first.release(broken: false)
+        await pool.close()
+    }
+
     /// An editor's lease (interactive) does not queue behind transfers: it is served before them, and among
     /// interactive leases first come, first served.
     @Test func interactiveLeaseIsServedFirst() async throws {

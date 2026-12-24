@@ -391,7 +391,11 @@ final class FTPFileSystem: RemoteFileSystem {
 
     func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader {
         try Self.requireAbsolute(path)
-        let lease = try await pool.lease(priority: priority)
+        return try await openRead(path, lease: pool.lease(priority: priority))
+    }
+
+    /// Takes over `lease`, also when it fails.
+    private func openRead(_ path: String, lease: FTPLease) async throws(RemoteError) -> RemoteFileReader {
         do throws(RemoteError) {
             let item = try await stat(path, on: lease.control)
             guard Self.isRegular(item) else {
@@ -411,7 +415,12 @@ final class FTPFileSystem: RemoteFileSystem {
     /// in FTP: `.createNew` is a `stat` before `STOR`.
     func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter {
         try Self.requireAbsolute(path)
-        let lease = try await pool.lease(priority: priority)
+        return try await openWrite(path, mode: mode, permissions: permissions, lease: pool.lease(priority: priority))
+    }
+
+    /// Takes over `lease`, also when it fails.
+    private func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?,
+                           lease: FTPLease) async throws(RemoteError) -> RemoteFileWriter {
         do throws(RemoteError) {
             var creates = false
             do throws(RemoteError) {
@@ -427,6 +436,35 @@ final class FTPFileSystem: RemoteFileSystem {
             return FTPFileWriter(channel: channel, lease: lease, path: path, permissions: creates ? permissions : nil)
         } catch {
             await lease.release(broken: Self.breaksOpening(error))
+            throw error
+        }
+    }
+
+    /// Both connections are had before anything is opened, so no server waits with an open transfer. Two callers at
+    /// once could each hold one and wait for the other's: the caller lets only one in at a time.
+    func openToCopy(_ source: String, to copy: String,
+                    permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter) {
+        try Self.requireAbsolute(source)
+        try Self.requireAbsolute(copy)
+        let first = try await pool.lease(priority: priority)
+        let second: FTPLease
+        do throws(RemoteError) {
+            second = try await pool.lease(priority: priority, holdingAnother: true)
+        } catch {
+            await first.release(broken: false)
+            throw error
+        }
+        let reader: RemoteFileReader
+        do throws(RemoteError) {
+            reader = try await openRead(source, lease: first)
+        } catch {
+            await second.release(broken: false)
+            throw error
+        }
+        do throws(RemoteError) {
+            return (reader, try await openWrite(copy, mode: .createNew, permissions: permissions, lease: second))
+        } catch {
+            await reader.close()
             throw error
         }
     }

@@ -42,6 +42,46 @@
 			<string>Завантажуються %lld об’єкта до %@</string>
 		</dict>
 	</dict>
+	<key>Copying %lld objects to %@</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@objects@</string>
+		<key>objects</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Копіюється %lld об’єкт до %@</string>
+			<key>few</key>
+			<string>Копіюються %lld об’єкти до %@</string>
+			<key>many</key>
+			<string>Копіюються %lld об’єктів до %@</string>
+			<key>other</key>
+			<string>Копіюються %lld об’єкта до %@</string>
+		</dict>
+	</dict>
+	<key>Moving %lld objects to %@</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@objects@</string>
+		<key>objects</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Переміщується %lld об’єкт до %@</string>
+			<key>few</key>
+			<string>Переміщуються %lld об’єкти до %@</string>
+			<key>many</key>
+			<string>Переміщуються %lld об’єктів до %@</string>
+			<key>other</key>
+			<string>Переміщуються %lld об’єкта до %@</string>
+		</dict>
+	</dict>
 	<key>%lld items</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>

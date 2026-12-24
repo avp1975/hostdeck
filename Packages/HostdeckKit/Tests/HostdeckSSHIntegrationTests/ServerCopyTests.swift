@@ -346,7 +346,7 @@ final class ServerCopyTests {
 
 /// A connection whose commands are changed by `rewrite` before the server gets them.
 /// None may take longer than two minutes.
-private final class RewrittenCommands: RemoteConnection {
+final class RewrittenCommands: RemoteConnection {
     let connection: any RemoteConnection
     private let rewrite: @Sendable (String) -> String
 

@@ -46,7 +46,8 @@ struct FTPLease: Sendable {
 /// server refuses a new connection as one too many (`.tooManyConnections`) while others are open or still logging
 /// in, the limit drops to those for the rest of the pool's life and the lease waits for one of them; with none the
 /// refusal is thrown. A connection released as broken, or found dropped when it is about to be lent again, is closed
-/// instead. Idle connections are closed after `idleTimeout` (`nil`: never, for the navigation connection).
+/// instead. A user that holds one connection and needs a second at the same time says so (`holdingAnother`): with
+/// a limit of one it would wait for itself, so it gets `.tooManyConnections`. Idle connections are closed after `idleTimeout` (`nil`: never, for the navigation connection).
 actor FTPConnectionPool {
     private struct Entry {
         let id: Int
@@ -63,6 +64,7 @@ actor FTPConnectionPool {
     private struct Waiter {
         let id: Int
         let priority: FTPLeasePriority
+        let holdsAnother: Bool
         let continuation: CheckedContinuation<Handoff, Never>
     }
 
@@ -98,7 +100,7 @@ actor FTPConnectionPool {
     /// Connections lent out and not yet released (tests).
     var leasedCount: Int { leased.count }
 
-    func lease(priority: FTPLeasePriority = .normal) async throws(RemoteError) -> FTPLease {
+    func lease(priority: FTPLeasePriority = .normal, holdingAnother: Bool = false) async throws(RemoteError) -> FTPLease {
         while true {
             if closed { throw .connectionLost }
             if Task.isCancelled { throw .cancelled }
@@ -116,7 +118,8 @@ actor FTPConnectionPool {
                 if let entry = try await openOne() { return makeLease(entry) }
                 continue
             }
-            switch await wait(priority) {
+            if holdingAnother, limit == 1 { throw .tooManyConnections }
+            switch await wait(priority, holdsAnother: holdingAnother) {
             case let .connection(entry): return makeLease(entry)
             case .retry: continue
             case let .failed(error): throw error
@@ -149,6 +152,7 @@ actor FTPConnectionPool {
             let others = idle.count + leased.count + opening
             if error == .tooManyConnections, others > 0 {
                 limit = min(limit, others)
+                if limit == 1 { refuseSecondConnections() }
                 return nil
             }
             // Someone waiting for this opening tries for themselves.
@@ -164,7 +168,14 @@ actor FTPConnectionPool {
         return FTPLease(control: entry.control, id: leaseID, pool: self)
     }
 
-    private func wait(_ priority: FTPLeasePriority) async -> Handoff {
+    /// Only one connection is left: whoever holds it cannot get another.
+    private func refuseSecondConnections() {
+        let refused = waiters.filter(\.holdsAnother)
+        waiters.removeAll(where: \.holdsAnother)
+        for waiter in refused { waiter.continuation.resume(returning: .failed(.tooManyConnections)) }
+    }
+
+    private func wait(_ priority: FTPLeasePriority, holdsAnother: Bool) async -> Handoff {
         let id = nextID
         nextID += 1
         return await withTaskCancellationHandler {
@@ -173,7 +184,7 @@ actor FTPConnectionPool {
                     continuation.resume(returning: .failed(.cancelled))
                     return
                 }
-                let waiter = Waiter(id: id, priority: priority, continuation: continuation)
+                let waiter = Waiter(id: id, priority: priority, holdsAnother: holdsAnother, continuation: continuation)
                 // Behind the other interactive waiters, ahead of every normal one.
                 if priority == .interactive, let firstNormal = waiters.firstIndex(where: { $0.priority == .normal }) {
                     waiters.insert(waiter, at: firstNormal)
