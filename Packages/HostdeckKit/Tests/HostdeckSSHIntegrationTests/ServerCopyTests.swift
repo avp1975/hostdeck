@@ -73,8 +73,9 @@ final class ServerCopyTests {
             case .bash: try await sh(helper, "ln -s /bin/bash \(q(tools))/sh")
             case .alpine, .debian: break
             }
-            // The server's programs are looked for in `tools` first.
-            let prefix = "PATH=\(q(tools)):$PATH; export PATH; "
+            // The server's programs are looked for in `tools` first. The login shell leads the
+            // process group of all that the command starts; its number is noted for `processes`.
+            let prefix = "echo $$ >> \(q(tools))/groups; PATH=\(q(tools)):$PATH; export PATH; "
             try await body(Place(connection: RewrittenCommands(connection) { prefix + $0 }, helper: helper, base: base))
         } catch {
             failure = error
@@ -96,16 +97,18 @@ final class ServerCopyTests {
         try await sh(place.helper, "ls -A \(q(place.base))").split(separator: "\n").map(String.init).sorted()
     }
 
-    /// The server's processes that belong to a copy in `place`: its `cp`, its shells (their
-    /// arguments are the paths or the encoded script) and any `sleep` of the length the script uses.
+    /// The server's processes that belong to a copy in `place`: those in the process group of one of
+    /// its commands (a process stays in it when its parent is gone, as a left `sleep` would be) and
+    /// any with its paths or the encoded script in their arguments.
     private func processes(_ place: Place) async throws -> [String] {
         let shells = String(ServerCopy.command("s='" + place.base).dropFirst(40).prefix(120))
-        return try await sh(place.helper, "ps -eo pid,args 2>/dev/null || ps -o pid,args")
-            .split(separator: "\n").map(String.init)
-            .filter { line in
-                line.contains(place.base + "/") || line.contains(shells)
-                    || line.hasSuffix("sleep 1") || line.hasSuffix("sleep 2")
-            }
+        let output = try await sh(place.helper, "cat \(q(place.base))-tools/groups 2>/dev/null; echo; ps -eo pid,pgid,args")
+        let groups = Set(output.split(separator: "\n", omittingEmptySubsequences: false).prefix { !$0.isEmpty })
+        return output.split(separator: "\n").map(String.init).filter { line in
+            let fields = line.split(separator: " ", maxSplits: 2)
+            guard fields.count == 3, !line.hasSuffix("<defunct>") else { return false }
+            return groups.contains(fields[1]) || line.contains(place.base + "/") || line.contains(shells)
+        }
     }
 
     @Test(arguments: Setup.allCases)
@@ -120,7 +123,10 @@ final class ServerCopyTests {
                 """)
             #expect(try await copy("src", to: "dst", at: place) == .done)
             #expect(try await names(place) == ["dst", "outside", "src"])
-            let list = "find . -exec stat -c '%n %A %Y %N' {} + | sort"
+            // busybox's `cp` does not keep the times of links.
+            let list = setup == .busybox
+                ? "{ find . ! -type l -exec stat -c '%n %A %Y' {} +; find . -type l -exec stat -c '%n %A %N' {} +; } | sort"
+                : "find . -exec stat -c '%n %A %Y %N' {} + | sort"
             let copied = try await sh(place.helper, "cd \(q(place.base))/dst; \(list)")
             let original = try await sh(place.helper, "cd \(q(place.base))/src; \(list)")
             #expect(copied == original)

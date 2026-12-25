@@ -670,6 +670,62 @@ struct CopyScriptTests {
         }
     }
 
+    /// Starts a copy of `a` whose watcher is stopped as soon as it is forked, before the shell in it
+    /// has forgotten the traps of its parent. Returns the watcher's number too. (A deadly signal may
+    /// get to it before the stop does: then the copy ends at once.)
+    private func startCopyWithHeldWatcher(in dir: URL, tools bin: URL) async throws
+        -> (copy: Task<CommandResult, Error>, watcher: pid_t) {
+        try sh("echo 1 > a", in: dir)
+        let script = ServerCopy.script(source: dir.path + "/a", temporary: dir.path + "/.copy-tmp",
+                                       destination: dir.path + "/b", replacingFile: false)
+        let parts = script.components(separatedBy: "\nw=$!\n")
+        try #require(parts.count == 2)
+        let held = parts.joined(separator: "\nw=$!; kill -STOP \"$w\"; echo \"$w\" > \"\(dir.path)/watcher\"\n")
+        let task = Task {
+            try await LocalCommands(tools: bin).runCommand(ServerCopy.command(held), input: [], timeout: .seconds(10))
+        }
+        try await eventually("the copy to run") { try names(dir).contains { [".copy-tmp", "b"].contains($0) } }
+        let watcher = try #require(pid_t(try sh("cat watcher", in: dir).trimmingCharacters(in: .whitespacesAndNewlines)))
+        return (task, watcher)
+    }
+
+    /// `cp` ends before the watcher has set its traps: the watcher ends all the same, and the copy
+    /// is not taken for an unfinished one.
+    @Test(arguments: ["/bin/sh", "/bin/dash"])
+    func copyQuickerThanItsWatcher(shell: String) async throws {
+        try await withFolder { dir async throws in
+            let bin = try tools([:], in: dir)
+            try sh("ln -s \(shell) tools/sh", in: dir)
+            let (task, watcher) = try await startCopyWithHeldWatcher(in: dir, tools: bin)
+            try await eventually("cp to end") { try !processes(with: "cp -RPp").contains { $0.contains(dir.path) } }
+            try await Task.sleep(for: .milliseconds(200))  // The copying shell tells the watcher to end.
+            if try processes(with: dir.path).contains(where: { $0.split(separator: " ").first == "\(watcher)" }) {
+                kill(watcher, SIGCONT)
+            }
+            let result = try await task.value
+            #expect(String(decoding: result.stdout, as: UTF8.self).contains("hostdeck-copy-done"))
+            try await cleanedUp(dir, left: ["a", "b", "tools", "watcher"])
+        }
+    }
+
+    /// The copying shell is asked to stop before the watcher has set its traps: a `cp` that does not
+    /// listen to TERM still gets KILL.
+    @Test(arguments: ["/bin/sh", "/bin/dash"])
+    func stoppedBeforeTheWatcherIsReady(shell: String) async throws {
+        try await withFolder { dir async throws in
+            let bin = try tools(["cp": endlessCopy(in: dir)], in: dir)
+            try sh("ln -s \(shell) tools/sh", in: dir)
+            let (task, watcher) = try await startCopyWithHeldWatcher(in: dir, tools: bin)
+            kill(try copyingShell(in: dir), SIGTERM)
+            try await Task.sleep(for: .milliseconds(200))
+            kill(watcher, SIGCONT)
+            let result = try await task.value
+            #expect(String(decoding: result.stdout, as: UTF8.self).contains("hostdeck-copy-failed"))
+            try await cleanedUp(dir, left: ["a", "log", "tools", "watcher"])
+            #expect(try sh("cat log", in: dir) == "TERM\nTERM\n")
+        }
+    }
+
     /// The output is closed just when `cp` ends well: no copy appears after the caller gave up.
     @Test func nothingAppearsAfterTheEnd() async throws {
         try await withFolder { dir async throws in
