@@ -9,7 +9,8 @@ private func closedError(_ path: String) -> RemoteError {
 // MARK: - Reader
 
 /// `RETR` on a leased connection, held until `close()`. The end of the data counts as the end of the file only
-/// with the server's `226`. Cancelling a read, a stall or a drop closes the connection (it is not lent again, so
+/// with the server's `226`; if the data connection fails instead, only when all bytes of a known size have come, too.
+/// Cancelling a read, a stall or a drop closes the connection (it is not lent again, so
 /// no `ABOR`); `close()` before the end aborts the transfer (`ABOR`) and keeps the connection.
 actor FTPFileReader: RemoteFileReader {
     nonisolated let size: UInt64?
@@ -17,6 +18,7 @@ actor FTPFileReader: RemoteFileReader {
     private let lease: FTPLease
     private let path: String
 
+    private var received: UInt64 = 0
     private var failure: RemoteError?
     private var atEnd = false
     private var reading = false
@@ -48,7 +50,15 @@ actor FTPFileReader: RemoteFileReader {
         defer { reading = false }
         if Task.isCancelled { throw await fail(.cancelled) }
         do throws(RemoteError) {
-            let data = try await channel.read(maxLength: maxLength)
+            let data: Data
+            do throws(RemoteError) {
+                data = try await channel.read(maxLength: maxLength)
+            } catch {
+                if Task.isCancelled || error == .timeout || error == .cancelled { throw error }
+                try await endAfterLoss()
+                return Data()
+            }
+            received += UInt64(data.count)
             if data.isEmpty {
                 _ = try await channel.finish()
                 atEnd = true
@@ -57,6 +67,24 @@ actor FTPFileReader: RemoteFileReader {
             return data
         } catch {
             throw await fail(Task.isCancelled ? .cancelled : error)
+        }
+    }
+
+    /// The data connection failed. Returns only if the file is complete all the same.
+    private func endAfterLoss() async throws(RemoteError) {
+        let channel = channel, control = lease.control
+        // `FTPControl` does not cut a wait for a reply short: a cancel closes the connection, which ends it.
+        let loss = await withTaskCancellationHandler {
+            await channel.finishAfterLoss(keepsControl: false)
+        } onCancel: {
+            Task { await control.close() }
+        }
+        switch loss {
+        case .sent where received == size && !Task.isCancelled:
+            atEnd = true
+            await release(broken: false)
+        case .refused(let error): throw error
+        case .sent, .cutOff: throw .connectionLost
         }
     }
 

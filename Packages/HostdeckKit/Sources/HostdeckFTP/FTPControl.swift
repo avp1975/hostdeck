@@ -441,6 +441,25 @@ actor FTPControl {
         }
     }
 
+    /// The data connection failed: the transfer's final reply, which ends it, or nil when none comes within `limit`
+    /// or this connection is gone, too; then follows `abortData()` or `discardData()`.
+    func finishLostData(within limit: Duration) async -> FTPReply? {
+        let deadline = ContinuousClock.now + min(limit, timeout)
+        do throws(RemoteError) {
+            var reply: FTPReply
+            repeat { reply = try await nextReply(timeout: deadline - .now).reply } while reply.code < 200
+            if reply.code == 421 {
+                fail(.connectionLost)
+                return nil
+            }
+            activeData = nil
+            release()
+            return reply
+        } catch {
+            return nil
+        }
+    }
+
     /// The data connection is closed and the transfer given up.
     func abortData() async {
         await resynchronize()

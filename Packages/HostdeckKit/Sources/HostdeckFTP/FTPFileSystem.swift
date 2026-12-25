@@ -78,6 +78,9 @@ final class FTPFileSystem: RemoteFileSystem {
     /// mean the server does not really have `MLSD`. `450`/`550` to `LIST -a` in a folder `CWD` entered may be a
     /// server that takes `-a` for a file name: that folder is listed once more with a bare `LIST`, and `LIST -a`
     /// stays in use (most folders list fine with it, hidden files included).
+    ///
+    /// A list whose data connection failed may lack its end, and nothing in it or in the server's `226` tells: it is
+    /// asked for once more, and then the folder cannot be listed. The connection for the commands is not lost by that.
     private func listing(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> [RemoteItem] {
         var command: FTPListCommand
         if let remembered = await control.listCommand {
@@ -86,11 +89,12 @@ final class FTPFileSystem: RemoteFileSystem {
             command = await control.features.mlsd ? .mlsd : .listAll
         }
         var bareRetry = false
+        var wasCutOff = false
         while true {
             var refusal: FTPReply?
-            let lines: [Data]
+            let answer: [Data]?
             do throws(RemoteError) {
-                lines = try await Self.download(bareRetry ? .list : command, path, on: control, refusal: &refusal)
+                answer = try await Self.download(bareRetry ? .list : command, path, on: control, refusal: &refusal)
             } catch {
                 guard !bareRetry, let code = refusal?.code else { throw error }
                 if command == .listAll, code == 450 || code == 550 {
@@ -103,6 +107,11 @@ final class FTPFileSystem: RemoteFileSystem {
                 }
                 command = command == .mlsd ? .listAll : .list
                 await control.useListCommand(command)
+                continue
+            }
+            guard let lines = answer else {
+                if wasCutOff { throw .other(Self.cutOffListing) }
+                wasCutOff = true
                 continue
             }
             await control.settleCodec(sample: lines)
@@ -118,9 +127,9 @@ final class FTPFileSystem: RemoteFileSystem {
 
     /// `MLSD path`; `LIST` takes its argument as a file pattern (`[`, `*`, `?`), so for it the folder is entered with
     /// `CWD` and listed without one. `refusal`: the server's reply when it refused the listing command itself (not
-    /// set when `CWD` was refused).
+    /// set when `CWD` was refused). nil: the data connection failed on the way.
     private static func download(_ command: FTPListCommand, _ path: String, on control: any FTPControlling,
-                                 refusal: inout FTPReply?) async throws(RemoteError) -> [Data] {
+                                 refusal: inout FTPReply?) async throws(RemoteError) -> [Data]? {
         if command != .mlsd {
             let cwd = try await control.command("CWD", path)
             guard isPositive(cwd) else {
@@ -142,7 +151,16 @@ final class FTPFileSystem: RemoteFileSystem {
         let final: FTPReply
         do throws(RemoteError) {
             while true {
-                let chunk = try await channel.read(maxLength: 65536)
+                let chunk: Data
+                do throws(RemoteError) {
+                    chunk = try await channel.read(maxLength: 65536)
+                } catch {
+                    if Task.isCancelled || error == .timeout || error == .cancelled { throw error }
+                    if case .refused(let refusal) = await channel.finishAfterLoss(keepsControl: true) { throw refusal }
+                    if Task.isCancelled { throw .cancelled }
+                    guard await control.isOpen else { throw .connectionLost }
+                    return nil
+                }
                 if chunk.isEmpty { break }
                 data.append(chunk)
             }
@@ -164,6 +182,10 @@ final class FTPFileSystem: RemoteFileSystem {
 
     private static var unreadable: String { loc("no permission to view") }
     private static var unparseableListing: String { loc("Could not parse the server's file listing.") }
+
+    private static var cutOffListing: String {
+        loc("The connection for the list of files was cut off, so the list may be incomplete.")
+    }
 
     private static func saysFailed(_ text: String) -> Bool {
         let t = text.lowercased()
