@@ -618,6 +618,8 @@ final class FakeFileSystem: RemoteFileSystem {
         var bytesWritten = 0
         var bytesRead = 0
         var refusesOffsets = false
+        var closeDelay: Duration?
+        var statDate: Date?
         var listings: PathMap<[RemoteItem]> = ["/home/tester": []]
         var realpaths: PathMap<String> = [:]
         var delays: [String: Duration] = [:]
@@ -753,6 +755,18 @@ final class FakeFileSystem: RemoteFileSystem {
     var bytesWritten: Int { state.withLock { $0.bytesWritten } }
     var bytesRead: Int { state.withLock { $0.bytesRead } }
     fileprivate func noteRead(_ count: Int) { state.withLock { $0.bytesRead += count } }
+
+    /// The answer to a writer's `close()` takes this long.
+    var closeDelay: Duration? {
+        get { state.withLock { $0.closeDelay } }
+        set { state.withLock { $0.closeDelay = newValue } }
+    }
+
+    /// `stat` gives every item this date (FTP: `MDTM` is exact, the dates in a listing are not).
+    var statDate: Date? {
+        get { state.withLock { $0.statDate } }
+        set { state.withLock { $0.statDate = newValue } }
+    }
 
     /// Opening a file at an offset other than 0 is refused.
     var refusesOffsets: Bool {
@@ -891,6 +905,7 @@ final class FakeFileSystem: RemoteFileSystem {
         }
         item.path = path
         item.name = RemotePath.lastName(path)
+        if let statDate { item.modified = statDate }
         return item
     }
 
@@ -1366,6 +1381,7 @@ final class FakeFileWriter: RemoteFileWriter {
 
     func close() async throws(RemoteError) {
         try? await fs.waitIfFrozen()
+        if let delay = fs.closeDelay { await Task.detached { try? await Task.sleep(for: delay) }.value }
         if fs.losesClosing(path) { state.withLock { $0.failure = .connectionLost } }
         markClosed()
         if let failure = state.withLock({ $0.failure }) { throw failure }

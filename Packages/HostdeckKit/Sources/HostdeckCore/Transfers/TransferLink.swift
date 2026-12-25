@@ -10,7 +10,7 @@ struct TransferTiming: Sendable {
     var attempts = 3
     /// Between two looks at the size of a file that an earlier connection may still be writing.
     var sizeCheck: Duration = .seconds(1)
-    /// How long to wait for a stream to close once its transfer was cut off: a dead connection may never answer.
+    /// How long to wait for a writer to close once its connection is gone: it may never answer.
     var closing: Duration = .seconds(5)
     /// Waits for `pauses` and `sizeCheck` (tests do not).
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -313,10 +313,15 @@ final class LinkedFolders: RemoteFolders {
     let createsExclusively: Bool
     let opensManySmallFiles: Bool
     private let link: TransferLink
+    private let answered: Mutex<Int>
+
+    /// The number of the connection that the latest answer came over.
+    var connection: Int { answered.withLock { $0 } }
 
     init(_ link: TransferLink) async throws(RemoteError) {
-        let fs = try await link.connection(after: nil).fs
+        let (number, fs) = try await link.connection(after: nil)
         self.link = link
+        answered = Mutex(number)
         createsExclusively = fs.createsExclusively
         opensManySmallFiles = fs.opensManySmallFiles
     }
@@ -344,7 +349,9 @@ final class LinkedFolders: RemoteFolders {
         while true {
             let (number, fs) = try await link.connection(after: failed, pause: pause)
             do throws(RemoteError) {
-                return try await link.call(on: number) { () async throws(RemoteError) in try await work(fs) }
+                let answer = try await link.call(on: number) { () async throws(RemoteError) in try await work(fs) }
+                answered.withLock { $0 = number }
+                return answer
             } catch {
                 if Task.isCancelled { throw .cancelled }
                 guard error.isInterruption(goingOn: failed != nil), let next = attempts.interrupted() else { throw error }

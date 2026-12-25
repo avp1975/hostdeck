@@ -28,23 +28,32 @@ private final class Shared: Sendable {
 /// A server whose connection the test cuts off, a disk, and transfers that do not wait in real time.
 @MainActor
 private final class Rig {
-    let fs = FakeFileSystem()
+    let fs: FakeFileSystem
     let local = InMemoryLocalFileSystem()
     let manager: TransferManager
+    let uploadPaths: UploadPaths
     private let isUp = Shared(true)
+    static let route = ServerRoute(to: Server(name: "s", host: "one.example", user: "u"), via: [])
     private let slept = Mutex<[Duration]>([])
     var pauses: [Duration] { slept.withLock { $0 } }
     /// Called before a wait ends.
     let onSleep = Mutex<(@Sendable (Int) -> Void)?>(nil)
 
-    init(parallel: Int = 3) {
+    /// `sharing`: another tab of the same server.
+    init(parallel: Int = 3, sharing other: Rig? = nil) {
+        fs = other?.fs ?? FakeFileSystem()
+        uploadPaths = other?.uploadPaths ?? UploadPaths()
         let fs = fs, isUp = isUp
         manager = TransferManager(fileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
             guard isUp.withLock({ $0 }) else { throw .connectionLost }
             return fs
-        }, local: local, maxParallelFiles: parallel, localPaths: LocalPathRegistry())
-        fs.setListing("/dst", [])
-        fs.setListing("/srv", [])
+        }, local: local, maxParallelFiles: parallel, localPaths: LocalPathRegistry(),
+           uploadPaths: uploadPaths)
+        if other == nil {
+            fs.setListing("/dst", [])
+            fs.setListing("/srv", [])
+        }
+        manager.connectionRestored(to: Self.route)
         local.addDirectory("/dl")
         local.addDirectory("/src")
         manager.timing.closing = .milliseconds(200)
@@ -519,21 +528,24 @@ private let cannotNotice = "Started over: the server cannot continue a file"
     }
 
     @Test func theFinalSizeIsChecked() async {
-        // Longer at the end than what was sent: once more from the start, then an error.
+        // The last look shows less than what was sent: once more from the start, then an error.
         for heals in [true, false] {
             let rig = Rig()
+            rig.fs.onlyAppends = true
             let job = await rig.interruptedUpload()
             let stats = Mutex(0)
+            // Two looks before going on, one at the end, two before starting over, one at the end.
             rig.fs.onCall = { fs, call in
                 guard call == "stat /dst/big.bin" else { return }
                 let count = stats.withLock { $0 += 1; return $0 }
-                if count == 2 || (count > 2 && !heals) { fs.update("/dst/big.bin") { $0.size = UInt64(big + 5) } }
+                if (3...5).contains(count) || (count > 5 && !heals) { fs.setContent(bigNoise.prefix(2_000_000), at: "/dst/big.bin") }
             }
             rig.restore()
             #expect(await waitDone(job))
             #expect(job.state == .finished)
             #expect(rig.fs.bytesWritten == 2 * big)
             #expect(job.notice == serverNotice)
+            #expect(rig.pauses == [.seconds(1), .seconds(1)])
             if heals {
                 #expect(job.failures.isEmpty)
                 #expect(rig.uploaded == bigNoise)
@@ -542,6 +554,283 @@ private let cannotNotice = "Started over: the server cannot continue a file"
                 #expect(job.transferredFiles == 0)
             }
         }
+    }
+
+    @Test func moreAtTheEndThanWasSentIsNotOurs() async {
+        let rig = Rig()
+        let job = await rig.interruptedUpload()
+        let stats = Mutex(0)
+        let other = noise(big + 5, seed: 5)
+        rig.fs.onCall = { fs, call in
+            if call == "stat /dst/big.bin", stats.withLock({ $0 += 1; return $0 }) == 2 { fs.setContent(other, at: "/dst/big.bin") }
+        }
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(job.failures.map(\.message) == [changed])
+        #expect(rig.uploaded == other)
+    }
+
+    // MARK: Nothing is written over unless it is known
+
+    /// The upload goes on after `change` and must leave the file as that made it.
+    private func expectLeftAlone(_ rig: Rig, _ job: TransferJob, _ other: Data, _ what: Comment) async {
+        rig.fs.setContent(other, at: "/dst/big.bin")
+        rig.fs.clearCalls()
+        rig.restore()
+        #expect(await waitDone(job), what)
+        #expect(job.failures.map(\.message) == [changed], what)
+        #expect(job.transferredFiles == 0, what)
+        #expect(rig.uploaded == other, what)
+        #expect(rig.fs.calls(.write).isEmpty, what)
+        #expect(rig.fs.calls(.remove).isEmpty, what)
+    }
+
+    @Test(arguments: [false, true]) func foreignBytesWithNothingConfirmed(replacing: Bool) async {
+        for other in [noise(200_000, seed: 4), Data("short".utf8)] {
+            let rig = Rig()
+            let job = await rig.interruptedUpload(replacing: replacing ? noise(100, seed: 3) : nil, after: 0)
+            await expectLeftAlone(rig, job, other, "\(other.count)")
+        }
+    }
+
+    @Test(arguments: [false, true]) func aSmallFileIsComparedWhole(appends: Bool) async {
+        let small = noise(1_000_000)
+        var sameEnd = Data(small.prefix(600_000))
+        sameEnd[10] ^= 1
+        for other in [sameEnd] + (appends ? [noise(300_000, seed: 4), Data("short".utf8)] : []) {
+            let rig = Rig()
+            rig.fs.onlyAppends = appends
+            let job = await rig.interruptedUpload(small, after: 600_000)
+            await expectLeftAlone(rig, job, other, "\(other.count)")
+        }
+    }
+
+    @Test(arguments: [false, true]) func aChangedMacFileAndForeignBytes(appends: Bool) async {
+        let later = Date(timeIntervalSince1970: 1_800_000_000)
+        var inTheMiddle = Data(bigNoise.prefix(700_000))
+        inTheMiddle[70_000] ^= 1
+        var cases: [(Data, Int, Data)] = [
+            (bigNoise, 1_300_000, noise(1_300_000, seed: 4)),
+            (noise(900_000), 600_000, noise(600_000, seed: 4)),
+            (noise(900_000), 50_000, noise(50_000, seed: 4)),
+        ]
+        if appends { cases += [(bigNoise, 1_300_000, noise(500, seed: 4)), (bigNoise, 1_300_000, inTheMiddle)] }
+        for (old, sent, other) in cases {
+            let rig = Rig()
+            rig.fs.onlyAppends = appends
+            let job = await rig.interruptedUpload(old, after: sent)
+            rig.local.addFile("/src/big.bin", noise(2_000_000, seed: 8), modified: later)
+            await expectLeftAlone(rig, job, other, "\(old.count) \(other.count)")
+        }
+        // Our own bytes: starts over.
+        for (old, sent, notice) in [(bigNoise, 1_300_000, macNotice), (bigNoise, 50_000, macNotice), (noise(900_000), 600_000, nil)] {
+            let rig = Rig()
+            rig.fs.onlyAppends = appends
+            let job = await rig.interruptedUpload(old, after: sent)
+            let new = noise(2_600_000, seed: 8)
+            rig.local.addFile("/src/big.bin", new, modified: later)
+            rig.restore()
+            await rig.finish(job)
+            #expect(rig.uploaded == new)
+            #expect(job.notice == notice)
+            #expect(rig.pauses == [.seconds(1)])
+            #expect(job.totalBytes == UInt64(new.count))
+            #expect(job.doneBytes == UInt64(new.count))
+        }
+    }
+
+    @Test func aChangeInTheMomentBeforeStartingOverIsSeen() async {
+        // A refused offset, and an unknown confirmed one.
+        for hangs in [false, true] {
+            let rig = Rig()
+            rig.fs.freeze(after: 1_300_000, .write, "/dst/big.bin")
+            let job = rig.upload()
+            if hangs {
+                #expect(await waitUntil { rig.fs.stuckCalls > 0 })
+                rig.lose()
+                rig.fs.thaw()
+            } else {
+                await rig.drop()
+                rig.fs.refusesOffsets = true
+            }
+            let other = noise(1_305_000, seed: 4), fs = rig.fs
+            rig.onSleep.withLock { $0 = { count in if count == 1 { fs.setContent(other, at: "/dst/big.bin") } } }
+            rig.restore()
+            #expect(await waitDone(job))
+            #expect(rig.uploaded == other)
+            #expect(rig.pauses.first == .seconds(1))
+            rig.fs.failStuck()
+        }
+    }
+
+    // MARK: Replacements that had not begun
+
+    /// `a`, `b` … replace old files, one after another; the connection goes while `a` is under way.
+    private func replacing(_ count: Int, _ rig: Rig) async -> TransferJob {
+        rig.fs.setListing("/dst", [])
+        for i in 0..<count {
+            rig.local.addFile("/src/f\(i)", noise(1000, seed: UInt64(i + 1)))
+            rig.fs.setContent(Data("old \(i)".utf8), at: "/dst/f\(i)")
+            rig.fs.update("/dst/f\(i)") { $0.modified = Date(timeIntervalSince1970: 1000) }
+        }
+        ConflictScript { _ in (.replace, true) }.install(on: rig.manager)
+        rig.fs.freeze(after: 500, .write, "/dst/f0")
+        let job = rig.manager.upload((0..<count).map { fileURL("/src/f\($0)") }, to: "/dst")
+        await rig.drop()
+        rig.fs.clearCalls()
+        return job
+    }
+
+    @Test func aReplacementNotBegunLooksAgain() async {
+        let rig = Rig(parallel: 1)
+        let job = await replacing(5, rig)
+        rig.fs.setContent(Data("new 1".utf8), at: "/dst/f1")
+        rig.fs.update("/dst/f1") { $0.modified = Date(timeIntervalSince1970: 2000) }
+        rig.fs.setContent(Data("longer 2".utf8), at: "/dst/f2")
+        rig.fs.vanish("/dst/f3")
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(job.state == .finished)
+        #expect(job.failures.map(\.name) == ["f1", "f2"])
+        #expect(job.failures.map(\.message) == [changed, changed])
+        #expect(rig.fs.content(at: "/dst/f1") == Data("new 1".utf8))
+        #expect(rig.fs.content(at: "/dst/f2") == Data("longer 2".utf8))
+        for i in [0, 3, 4] { #expect(rig.fs.content(at: "/dst/f\(i)") == noise(1000, seed: UInt64(i + 1))) }
+        #expect(job.notice == nil)
+        #expect(rig.fs.calls(.list) == ["list /dst"])
+    }
+
+    @Test func replacementsNotBegunTakeOneListing() async {
+        let rig = Rig(parallel: 3)
+        // Exact dates from `stat`, coarse ones in listings.
+        rig.fs.statDate = Date(timeIntervalSince1970: 1030)
+        let job = await replacing(200, rig)
+        rig.restore()
+        await rig.finish(job)
+        #expect(job.transferredFiles == 200)
+        // One for all, and one for each file whose open was cut off.
+        #expect(rig.fs.calls(.list).count <= 1 + 3)
+        #expect(rig.fs.calls(.stat).count < 15)
+        for i in 0..<200 { #expect(rig.fs.content(at: "/dst/f\(i)") == noise(1000, seed: UInt64(i + 1))) }
+    }
+
+    @Test func aLostQuestionToOpenIsJudgedByTheListing() async {
+        let rig = Rig()
+        rig.fs.statDate = Date(timeIntervalSince1970: 1030)
+        rig.fs.failOnce(.write, "/dst/big.bin", .connectionLost)
+        let job = rig.upload(replacing: noise(5000, seed: 3))
+        await rig.finish(job)
+        #expect(rig.uploaded == bigNoise)
+    }
+
+    // MARK: What a stopped upload left
+
+    @Test func aLeftoverWithOtherContentStaysAndIsReported() async {
+        let rig = Rig()
+        let job = await rig.interruptedUpload()
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty)
+        let other = noise(1_305_000, seed: 4)
+        rig.fs.setContent(other, at: "/dst/big.bin")
+        rig.restore()
+        #expect(await waitUntil { !job.failures.isEmpty })
+        #expect(job.failures.map(\.message) == [partial])
+        #expect(rig.uploaded == other)
+        #expect(rig.fs.calls(.remove).isEmpty)
+    }
+
+    @Test func aCompleteLeftoverStays() async {
+        let rig = Rig()
+        let job = await rig.interruptedUpload(after: big - 1)
+        job.cancel()
+        #expect(await waitDone(job))
+        // The last byte had arrived, too.
+        rig.fs.setContent(bigNoise, at: "/dst/big.bin")
+        rig.restore()
+        #expect(await waitUntil { rig.fs.calls(.stat).last == "stat /dst/big.bin" })
+        await rig.manager.cancelAll(waitingAtMost: .seconds(5))
+        #expect(rig.uploaded == bigNoise)
+        #expect(job.failures.isEmpty)
+    }
+
+    /// The other tab uploads the beginning of the same file: neither size nor content tell it from the leftover.
+    @Test(arguments: [false, true]) func aLeftoverThatAnotherTabUploadedSince(isRunning: Bool) async {
+        let rig = Rig(), other = Rig(sharing: rig)
+        let job = await rig.interruptedUpload()
+        job.cancel()
+        #expect(await waitDone(job))
+        let shorter = Data(bigNoise.prefix(1_305_000))
+        other.local.addFile("/src/big.bin", shorter)
+        ConflictScript { _ in (.replace, false) }.install(on: other.manager)
+        if isRunning { rig.fs.closeDelay = .milliseconds(400) }
+        let second = other.manager.upload([fileURL("/src/big.bin")], to: "/dst")
+        if isRunning {
+            #expect(await waitUntil { rig.uploaded == shorter })
+            #expect(second.isActive)
+        } else {
+            await other.finish(second)
+        }
+        rig.restore()
+        await rig.manager.cancelAll(waitingAtMost: .seconds(5))
+        #expect(rig.fs.calls(.remove).isEmpty)
+        #expect(await waitDone(second))
+        #expect(second.failures.isEmpty)
+        #expect(rig.uploaded == shorter)
+        #expect(job.failures.isEmpty)
+    }
+
+    @Test func stoppingAnUploadLeavesAnotherTabsFile() async {
+        // Never interrupted: the first tab stops while the second writes to the same file.
+        let rig = Rig(), other = Rig(sharing: rig)
+        rig.fs.setDelay(.write, "/dst/big.bin", .milliseconds(100))
+        let job = rig.upload()
+        #expect(await waitUntil { (rig.uploaded?.count ?? 0) > 0 })
+        other.local.addFile("/src/big.bin", bigNoise)
+        ConflictScript { _ in (.replace, false) }.install(on: other.manager)
+        let second = other.manager.upload([fileURL("/src/big.bin")], to: "/dst")
+        #expect(await waitUntil { second.doneBytes > 0 })
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(rig.fs.calls(.remove).isEmpty)
+        #expect(await waitDone(second))
+        #expect(rig.uploaded?.count == big)
+    }
+
+    // MARK: Smaller matters
+
+    @Test func aFileReadFromTheStartMayGrow() async {
+        let rig = Rig()
+        let job = await rig.interruptedDownload(after: 500_000)
+        // It went on once, and was cut off again.
+        rig.fs.freeze(after: 800_000, .read, "/srv/big.bin")
+        rig.restore()
+        await rig.drop()
+        let read = rig.fs.bytesRead
+        let new = noise(big, seed: 6)
+        rig.fs.setContent(new, at: "/srv/big.bin")
+        rig.fs.setDelay(.read, "/srv/big.bin", .milliseconds(20))
+        rig.fs.update("/srv/big.bin") { $0.modified = Date(timeIntervalSince1970: 2000) }
+        rig.restore()
+        // From its start; it grows once it is open.
+        #expect(await waitUntil { rig.fs.bytesRead > read })
+        rig.fs.setContent(new + noise(1000), at: "/srv/big.bin")
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty)
+        #expect(rig.downloaded == new)
+        #expect(rig.fs.bytesRead == read + big)
+    }
+
+    @Test func aLiveConnectionIsGivenTimeToClose() async {
+        let rig = Rig()
+        rig.manager.timing.closing = .milliseconds(1)
+        rig.fs.closeDelay = .milliseconds(150)
+        rig.fs.setDropAfter(.write, "/dst/big.bin", bytes: 1_300_000)
+        let job = rig.upload()
+        await rig.finish(job)
+        #expect(rig.uploaded == bigNoise)
+        #expect(rig.fs.bytesWritten == big)
+        #expect(job.notice == nil)
     }
 
     // MARK: Checks of a download
@@ -779,7 +1068,6 @@ private let cannotNotice = "Started over: the server cannot continue a file"
     @Test func anotherServerEndsWhatWaits() async {
         let rig = Rig()
         let here = Server(name: "s", host: "one.example", user: "u"), jump = Server(name: "j", host: "jump.example", user: "u")
-        rig.restore(to: ServerRoute(to: here, via: []))
         let job = await rig.interruptedUpload()
         rig.fs.clearCalls()
         rig.restore(to: ServerRoute(to: here, via: [jump]))

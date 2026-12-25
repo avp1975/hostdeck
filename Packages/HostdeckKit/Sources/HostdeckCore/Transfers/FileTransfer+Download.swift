@@ -55,6 +55,7 @@ extension FileTransfer {
                 state.wentOn = true
             case .fromStart:
                 reader = try await openFromStart(calls, &state, &holdsSlot)
+                state.wentOn = false
                 if let size = reader.size {
                     progress.adjustTotal(Int64(clamping: size) - planned)
                     planned = Int64(clamping: size)

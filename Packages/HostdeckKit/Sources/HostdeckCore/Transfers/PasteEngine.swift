@@ -42,10 +42,8 @@ struct PasteLeftover: Sendable {
         case setAside(original: String, new: RemoteItem, source: String)
         /// The old file of a replacement that is done.
         case replaced
-        /// The beginning of a new file. Somebody else may have written to it since: it is only removed while its
-        /// size is one that the upload can have left, at least what the server confirmed and at most what was sent.
-        /// `name`: the path inside the job.
-        case upload(name: String, confirmed: UInt64, sent: UInt64)
+        /// The beginning of a new file.
+        case upload(UploadPart)
     }
 
     let id = UUID()
@@ -61,13 +59,13 @@ struct PasteLeftover: Sendable {
     var name: String {
         switch kind {
         case .setAside(let original, _, _): RemotePath.lastName(original)
-        case .upload(let name, _, _): name
+        case .upload(let part): part.name
         case .unfinished, .replaced: RemotePath.lastName(path)
         }
     }
 
-    var isUpload: Bool {
-        if case .upload = kind { true } else { false }
+    var upload: UploadPart? {
+        if case .upload(let part) = kind { part } else { nil }
     }
 
     /// Does nothing when it is gone already. Returns what the person must know, if anything.
@@ -100,11 +98,8 @@ struct PasteLeftover: Sendable {
         case .replaced:
             if try await fs.itemIfThere(path) != nil { try await fs.remove(path) }
             return nil
-        case .upload(_, let confirmed, let sent):
-            guard let item = try await fs.itemIfThere(path), item.kind == .file, let size = item.size,
-                  size >= confirmed, size <= sent else { return nil }
-            try await fs.remove(path)
-            return nil
+        case .upload(let part):
+            return try await part.remove(path, on: fs)
         }
     }
 
@@ -145,7 +140,7 @@ struct PasteLeftover: Sendable {
 
 extension RemoteFileSystem {
     /// `stat`, or nil when nothing is there.
-    fileprivate func itemIfThere(_ path: String) async throws(RemoteError) -> RemoteItem? {
+    func itemIfThere(_ path: String) async throws(RemoteError) -> RemoteItem? {
         do {
             return try await stat(path)
         } catch .notFound {

@@ -18,8 +18,13 @@ extension FileTransfer {
         var interrupted = false
         /// The whole file was sent once more because its size was wrong at the end.
         var repeated = false
-        /// The file holds at most this much of what was sent, unless somebody else writes to it.
-        var sent: UInt64 = 0
+        /// What was sent since the file was last known to be empty: it holds no more than that, unless somebody else
+        /// writes to it.
+        var sent = SentRecord()
+        /// The size of the whole file, once the server was asked to open it.
+        var full: UInt64?
+        /// Going on was refused, or led to a wrong size.
+        var cannotGoOn = false
         /// The writer since the file was last opened; nil also while it is not known whether the file was emptied.
         var writer: ClosingWriter?
         /// Why the file starts over; said once the server let it happen.
@@ -39,7 +44,7 @@ extension FileTransfer {
         case complete
     }
 
-    func upload(to path: String, transferred: inout UInt64,
+    func upload(to path: String, _ claim: UploadPaths.Claim, planned: inout Int64, transferred: inout UInt64,
                 holdsSlot: inout Bool) async -> (Result, Leftover?) {
         var state = UploadState(isNew: !replace)
         var attempts = TransferAttempts(link.timing)
@@ -47,7 +52,7 @@ extension FileTransfer {
             try await repeating(&attempts) { calls, attempts throws(Failure) in
                 state.calls = calls
                 do throws(Failure) {
-                    try await uploadOnce(to: path, calls, &state, &attempts, &transferred, &holdsSlot)
+                    try await uploadOnce(to: path, calls, &state, &attempts, &planned, &transferred, &holdsSlot)
                 } catch {
                     if case .remote(let reason) = error, reason.isInterruption(goingOn: true), state.asked {
                         state.interrupted = true
@@ -57,15 +62,16 @@ extension FileTransfer {
             }
             return (.done, nil)
         } catch {
-            return await uploadStopped(path, error, state)
+            return await uploadStopped(path, claim, error, state)
         }
     }
 
     private func uploadOnce(
         to path: String, _ calls: TransferCalls, _ state: inout UploadState, _ attempts: inout TransferAttempts,
-        _ transferred: inout UInt64, _ holdsSlot: inout Bool
+        _ planned: inout Int64, _ transferred: inout UInt64, _ holdsSlot: inout Bool
     ) async throws(Failure) {
-        var start = state.asked ? try await startAfterInterruption(path, calls, &state, &attempts) : .first
+        var start = state.asked ? try await startAfterInterruption(path, calls, &state, &attempts, &holdsSlot)
+            : try await startFirst(path, calls, &state)
         var lookedAgain = 0
         while true {
             if case .complete = start {
@@ -90,19 +96,25 @@ extension FileTransfer {
                 case .opened(let opened):
                     writer = opened
                 case .refused:
+                    state.cannotGoOn = true
                     state.notice = Self.cannotGoOnNotice
-                    start = .over
+                    start = try await startAfterInterruption(path, calls, &state, &attempts, &holdsSlot)
                     continue
                 case .otherSize:
                     // The size moved since it was looked at.
                     lookedAgain += 1
                     guard lookedAgain < 3 else { throw .targetChanged }
-                    start = try await startAfterInterruption(path, calls, &state, &attempts)
+                    start = try await startAfterInterruption(path, calls, &state, &attempts, &holdsSlot)
                     continue
                 }
             case .first, .over, .complete:
+                state.full = attributes?.size
                 writer = try await openFromStart(path, start, calls, &state, &holdsSlot)
                 state.source = attributes
+                if let size = attributes?.size {
+                    progress.adjustTotal(Int64(clamping: size) - planned)
+                    planned = Int64(clamping: size)
+                }
                 if let notice = state.notice { progress.setNotice(notice) }
                 state.notice = nil
             }
@@ -120,7 +132,8 @@ extension FileTransfer {
             guard !state.repeated else { throw .remote(.unexpectedSize(path)) }
             state.repeated = true
             if transferred >= Self.smallestToGoOn { state.notice = wrong }
-            start = .over
+            state.cannotGoOn = true
+            start = try await startAfterInterruption(path, calls, &state, &attempts, &holdsSlot)
         }
         // The server's umask may have stripped bits of the requested permissions.
         if state.isNew, let permissions {
@@ -145,7 +158,8 @@ extension FileTransfer {
                 try await fs.openWrite(path, mode: mode, permissions: permissions)
             }
             state.opened = true
-            state.sent = 0
+            state.sent = SentRecord()
+            state.cannotGoOn = false
             return writer
         } catch {
             // `.cancelled` means that the server was not asked (see `RemoteFileSystem.openWrite`; earlier tries, if
@@ -194,7 +208,7 @@ extension FileTransfer {
             }
             if chunk.isEmpty { break }
             let end = transferred + UInt64(chunk.count)
-            state.sent = max(state.sent, end)
+            state.sent.add(chunk, at: transferred)
             try await remote(calls) { _ throws(RemoteError) in try await writer.write(chunk) }
             move(&transferred, to: end)
             if calls.fs.onlyAppends { attempts.handOver() }
@@ -205,78 +219,116 @@ extension FileTransfer {
 
     // MARK: Going on
 
+    /// Before the server is asked for the first time. A file to be replaced may have changed when the decision was
+    /// made over an earlier connection.
+    private func startFirst(_ path: String, _ calls: TransferCalls,
+                            _ state: inout UploadState) async throws(Failure) -> UploadStart {
+        if !state.isNew, let replaced, replaced.connection != calls.number {
+            try await lookAtReplaced(replaced, path, calls, &state, isFresh: false)
+        }
+        return .first
+    }
+
+    private func lookAtReplaced(_ replaced: ExistingItem, _ path: String, _ calls: TransferCalls,
+                                _ state: inout UploadState, isFresh: Bool) async throws(Failure) {
+        let answer: ReplacedFiles.Answer
+        do throws(RemoteError) {
+            answer = try await replacedFiles.look(at: replaced, in: RemotePath.parent(path), calls, isFresh: isFresh)
+        } catch {
+            throw .remote(error)
+        }
+        switch answer {
+        case .unchanged: break
+        case .changed: throw .targetChanged
+        case .gone: state.isNew = true
+        }
+    }
+
     /// Looks at what is on the server and on the Mac and decides where to go on. `.targetChanged` when the file on
-    /// the server is not what this upload left there.
+    /// the server is not known to be what this upload left there: then nothing is written.
     private func startAfterInterruption(
-        _ path: String, _ calls: TransferCalls, _ state: inout UploadState, _ attempts: inout TransferAttempts
+        _ path: String, _ calls: TransferCalls, _ state: inout UploadState, _ attempts: inout TransferAttempts,
+        _ holdsSlot: inout Bool
     ) async throws(Failure) -> UploadStart {
         // What the server confirmed is only known for certain once the old writer is closed.
         let confirmed = await state.writer?.confirmed()
         if Task.isCancelled { throw .remote(.cancelled) }
         if let confirmed { attempts.reach(confirmed) }
         guard let found = try await item(at: path, calls) else { return startAsNew(&state) }
-        // The question to open the file never arrived: it is still the one to be replaced.
-        if !state.opened, !state.isNew, isUntouched(found) { return .first }
         guard var size = partSize(found, state, confirmed: confirmed) else { throw .targetChanged }
-        if calls.fs.onlyAppends {
-            // The server may still be storing what the lost connection had brought.
-            while true {
-                do throws(RemoteError) {
-                    try await calls.link.sleep(link.timing.sizeCheck, on: calls.number)
-                } catch {
-                    throw .remote(error)
-                }
-                guard let again = try await item(at: path, calls) else { return startAsNew(&state) }
-                guard let next = partSize(again, state, confirmed: confirmed), next >= size else { throw .targetChanged }
-                if next == size { break }
-                size = next
-            }
-            guard attempts.settle(serverHas: size) else { throw .remote(.connectionLost) }
+
+        let source = state.source.flatMap { isSourceUnchanged($0) ? $0 : nil }
+        let goesOn = source.map { $0.size >= Self.smallestToGoOn } == true && !state.cannotGoOn
+        if goesOn, !calls.fs.onlyAppends, let confirmed, confirmed > 0 {
+            return try await startToGoOn(path, at: confirmed, size: size, calls, state, &holdsSlot)
         }
 
-        guard let source = state.source, isSourceUnchanged(source) else {
+        // Before anything is written over or added to the end: the server may still be storing what the lost
+        // connection had brought.
+        while true {
+            do throws(RemoteError) {
+                try await calls.link.sleep(link.timing.sizeCheck, on: calls.number)
+            } catch {
+                throw .remote(error)
+            }
+            guard let again = try await item(at: path, calls) else { return startAsNew(&state) }
+            guard let next = partSize(again, state, confirmed: confirmed) else { throw .targetChanged }
+            if next == size { break }
+            // Only an open that comes late makes a file shorter.
+            guard next > size || !state.opened || state.writer == nil else { throw .targetChanged }
+            size = next
+        }
+        guard attempts.settle(serverHas: size) else { throw .remote(.connectionLost) }
+        if goesOn, calls.fs.onlyAppends, size > 0 {
+            return try await startToGoOn(path, at: size, size: size, calls, state, &holdsSlot)
+        }
+
+        if size > 0, !state.opened, !state.isNew, let replaced {
+            // The question to open the file never arrived: it must still be the one to be replaced.
+            try await lookAtReplaced(replaced, path, calls, &state, isFresh: true)
+            return .first
+        }
+        guard try await isOurs(path, size: size, source: source, calls, state, &holdsSlot) else { throw .targetChanged }
+
+        if let old = state.source, source == nil {
             attempts.forgetContent()
-            if state.source?.size ?? 0 >= Self.smallestToGoOn { state.notice = Self.localChangedNotice }
-            return .over
+            if old.size >= Self.smallestToGoOn { state.notice = Self.localChangedNotice }
+        } else if goesOn, state.writer != nil, confirmed == nil, !calls.fs.onlyAppends {
+            // Requests go out many at a time, so what is there may have gaps: not a place to go on.
+            state.notice = Self.cannotGoOnNotice
         }
-        if source.size < Self.smallestToGoOn { return .over }
-        guard let position = calls.fs.onlyAppends ? size : confirmed else {
-            // Requests go out many at a time, so what is there may have gaps: not a place to go on, but enough to
-            // see whether it is this file at all.
-            guard try await endsAlike(path, at: size, calls) else { throw .targetChanged }
-            if state.writer != nil { state.notice = Self.cannotGoOnNotice }
-            return .over
+        return .over
+    }
+
+    private func startToGoOn(_ path: String, at position: UInt64, size: UInt64, _ calls: TransferCalls,
+                             _ state: UploadState, _ holdsSlot: inout Bool) async throws(Failure) -> UploadStart {
+        guard try await isOurs(path, size: position, source: state.source, calls, state, &holdsSlot) else {
+            throw .targetChanged
         }
-        if position == 0 { return .over }
-        guard try await endsAlike(path, at: position, calls) else { throw .targetChanged }
-        if position == source.size, size == position { return .complete }
-        return .goOn(at: position)
+        return position == state.source?.size && size == position ? .complete : .goOn(at: position)
     }
 
     /// The file is not on the server (any more).
     private func startAsNew(_ state: inout UploadState) -> UploadStart {
-        if state.opened, state.source?.size ?? 0 >= Self.smallestToGoOn, state.sent > 0 {
+        if state.opened, state.source?.size ?? 0 >= Self.smallestToGoOn, state.sent.length > 0 {
             state.notice = Self.remoteChangedNotice
         }
         state.isNew = true
         state.asked = false
         state.opened = false
-        state.sent = 0
+        state.sent = SentRecord()
         state.writer = nil
         return .first
     }
 
-    /// The size of the file when it can be what this upload left there.
+    /// The size of the file when it can be what this upload left there, or found there.
     private func partSize(_ item: RemoteItem, _ state: UploadState, confirmed: UInt64?) -> UInt64? {
         // A file that the upload has made is no link.
-        guard item.kind == .file || (!state.isNew && item.kind == .symlink(target: .file)), let size = item.size,
-              size <= state.sent, size >= confirmed ?? 0 else { return nil }
-        return size
-    }
-
-    private func isUntouched(_ item: RemoteItem) -> Bool {
-        guard let replaced, let size = replaced.size, let modified = replaced.modified else { return false }
-        return item.size == size && item.modified == modified
+        guard item.kind == .file || (!state.isNew && item.kind == .symlink(target: .file)), let size = item.size
+        else { return nil }
+        // Not known to be emptied: `ReplacedFiles` tells.
+        if !state.opened, !state.isNew { return size }
+        return size <= state.sent.length && size >= confirmed ?? 0 ? size : nil
     }
 
     private func isSourceUnchanged(_ source: LocalItemAttributes) -> Bool {
@@ -284,34 +336,39 @@ extension FileTransfer {
         return now.kind == source.kind && now.size == source.size && now.modified == source.modified
     }
 
-    /// Whether the last bytes before `position` are the same on both sides; true when the server does not let them
-    /// be read.
-    private func endsAlike(_ path: String, at position: UInt64, _ calls: TransferCalls) async throws(Failure) -> Bool {
-        let count = min(position, Self.overlap), offset = position - count
-        if count == 0 { return true }
-        let there: Data
-        do throws(Failure) {
-            let reader = try await remote(calls) { fs throws(RemoteError) in try await fs.openRead(path, from: offset) }
-            do throws(Failure) {
-                there = try await read(Int(count), from: reader, calls)
-            } catch {
-                await close(reader, calls)
-                throw error
-            }
-            await close(reader, calls)
-        } catch {
-            if case .remote(let reason) = error, reason == .cancelled || reason.isInterruption(goingOn: true) { throw error }
-            return true
+    /// Whether the first `size` bytes on the server are what was sent. They are compared with the Mac file (`source`:
+    /// it has not changed), a small one whole, of a larger one the end; else with the record of what was sent. true
+    /// also when the server does not let them be read.
+    private func isOurs(_ path: String, size: UInt64, source: LocalItemAttributes?, _ calls: TransferCalls,
+                        _ state: UploadState, _ holdsSlot: inout Bool) async throws(Failure) -> Bool {
+        if size == 0 { return true }
+        let range = if let source {
+            (source.size < Self.smallestToGoOn ? 0 : size - min(size, Self.overlap))..<size
+        } else {
+            state.sent.rangeToCompare(ofFirst: size)
         }
-        let here: Data
+        let there: Data
+        do throws(RemoteError) {
+            there = try await opened(calls, &holdsSlot) { fs throws(RemoteError) in try await fs.readPart(of: path, range) }
+        } catch {
+            if error.refusesReading { return true }
+            throw .remote(error)
+        }
+        guard UInt64(there.count) == range.upperBound - range.lowerBound else { return false }
+        guard source != nil else { return state.sent.matches(there, at: range.lowerBound) }
         do throws(LocalFileError) {
-            let reader = try local.openRead(sourceURL, from: offset)
+            let reader = try local.openRead(sourceURL, from: range.lowerBound)
             defer { reader.close() }
-            here = try reader.read(upTo: Int(count))
+            var here = Data()
+            while here.count < there.count {
+                let chunk = try reader.read(upTo: there.count - here.count)
+                if chunk.isEmpty { break }
+                here.append(chunk)
+            }
+            return there == here
         } catch {
             throw .local(error)
         }
-        return there == here
     }
 
     /// After an interrupted upload has ended: nil when the server has the whole file, else why it starts over.
@@ -327,7 +384,8 @@ extension FileTransfer {
 
     /// The upload did not complete (a `.cancelled` from `close()` may still have written it all: unknown). A new file
     /// is removed, or left for the next connection; a replaced one cannot be restored and is reported.
-    private func uploadStopped(_ path: String, _ failure: Failure, _ state: UploadState) async -> (Result, Leftover?) {
+    private func uploadStopped(_ path: String, _ claim: UploadPaths.Claim, _ failure: Failure,
+                               _ state: UploadState) async -> (Result, Leftover?) {
         let result = failure.result
         func report() { if result == .failed { progress.fail(display, failure.message) } }
         if case .targetChanged = failure {
@@ -343,30 +401,38 @@ extension FileTransfer {
             return (result, nil)
         }
 
-        let left = PasteLeftover(
-            path: path, kind: .upload(name: display, confirmed: await state.writer?.confirmed() ?? 0, sent: state.sent),
-            job: job)
+        let part = UploadPart(name: display, confirmed: await state.writer?.confirmed() ?? 0, sent: state.sent,
+                              full: state.full, claim: claim)
+        // Another upload has had the file meanwhile: it is that one's now.
+        guard uploadPaths.beginRemoval(claim) else {
+            report()
+            return (result, nil)
+        }
         // While the connection was gone somebody else may have written to the file; otherwise it is just removed.
         let looksFirst = state.interrupted
         // A task of its own: the cleanup must run even though this one is cancelled.
-        let removal = await Task { () -> RemoteError? in
+        let removal = await Task { () -> Swift.Result<String?, RemoteError> in
             do throws(RemoteError) {
                 let fs = calls.fs
-                try await calls.call { () async throws(RemoteError) in
-                    if looksFirst { _ = try await left.clear(on: fs) } else { try await fs.remove(path) }
-                }
-                return nil
+                return .success(try await calls.call { () async throws(RemoteError) in
+                    if looksFirst { return try await part.remove(path, on: fs) }
+                    try await fs.remove(path)
+                    return nil
+                })
             } catch {
-                return error
+                return .failure(error)
             }
         }.value
+        uploadPaths.endRemoval(claim)
         switch removal {
-        case nil, .notFound?:
+        case .success(let text?):
+            progress.fail(display, text)
+        case .success(nil), .failure(.notFound):
             report()
-        case let error?:
+        case .failure(let error):
             let isLost = error.isInterruption(goingOn: true)
             if isLost, result == .cancelled, progress.stop != .connectionLost {
-                return (result, (left, calls.number))
+                return (result, (PasteLeftover(path: path, kind: .upload(part), job: job), calls.number))
             }
             // An open that nobody answered says nothing about a file.
             if state.opened || !isLost { progress.fail(display, Self.partialMessage(path)) }
@@ -389,8 +455,8 @@ final class ClosingWriter: Sendable {
         self.calls = calls
     }
 
-    /// Closes the writer and returns its `confirmedOffset`; nil also when the closing takes too long, which a dead
-    /// connection may make it do. It goes on meanwhile, so another call may find out later.
+    /// Closes the writer and returns its `confirmedOffset`. On a connection that is gone the closing may never end:
+    /// then nil, after a while. It goes on meanwhile, so another call may find out later.
     func confirmed() async -> UInt64? {
         let starts = isClosing.withLock { isClosing in
             defer { isClosing = true }
@@ -405,17 +471,23 @@ final class ClosingWriter: Sendable {
             }
         }
         let first = FirstResult<UInt64?>()
-        Task { first.resolve(await result.value()) }
-        let limit = calls.link.timing.closing
-        let timer = Task {
-            guard (try? await Task.sleep(for: limit)) != nil else { return }
-            first.resolve(nil)
+        let isCancelled = Mutex(false)
+        let watching = Task {
+            do throws(RemoteError) {
+                first.resolve(try await calls.link.call(on: calls.number) { () async throws(RemoteError) in await result.value() })
+            } catch {
+                // The connection is gone. A stopped transfer does not wait for that.
+                if isCancelled.withLock({ $0 }) { return first.resolve(nil) }
+                Task { first.resolve(await result.value()) }
+                guard (try? await Task.sleep(for: calls.link.timing.closing)) != nil else { return }
+                first.resolve(nil)
+            }
         }
-        defer { timer.cancel() }
+        defer { watching.cancel() }
         return await withTaskCancellationHandler {
             await first.value()
         } onCancel: {
-            // A stopped transfer waits for its file to be closed, but not on a connection that is gone.
+            isCancelled.withLock { $0 = true }
             if !calls.link.isCurrent(calls.number) { first.resolve(nil) }
         }
     }

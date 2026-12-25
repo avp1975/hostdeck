@@ -53,6 +53,8 @@ public final class SessionManager {
     @ObservationIgnored public var externalEditing: ExternalEditing?
     /// One writer at a time at each of the servers' files, whichever tab it writes through.
     public let fileWriteTurns = FileWriteTurns()
+    /// The servers' files that uploads write to, whichever tab they run in.
+    let uploadPaths = UploadPaths()
     /// Whether tabs opened from now on list hidden files; set by the app from its settings.
     @ObservationIgnored public var showHiddenByDefault = false
     /// Parallel-file limit given to the transfers of each new session.

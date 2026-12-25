@@ -27,6 +27,8 @@ struct FileTransfer: Sendable {
     let replace: Bool
     /// The file that is replaced, as it was when the conflict was settled.
     let replaced: ExistingItem?
+    /// Looks whether it still is.
+    let replacedFiles: ReplacedFiles
     let plannedSize: UInt64
     let modified: Date?
     let permissions: UInt16?
@@ -41,8 +43,9 @@ struct FileTransfer: Sendable {
     let localPaths: LocalPathRegistry
     /// `<name>.hostdeck-download` is the name of another file of the job: use a unique variant.
     let avoidPlainTemporary: Bool
-    /// Holds the upload's target.
+    /// Holds the upload's target, on `server`.
     let uploadPaths: UploadPaths
+    let server: UploadPaths.Server
     /// Hands over a partial new file that could not be removed from the server.
     let leave: @MainActor @Sendable (PasteLeftover, _ connection: Int) -> Void
 
@@ -61,12 +64,11 @@ struct FileTransfer: Sendable {
         let result: Result
         switch target {
         case .remote(let path):
-            await uploadPaths.hold(path)
+            let claim = await uploadPaths.hold(path, on: server)
             let left: Leftover?
-            (result, left) = await upload(to: path, transferred: &transferred, holdsSlot: &holdsSlot)
-            uploadPaths.release(path)
+            (result, left) = await upload(to: path, claim, planned: &planned, transferred: &transferred, holdsSlot: &holdsSlot)
             // Only now: a file that is being uploaded is never removed.
-            if let left, uploadPaths.leave(path) { await leave(left.file, left.connection) }
+            if uploadPaths.release(claim, leaving: left != nil), let left { await leave(left.file, left.connection) }
         case .local(let url):
             result = await download(to: url, planned: &planned, transferred: &transferred, holdsSlot: &holdsSlot)
         }
@@ -206,71 +208,5 @@ struct FileTransfer: Sendable {
     func move(_ transferred: inout UInt64, to position: UInt64) {
         progress.add(Int(Int64(clamping: position) - Int64(clamping: transferred)))
         transferred = position
-    }
-}
-
-/// The files of a server that uploads of this tab write to, and the partial ones they left there: what an upload
-/// writes to is never removed as left over. Paths that differ only in letter case or spelling count as one, as they
-/// are on some servers.
-final class UploadPaths: Sendable {
-    private struct State {
-        var held: [String: Int] = [:]
-        var left: Set<String> = []
-        /// Being removed right now, with who waits for the end of that.
-        var removing: [String: FirstResult<Void>] = [:]
-    }
-
-    private let state = Mutex(State())
-
-    /// An upload begins to write to `path`. Waits until the file is not being removed.
-    func hold(_ path: String) async {
-        let key = LocalPathRegistry.fold(path)
-        while !Task.isCancelled {
-            let removal = state.withLock { s -> FirstResult<Void>? in
-                if let removal = s.removing[key] { return removal }
-                s.left.remove(key)
-                s.held[key, default: 0] += 1
-                return nil
-            }
-            guard let removal else { return }
-            let ended = FirstResult<Void>()
-            let waiting = Task { ended.resolve(await removal.value()) }
-            await withTaskCancellationHandler { await ended.value() } onCancel: { ended.resolve(()) }
-            waiting.cancel()
-        }
-        state.withLock { $0.held[key, default: 0] += 1 }
-    }
-
-    func release(_ path: String) {
-        let key = LocalPathRegistry.fold(path)
-        state.withLock { s in
-            let count = s.held[key, default: 0] - 1
-            s.held[key] = count > 0 ? count : nil
-        }
-    }
-
-    /// An upload left a partial file at `path`. false when another one writes there.
-    func leave(_ path: String) -> Bool {
-        let key = LocalPathRegistry.fold(path)
-        return state.withLock { s in
-            guard s.held[key] == nil else { return false }
-            s.left.insert(key)
-            return true
-        }
-    }
-
-    /// Whether the file left at `path` may be removed now; if so, `endRemoval` follows.
-    func beginRemoval(_ path: String) -> Bool {
-        let key = LocalPathRegistry.fold(path)
-        return state.withLock { s in
-            guard s.left.contains(key), s.held[key] == nil, s.removing[key] == nil else { return false }
-            s.removing[key] = FirstResult()
-            return true
-        }
-    }
-
-    func endRemoval(_ path: String) {
-        let key = LocalPathRegistry.fold(path)
-        state.withLock { $0.removing.removeValue(forKey: key) }?.resolve(())
     }
 }

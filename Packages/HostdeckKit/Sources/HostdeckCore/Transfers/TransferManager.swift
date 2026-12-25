@@ -44,7 +44,10 @@ public final class TransferManager {
     @ObservationIgnored private let fileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
     /// The server of the last connection.
     @ObservationIgnored private var route: ServerRoute?
-    @ObservationIgnored private let uploadPaths = UploadPaths()
+    @ObservationIgnored private let uploadPaths: UploadPaths
+    /// Where uploads go, for `uploadPaths`.
+    @ObservationIgnored private var server: UploadPaths.Server { route.map { .route($0) } ?? .unknown(id) }
+    @ObservationIgnored private let id = UUID()
     /// The pauses of interrupted uploads and downloads.
     @ObservationIgnored var timing: TransferTiming {
         get { link.timing }
@@ -82,10 +85,12 @@ public final class TransferManager {
     }
 
     /// `localPaths`: the local files being written; shared by every manager of the app (tests
-    /// with an in-memory disk use their own).
+    /// with an in-memory disk use their own). `uploadPaths`: the same for files on servers.
     init(fileSystem: @escaping @MainActor () async throws(RemoteError) -> RemoteFileSystem,
          cleanupFileSystem: (@MainActor () async throws(RemoteError) -> RemoteFileSystem)? = nil,
-         local: LocalFileSystem, maxParallelFiles: Int, localPaths: LocalPathRegistry, isConnected: Bool = true) {
+         local: LocalFileSystem, maxParallelFiles: Int, localPaths: LocalPathRegistry,
+         uploadPaths: UploadPaths = UploadPaths(), isConnected: Bool = true) {
+        self.uploadPaths = uploadPaths
         self.fileSystem = fileSystem
         link = TransferLink(isUp: isConnected, fileSystem: fileSystem)
         self.cleanupFileSystem = cleanupFileSystem ?? fileSystem
@@ -156,7 +161,8 @@ public final class TransferManager {
         if !isSame {
             // Stopped before the link has the new connection, so none of them gets it.
             for job in jobs where !job.direction.isPaste { job.stop(.connectionLost) }
-            leftovers.removeAll(where: \.isUpload)
+            for leftover in leftovers { if let part = leftover.upload { uploadPaths.forget(part.claim) } }
+            leftovers.removeAll { $0.upload != nil }
         }
         link.restored(sameServer: isSame)
         for job in jobs { job.connectionRestored() }
@@ -172,7 +178,10 @@ public final class TransferManager {
 
     /// Takes over what an upload over connection number `connection` left on the server.
     private func leave(_ leftover: PasteLeftover, _ connection: Int) {
-        guard link.isSameServer(as: connection) else { return }
+        guard link.isSameServer(as: connection) else {
+            if let part = leftover.upload { uploadPaths.forget(part.claim) }
+            return
+        }
         leftovers.append(leftover)
         removeLeftovers()
     }
@@ -196,20 +205,23 @@ public final class TransferManager {
     private func isCleared(_ leftover: PasteLeftover) async -> Bool {
         for attempt in 0..<5 {
             if attempt > 0 { try? await Task.sleep(for: leftoverPause) }
-            if leftover.isUpload {
-                // Another server by now, or another upload has written there.
-                guard leftovers.contains(where: { $0.id == leftover.id }), uploadPaths.beginRemoval(leftover.path)
+            var isCleared = false
+            if let part = leftover.upload {
+                // Another server by now, or another upload has had the file.
+                guard leftovers.contains(where: { $0.id == leftover.id }), uploadPaths.beginRemoval(part.claim)
                 else { return true }
             }
-            defer { if leftover.isUpload { uploadPaths.endRemoval(leftover.path) } }
+            defer { if let part = leftover.upload { uploadPaths.endRemoval(part.claim, again: !isCleared) } }
             do throws(RemoteError) {
                 if let text = try await leftover.clear(on: try await cleanupFileSystem()) { leftover.job.report(leftover.name, text) }
+                isCleared = true
                 return true
             } catch .connectionLost {
                 return false
             } catch {}
         }
-        if leftover.isUpload {
+        if let part = leftover.upload {
+            uploadPaths.forget(part.claim)
             // The server does not let go of it; the user should know what is there.
             leftover.job.report(leftover.name, FileTransfer.partialMessage(leftover.path))
             return true
@@ -324,6 +336,7 @@ public final class TransferManager {
         let link = link
         let engine = TransferEngine(
             work: work, job: job, local: local, localPaths: localPaths, slots: slots, link: link, uploadPaths: uploadPaths,
+            server: server,
             // Not weak, as for pastes.
             leave: { leftover, connection in self.leave(leftover, connection) },
             ask: { [weak self] question in await self?.ask(question) ?? nil })
@@ -398,6 +411,7 @@ struct TransferEngine: Sendable {
     let slots: TransferSlots
     let link: TransferLink
     let uploadPaths: UploadPaths
+    let server: UploadPaths.Server
     let leave: @MainActor @Sendable (PasteLeftover, _ connection: Int) -> Void
     let ask: @Sendable (ConflictQuestion) async -> ConflictAnswer?
 
@@ -436,7 +450,7 @@ struct TransferEngine: Sendable {
         case .upload:
             direction = .upload
             destination = RemoteDestination(fs: fs, base: work.remoteFolder ?? "/", topName: work.exactName,
-                                            matching: .macSpelling)
+                                            matching: .macSpelling, connection: { fs.connection })
         case .download:
             direction = .download
             destination = LocalDestination(local: local, base: work.localFolder ?? URL(filePath: "/"),
@@ -450,6 +464,7 @@ struct TransferEngine: Sendable {
 
     private func execute(_ plan: TransferPlan, destination: TransferDestination, direction: TransferDirection,
                          fs: LinkedFolders) async -> Outcome {
+        let replacedFiles = ReplacedFiles()
         var lost = false
         var cancelled = false
         var failedFolders: Set<ExactText> = []
@@ -547,6 +562,7 @@ struct TransferEngine: Sendable {
                             case .replace:
                                 replace = true
                                 replaced = existing
+                                if existing.connection == nil { replaced?.connection = fs.connection }
                             case .keepBoth:
                                 name = try await destination.freeName(in: folder, for: name)
                             }
@@ -567,10 +583,10 @@ struct TransferEngine: Sendable {
                 let transfer = FileTransfer(
                     display: display, name: name, source: entry.source,
                     target: destination.target(in: folder, name), replace: replace, replaced: replaced,
-                    plannedSize: entry.size, modified: entry.modified, permissions: entry.permissions,
+                    replacedFiles: replacedFiles, plannedSize: entry.size, modified: entry.modified, permissions: entry.permissions,
                     link: link, local: local, progress: progress, slots: slots,
                     small: small, job: job, localPaths: localPaths, avoidPlainTemporary: temporaryClash,
-                    uploadPaths: uploadPaths, leave: leave)
+                    uploadPaths: uploadPaths, server: server, leave: leave)
                 // The slot is taken only now, so this job waits in line with at most one file; a
                 // finished or raised limit wakes it.
                 let held = await slots.acquire(small: small, job: job.id)
@@ -842,11 +858,15 @@ struct ExistingItem: Sendable {
     var isFolder: Bool
     var size: UInt64?
     var modified: Date?
+    /// The item in the listing of its folder; nil on the Mac, and for what the job itself puts there.
+    var listed: RemoteItem?
+    /// The connection the listing came over.
+    var connection: Int?
 }
 
 extension ExistingItem {
-    fileprivate init(_ item: RemoteItem) {
-        self.init(isFolder: item.opensAsFolder, size: item.size, modified: item.modified)
+    fileprivate init(_ item: RemoteItem, connection: Int? = nil) {
+        self.init(isFolder: item.opensAsFolder, size: item.size, modified: item.modified, listed: item, connection: connection)
     }
 }
 
@@ -942,6 +962,9 @@ final class RemoteDestination: TransferDestination {
     private var folders: [ExactText: String] = [:]
     /// Known contents of destination folders (by path), filled by one listing per folder.
     private var listings: [ExactText: SpelledNames<RemoteItem>] = [:]
+    /// The connections that `listings` came over.
+    private var listedOver: [ExactText: Int] = [:]
+    private let connection: () -> Int?
     /// Why a folder could not be listed.
     private var unlistable: [ExactText: RemoteError] = [:]
     /// Names given to files of the job, by folder path.
@@ -949,8 +972,11 @@ final class RemoteDestination: TransferDestination {
     /// Those given with `landed`, in lower case.
     private var landedNames: Set<String> = []
 
-    init(fs: RemoteFolders, base: String, topName: String?, matching: NameMatching = .bytes) {
+    /// `connection`: the one that the latest answer of `fs` came over, if that matters.
+    init(fs: RemoteFolders, base: String, topName: String?, matching: NameMatching = .bytes,
+         connection: @escaping () -> Int? = { nil }) {
         self.fs = fs
+        self.connection = connection
         self.base = base
         self.topName = topName
         self.matching = matching
@@ -999,6 +1025,7 @@ final class RemoteDestination: TransferDestination {
             unlistable[ExactText(path)] = error
         }
         listings[ExactText(path)] = byName
+        listedOver[ExactText(path)] = connection()
         return byName
     }
 
@@ -1010,8 +1037,9 @@ final class RemoteDestination: TransferDestination {
         let listed = try await listing(path)
         let given = reserved[ExactText(path)]
         if let item = given?[name] { return item }
-        if let item = listed[name] { return ExistingItem(item) }
-        let listedOther = listed.anySpelling(of: name).map(ExistingItem.init)
+        let number = listedOver[ExactText(path)]
+        if let item = listed[name] { return ExistingItem(item, connection: number) }
+        let listedOther = listed.anySpelling(of: name).map { ExistingItem($0, connection: number) }
         guard let other = listedOther ?? given?.anySpelling(of: name) else { return nil }
         if listedOther == nil, !fs.createsExclusively { return other }
         do {

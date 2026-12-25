@@ -323,7 +323,8 @@ public final class Session: Identifiable {
         }, cleanupFileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
             guard let session = owner.session else { throw .connectionLost }
             return try await session.cleanupFileSystem()
-        }, local: manager.localFileSystem, isConnected: false)
+        }, local: manager.localFileSystem, maxParallelFiles: 3, localPaths: .shared, uploadPaths: manager.uploadPaths,
+            isConnected: false)
         // Not over FTP: there every request may have to wait for one of the few connections, and a turn
         // must not be held meanwhile.
         if server.proto == .sftp { transfers.pasteTurns = PasteTurns(turns: manager.fileWriteTurns, server: server.id) }
