@@ -309,7 +309,7 @@ extension FileTransfer {
             guard next > size || !state.opened || state.writer == nil else { throw .targetChanged }
             size = next
         }
-        guard attempts.settle(serverHas: size) else { throw .remote(.connectionLost) }
+        guard attempts.settle(serverHas: size) else { throw .remote(attempts.reason) }
         if goesOn, calls.fs.onlyAppends, size > 0 {
             return try await startToGoOn(path, at: size, size: size, calls, &state, &attempts, &holdsSlot)
         }
@@ -454,7 +454,9 @@ extension FileTransfer {
         switch part {
         case .data(let data): return data
         case .notReadable: return nil
-        case .failed(let error): throw .remote(error == .cancelled ? .cancelled : .connectionLost)
+        case .failed(.cancelled): throw .remote(.cancelled)
+        case .failed(.dataConnectionFailed(let reply)): throw .remote(.dataConnectionFailed(reply: reply))
+        case .failed: throw .remote(.connectionLost)
         }
     }
 
@@ -521,7 +523,10 @@ extension FileTransfer {
             return (result, nil)
         }
         guard state.isNew else {
-            progress.fail(display, Self.partialMessage(path))
+            var text = Self.partialMessage(path)
+            // Why it was given up: the connection to the server is in order, so nothing else shows it.
+            if case .remote(.dataConnectionFailed) = failure { text += ". " + failure.message }
+            progress.fail(display, text)
             return (result, nil)
         }
 

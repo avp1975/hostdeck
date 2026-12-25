@@ -72,7 +72,10 @@ struct FileTransfer: Sendable {
         case .local(let url):
             result = await download(to: url, planned: &planned, transferred: &transferred, holdsSlot: &holdsSlot)
         }
-        if result == .done { progress.fileTransferred() }
+        if result == .done {
+            progress.fileTransferred()
+            progress.setDataConnectionsFail(false)
+        }
         if result == .connectionLost {
             // Known before the slot is given back, so files queued behind this one do not start.
             progress.requestStop(.connectionLost)
@@ -112,7 +115,7 @@ struct FileTransfer: Sendable {
     // MARK: Attempts
 
     /// Makes one attempt after another, each on the connection there is then, until one succeeds or fails for a
-    /// reason other than the connection. `.connectionLost`: there is no point in going on.
+    /// reason other than the connection. `.connectionLost`: there is no point in going on, with other files either.
     func repeating(
         _ attempts: inout TransferAttempts,
         _ attempt: (TransferCalls, inout TransferAttempts) async throws(Failure) -> Void
@@ -132,7 +135,13 @@ struct FileTransfer: Sendable {
             } catch {
                 guard case .remote(let reason) = error, reason.isInterruption(goingOn: failed != nil) else { throw error }
                 if Task.isCancelled { throw .remote(.cancelled) }
-                guard let next = attempts.interrupted() else { throw .remote(.connectionLost) }
+                let isFilesOwn = if case .dataConnectionFailed = reason { true } else { false }
+                guard let next = attempts.interrupted(by: reason) else {
+                    if isFilesOwn { progress.setDataConnectionsFail(true) }
+                    throw .remote(attempts.reason)
+                }
+                // Another file has waited for as long as makes sense, in vain.
+                if isFilesOwn, next > .zero, progress.dataConnectionsFail { throw .remote(reason) }
                 failed = calls.number
                 pause = next
             }

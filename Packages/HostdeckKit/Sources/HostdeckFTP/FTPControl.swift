@@ -320,11 +320,15 @@ actor FTPControl {
         }
     }
 
-    /// A negative reply as an error: `421` → `.connectionLost`; other 4xx/5xx (`550`, `552`/`452` no space, …)
+    /// A negative reply as an error: `421` → `.connectionLost`; `425` and `426`, which only say that the data
+    /// connection of a file failed → `.dataConnectionFailed`; other 4xx/5xx (`550`, `552`/`452` no space, …)
     /// → `.serverRefused`. (`.notFound` is decided by the file system, not here.) Only a `5xx` says that a file cannot
     /// be read; other replies may be different the next time.
     nonisolated func error(for reply: FTPReply, action: RemoteAction, path: String) -> RemoteError {
         if reply.code == 421 { return .connectionLost }
+        if action != .list, reply.code == 425 || reply.code == 426 {
+            return .dataConnectionFailed(reply: reply.text.isEmpty ? nil : reply.text)
+        }
         return .serverRefused(action: action, path: path, reply: reply.text,
                               isTemporary: action == .read && !(500..<600).contains(reply.code))
     }

@@ -104,15 +104,21 @@ struct FTPDataResetTests {
     }
 
     /// `426` and `425` only say that the connection failed.
-    @Test(arguments: ["426 Connection closed; transfer aborted", "425 No data connection", "421 Timeout"])
-    func aBrokenTransferIsAnInterruption(final: String) async throws {
-        #expect(try await download(1500, final: final) == .failure(.connectionLost))
-        #expect(try await download(3000, final: final) == .failure(.connectionLost))
+    @Test(arguments: ["426 Connection closed; transfer aborted", "425 No data connection"])
+    func aBrokenTransferIsTheFilesOwn(final: String) async throws {
+        let error = RemoteError.dataConnectionFailed(reply: String(final.dropFirst(4)))
+        #expect(try await download(1500, final: final) == .failure(error))
+        #expect(try await download(3000, final: final) == .failure(error))
+    }
+
+    /// The server closes the connection for the commands as well.
+    @Test func aServerThatLeaves() async throws {
+        #expect(try await download(1500, final: "421 Timeout") == .failure(.connectionLost))
     }
 
     @Test func halfAFileIsNotComplete() async throws {
-        #expect(try await download(1500, final: "226 Done") == .failure(.connectionLost))
-        #expect(try await download(1000, final: "226 Done", from: 1000) == .failure(.connectionLost))
+        #expect(try await download(1500, final: "226 Done") == .failure(.dataConnectionFailed(reply: nil)))
+        #expect(try await download(1000, final: "226 Done", from: 1000) == .failure(.dataConnectionFailed(reply: nil)))
     }
 
     @Test(arguments: ["226 Done", "250 Done"]) func aWholeFileIsComplete(final: String) async throws {
@@ -122,7 +128,7 @@ struct FTPDataResetTests {
 
     /// Nothing says whether that is all of it.
     @Test func aFileOfUnknownSizeIsNotComplete() async throws {
-        #expect(try await downloadOfUnknownSize() == .failure(.connectionLost))
+        #expect(try await downloadOfUnknownSize() == .failure(.dataConnectionFailed(reply: nil)))
     }
 
     /// Without `SIZE` only the listing of its folder says that `/f` is a file; here it says nothing about the size.

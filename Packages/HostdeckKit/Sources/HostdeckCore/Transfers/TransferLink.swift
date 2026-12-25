@@ -30,6 +30,8 @@ struct TransferAttempts {
     private var goesOn = false
     private var fruitless = 0
     private var interruptions = 0
+    /// What ends the file when no attempt is left. A failure that was the file's own does not end the job.
+    private(set) var reason = RemoteError.connectionLost
 
     init(_ timing: TransferTiming) {
         self.timing = timing
@@ -47,7 +49,8 @@ struct TransferAttempts {
     mutating func forgetContent() { furthest = 0 }
 
     /// How long to wait before the next attempt; nil: no more of them.
-    mutating func interrupted() -> Duration? {
+    mutating func interrupted(by error: RemoteError = .connectionLost) -> Duration? {
+        reason = if case .dataConnectionFailed = error { error } else { .connectionLost }
         defer {
             goesOn = true
             progressed = false
@@ -88,7 +91,7 @@ extension RemoteError {
     /// that then has too many connections may still count the ones that were cut off.
     func isInterruption(goingOn: Bool) -> Bool {
         switch self {
-        case .connectionLost, .timeout, .hostUnreachable, .connectionReset: true
+        case .connectionLost, .dataConnectionFailed, .timeout, .hostUnreachable, .connectionReset: true
         case .tooManyConnections: goingOn
         default: false
         }

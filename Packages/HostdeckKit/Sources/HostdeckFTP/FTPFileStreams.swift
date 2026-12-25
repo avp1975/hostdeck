@@ -87,8 +87,9 @@ actor FTPFileReader: RemoteFileReader {
         case .sent where received == expected && !Task.isCancelled:
             atEnd = true
             await release(broken: false)
-        case .refused(let error): throw error
-        case .sent, .cutOff: throw .connectionLost
+        case .refused(let error), .cutOff(let error): throw error
+        case .sent: throw .dataConnectionFailed(reply: nil)
+        case .silent: throw .connectionLost
         }
     }
 
@@ -208,14 +209,17 @@ actor FTPFileWriter: RemoteFileWriter {
         await release(broken: false)
     }
 
-    /// The final reply of a transfer the server cut short, if it is a refusal.
+    /// The final reply of a transfer that was cut short, as an error; nil when none came. A server that takes the file
+    /// for complete all the same does not have all of it.
     private func serverReason() async -> RemoteError? {
         do throws(RemoteError) {
             _ = try await channel.finish()
-            return nil
+            return .dataConnectionFailed(reply: nil)
         } catch {
-            guard case .serverRefused = error else { return nil }
-            return error
+            switch error {
+            case .serverRefused, .dataConnectionFailed: return error
+            default: return nil
+            }
         }
     }
 

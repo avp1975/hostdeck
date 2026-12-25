@@ -1,0 +1,221 @@
+import Darwin
+import Foundation
+import Synchronization
+
+/// An FTP server on 127.0.0.1 that keeps its files in memory and cuts transfers off where a test wants it to. The
+/// connection for the commands always stays in order. One thread for each of these connections.
+final class StoringFTPServer: Sendable {
+    /// How one transfer fails.
+    struct Cut: Sendable {
+        enum Ending: Sendable {
+            /// A TCP reset.
+            case reset
+            /// The way a complete transfer ends.
+            case close
+        }
+
+        /// The file.
+        var path: String
+        /// So many bytes are sent or stored before; nil: all of them.
+        var after: Int?
+        var ending = Ending.reset
+        /// The final reply.
+        var reply: String
+        /// The reply comes instead of `150`, and nothing is transferred.
+        var isRefused = false
+        /// Every transfer of the file fails so, not just one.
+        var isLasting = false
+    }
+
+    private struct State {
+        var files: [String: Data]
+        var folders: Set<String>
+        var cuts: [Cut]
+        var received: [String] = []
+        var isStopped = false
+    }
+
+    private let state: Mutex<State>
+    private let listener: Int32
+    let port: Int
+
+    init(files: [String: Data], folders: Set<String>, cuts: [Cut]) throws {
+        (listener, port) = try Self.listen()
+        state = Mutex(State(files: files, folders: folders, cuts: cuts))
+        Thread.detachNewThread { [self] in
+            while waitToRead(listener) {
+                let client = accept(listener, nil, nil)
+                guard client >= 0 else { continue }
+                Thread.detachNewThread { [self] in serve(client) }
+            }
+            close(listener)
+        }
+    }
+
+    func stop() { state.withLock { $0.isStopped = true } }
+
+    var files: [String: Data] { state.withLock { $0.files } }
+    /// The commands so far, from all connections.
+    var received: [String] { state.withLock { $0.received } }
+
+    func count(_ verb: String) -> Int { received.count { $0.hasPrefix(verb + " ") } }
+
+    // MARK: Commands
+
+    private func serve(_ client: Int32) {
+        defer { close(client) }
+        var listening: Int32?
+        defer { if let listening { close(listening) } }
+        var offset = 0, renamed = "", current = "/", pending = Data()
+        func say(_ text: String) { Self.sendAll(client, Data((text + "\r\n").utf8)) }
+        say("220 Hi")
+        while waitToRead(client), let bytes = Self.receive(client, 4096) {
+            pending.append(bytes)
+            while let end = pending.firstIndex(of: 0x0A) {
+                let line = String(decoding: pending[pending.startIndex..<end], as: UTF8.self).trimmingCharacters(in: .newlines)
+                pending = Data(pending[(end + 1)...])
+                let verb = String(line.prefix { $0 != " " }), argument = String(line.dropFirst(verb.count + 1))
+                state.withLock { $0.received.append(line) }
+                switch verb {
+                case "USER": say("331 Password")
+                case "PASS": say("230 Logged in")
+                case "FEAT": say("211-Features:\r\n EPSV\r\n MLST type*;size*;\r\n REST STREAM\r\n211 End")
+                case "TYPE", "NOOP", "OPTS", "SITE": say("200 OK")
+                case "ABOR": say("226 Nothing to abort")
+                case "PWD": say("257 \"\(current)\" is the current directory")
+                case "CWD":
+                    let isThere = isFolder(argument)
+                    if isThere { current = argument }
+                    say(isThere ? "250 OK" : "550 No such folder")
+                case "SIZE": say(files[argument].map { "213 \($0.count)" } ?? "550 No such file")
+                case "MLST": say(facts(argument).map { "250-Here\r\n \($0) \(argument)\r\n250 End" } ?? "550 Not there")
+                case "REST":
+                    offset = Int(argument) ?? 0
+                    say("350 Go on")
+                case "DELE": say(state.withLock { $0.files.removeValue(forKey: argument) } == nil ? "550 No such file" : "250 OK")
+                case "RNFR":
+                    renamed = argument
+                    say("350 And now?")
+                case "RNTO":
+                    let from = renamed
+                    state.withLock { $0.files[argument] = $0.files.removeValue(forKey: from) }
+                    say("250 OK")
+                case "EPSV":
+                    if let listening { close(listening) }
+                    listening = nil
+                    guard let (socket, port) = try? Self.listen() else {
+                        say("425 No port")
+                        continue
+                    }
+                    listening = socket
+                    say("229 Entering Extended Passive Mode (|||\(port)|)")
+                case "MLSD", "RETR", "STOR", "APPE":
+                    guard let socket = listening else {
+                        say("425 No data connection")
+                        continue
+                    }
+                    listening = nil
+                    transfer(verb, argument, from: offset, over: socket, say)
+                    offset = 0
+                case "QUIT":
+                    say("221 Bye")
+                    return
+                default: say("500 ?")
+                }
+            }
+        }
+    }
+
+    private func isFolder(_ path: String) -> Bool { state.withLock { path == "/" || $0.folders.contains(path) } }
+
+    private func facts(_ path: String) -> String? {
+        if isFolder(path) { return "type=dir;" }
+        return files[path].map { "type=file;size=\($0.count);" }
+    }
+
+    // MARK: Data
+
+    private func transfer(_ verb: String, _ path: String, from offset: Int, over listening: Int32, _ say: (String) -> Void) {
+        defer { close(listening) }
+        let cut = verb == "MLSD" ? nil : state.withLock { s -> Cut? in
+            guard let index = s.cuts.firstIndex(where: { $0.path == path }) else { return nil }
+            return s.cuts[index].isLasting ? s.cuts[index] : s.cuts.remove(at: index)
+        }
+        if let cut, cut.isRefused { return say(cut.reply) }
+        guard waitToRead(listening) else { return }
+        let data = accept(listening, nil, nil)
+        say("150 Go")
+        switch verb {
+        case "MLSD":
+            let names = state.withLock { s in Array(s.files.keys) + s.folders }
+                .filter { ($0 as NSString).deletingLastPathComponent == path && $0 != "/" }
+            let lines = names.map { "\(facts($0) ?? "") \(($0 as NSString).lastPathComponent)\r\n" }
+            Self.sendAll(data, Data(lines.joined().utf8))
+        case "RETR":
+            let rest = (files[path] ?? Data()).dropFirst(offset)
+            Self.sendAll(data, Data(rest.prefix(cut?.after ?? rest.count)))
+        default:
+            if verb == "STOR" { state.withLock { $0.files[path] = Data() } }
+            var left = cut?.after ?? .max
+            while left > 0, waitToRead(data), let bytes = Self.receive(data, min(left, 65_536)) {
+                state.withLock { $0.files[path, default: Data()].append(bytes) }
+                left -= bytes.count
+            }
+        }
+        if let cut, cut.ending == .reset {
+            var option = linger(l_onoff: 1, l_linger: 0)
+            setsockopt(data, SOL_SOCKET, SO_LINGER, &option, socklen_t(MemoryLayout<linger>.size))
+        }
+        close(data)
+        say(cut?.reply ?? "226 Done")
+    }
+
+    // MARK: Sockets
+
+    /// false when the server stops.
+    private func waitToRead(_ socket: Int32) -> Bool {
+        while !state.withLock({ $0.isStopped }) {
+            var wait = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
+            if poll(&wait, 1, 50) > 0 { return true }
+        }
+        return false
+    }
+
+    private static func listen() throws -> (Int32, Int) {
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let isListening = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(socket, $0, length) == 0 && Darwin.listen(socket, 16) == 0 && getsockname(socket, $0, &length) == 0
+            }
+        }
+        guard isListening else {
+            close(socket)
+            throw StandError("no port to listen on")
+        }
+        return (socket, Int(UInt16(bigEndian: address.sin_port)))
+    }
+
+    /// nil at the end.
+    private static func receive(_ socket: Int32, _ count: Int) -> Data? {
+        var bytes = [UInt8](repeating: 0, count: count)
+        let received = recv(socket, &bytes, count, 0)
+        return received > 0 ? Data(bytes.prefix(received)) : nil
+    }
+
+    private static func sendAll(_ socket: Int32, _ data: Data) {
+        var on: Int32 = 1
+        setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        data.withUnsafeBytes { bytes in
+            var sent = 0
+            while sent < bytes.count {
+                let count = send(socket, bytes.baseAddress! + sent, bytes.count - sent, 0)
+                guard count > 0 else { return }
+                sent += count
+            }
+        }
+    }
+}

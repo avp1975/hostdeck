@@ -591,8 +591,7 @@ struct FTPFileSystemScriptedTests {
                 while !(try await reader.read(maxLength: 1000)).isEmpty {}
             }
             if reset {
-                let error = await #expect(throws: RemoteError.self) { try await readAll() }
-                #expect(error == .connectionLost || error == .connectionReset)
+                await #expect(throws: RemoteError.dataConnectionFailed(reply: nil)) { try await readAll() }
             } else {
                 try await readAll()
             }
@@ -1068,6 +1067,18 @@ struct FTPFileSystemScriptedTests {
         await data.stop()
     }
 
+    /// No file was refused, only the connection for its data.
+    @Test func noDataConnectionIsNoRefusal() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let scripted = try await offsetServer(data) { $0.hasPrefix("RETR") ? "425 No data connection\r\n" : nil }
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.dataConnectionFailed(reply: "No data connection")) { _ = try await fs.openRead("/f") }
+        #expect(await pool.leasedCount == 0)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
     /// Without `350` the server would send the file from its start: it is not asked to.
     @Test(arguments: ["502 No REST here", "200 Fine"])
     func refusedRESTSendsNoRETR(reply: String) async throws {
@@ -1087,7 +1098,7 @@ struct FTPFileSystemScriptedTests {
     }
 
     /// A `5xx` says that the file cannot be read, anything else only that it cannot be now.
-    @Test(arguments: [("550 No", false), ("450 Busy", true), ("425 No data connection", true)])
+    @Test(arguments: [("550 No", false), ("450 Busy", true), ("451 Local error", true)])
     func aRefusalToReadSaysWhetherItIsTemporary(reply: String, isTemporary: Bool) async throws {
         let data = try await ScriptedTCPServer.start(reply: "56789")
         for (verb, offset) in [("REST", UInt64(5)), ("RETR", 5), ("RETR", 0)] {

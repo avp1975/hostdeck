@@ -65,6 +65,10 @@ struct RemoteErrorTests {
         #expect(RemoteError.certificateRejected.userMessage == "Connection cancelled: the server certificate was not trusted.")
         #expect(RemoteError.tooManyConnections.userMessage
             == "Too many connections from your address. Close other connections and try again.")
+        #expect(RemoteError.dataConnectionFailed(reply: "Cannot open data connection").userMessage
+            == "The connection for transferring the file failed: Cannot open data connection")
+        #expect(RemoteError.dataConnectionFailed(reply: nil).userMessage
+            == "The connection for the file was cut off, so the file may be incomplete.")
         #expect(RemoteError.serverRefused(action: .write, path: "/a/b", reply: "550 Permission denied").userMessage
             == "The server refused to write to /a/b: 550 Permission denied")
     }

@@ -14,6 +14,9 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     case notFound(path: String)
     case alreadyExists(path: String)
     case connectionLost
+    /// Only the connection for the data of a file failed (FTP); the one to the server is in order. `reply`: the
+    /// server's text, nil when it did not speak of a failure.
+    case dataConnectionFailed(reply: String?)
     /// The server closed or reset the connection (FIN, ECONNRESET, EPIPE) while connecting,
     /// before login succeeded. (`connectionLost` is a drop of an established connection.)
     case connectionReset
@@ -98,6 +101,8 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
         case let .notFound(path): loc("\(path) not found.")
         case let .alreadyExists(path): loc("\(path) already exists.")
         case .connectionLost: loc("Connection to the server lost.")
+        case let .dataConnectionFailed(reply?): loc("The connection for transferring the file failed: \(reply)")
+        case .dataConnectionFailed(nil): loc("The connection for the file was cut off, so the file may be incomplete.")
         case .connectionReset: loc("The server closed the connection.")
         case .notSSH: loc("The server did not answer with SSH — check the port.")
         case .notFTP: loc("The server did not answer with FTP — check the port.")
