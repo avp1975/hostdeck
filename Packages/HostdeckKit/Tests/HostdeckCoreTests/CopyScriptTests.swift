@@ -488,17 +488,7 @@ struct CopyScriptTests {
             let command = ServerCopy.command(ServerCopy.script(
                 source: dir.path + "/a", temporary: dir.path + "/.copy-tmp", destination: dir.path + "/b",
                 replacingFile: false))
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", "exec " + command]
-            process.environment = ["PATH": bin.path + ":/usr/bin:/bin"]
-            let out = Pipe(), errors = Pipe()
-            process.standardOutput = out
-            process.standardError = errors
-            process.standardInput = FileHandle.nullDevice
-            try process.run()
-            try out.fileHandleForWriting.close()
-            try errors.fileHandleForWriting.close()
+            let (process, out, errors) = try launch(command, tools: bin)
             try await eventually("the copy to run") { try names(dir).contains(".copy-tmp") }
             try await Task.sleep(for: .milliseconds(300))
             #expect(try processes(with: "cp -RPp").contains { $0.contains(dir.path) })
@@ -508,14 +498,7 @@ struct CopyScriptTests {
                 try errors.fileHandleForReading.close()
             case .hangUp: kill(process.processIdentifier, SIGHUP)
             case .terminate: kill(process.processIdentifier, SIGTERM)
-            case .terminateAll:
-                // The process this test started and its descendants, nothing else.
-                var own = [process.processIdentifier], next = 0
-                while next < own.count {
-                    own += try children(of: own[next])
-                    next += 1
-                }
-                for pid in own { kill(pid, SIGTERM) }
+            case .terminateAll: try terminateAll(from: process)
             case .kill: kill(process.processIdentifier, SIGKILL)
             case .terminateCopyingShell:
                 kill(try copyingShell(in: dir), SIGTERM)
@@ -527,6 +510,31 @@ struct CopyScriptTests {
             #expect(try processes(with: String(command.dropFirst(40).prefix(400))).isEmpty)
             try await eventually("the shell to end") { !process.isRunning }
         }
+    }
+
+    private func launch(_ command: String, tools bin: URL) throws -> (process: Process, out: Pipe, errors: Pipe) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "exec " + command]
+        process.environment = ["PATH": bin.path + ":/usr/bin:/bin"]
+        let out = Pipe(), errors = Pipe()
+        process.standardOutput = out
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        try out.fileHandleForWriting.close()
+        try errors.fileHandleForWriting.close()
+        return (process, out, errors)
+    }
+
+    /// TERM to a process this test started and its descendants, nothing else.
+    private func terminateAll(from process: Process) throws {
+        var own = [process.processIdentifier], next = 0
+        while next < own.count {
+            own += try children(of: own[next])
+            next += 1
+        }
+        for pid in own { kill(pid, SIGTERM) }
     }
 
     /// A `cp` for `tools` that begins a copy, notes each TERM in `dir`/log and goes on until KILL,
@@ -610,6 +618,21 @@ struct CopyScriptTests {
         }
     }
 
+    /// Signals ignored since before the script, among them the one that ends the watcher.
+    @Test(arguments: ["ALRM", "PROF", "USR1 USR2 URG"], ["/bin/sh", "/bin/dash"])
+    func ignoredSignals(signals: String, shell: String) async throws {
+        try await withFolder { dir async throws in
+            let bin = try tools([:], in: dir)
+            try sh("ln -s \(shell) tools/sh; echo 1 > a", in: dir)
+            let script = ServerCopy.script(source: dir.path + "/a", temporary: dir.path + "/.copy-tmp",
+                                           destination: dir.path + "/b", replacingFile: false)
+            let result = try await LocalCommands(tools: bin, prefix: "trap '' \(signals); ")
+                .runCommand(ServerCopy.command(script), input: [], timeout: .seconds(10))
+            #expect(String(decoding: result.stdout, as: UTF8.self).contains("hostdeck-copy-done"))
+            try await cleanedUp(dir, left: ["a", "b", "tools"])
+        }
+    }
+
     /// Without `sleep` nothing can be watched: the copy stops with an error.
     @Test(arguments: ["exit 127", "exit 1", "kill -KILL $$"], ["/bin/sh", "/bin/dash"])
     func noSleep(body: String, shell: String) async throws {
@@ -690,7 +713,8 @@ struct CopyScriptTests {
     }
 
     /// `cp` ends before the watcher has set its traps: the watcher ends all the same, and the copy
-    /// is not taken for an unfinished one.
+    /// is not taken for an unfinished one. Only dash loses a signal its parent has a trap for; the
+    /// `/bin/sh` here (bash 3.2) shows that the watcher does not run the EXIT trap of its parent.
     @Test(arguments: ["/bin/sh", "/bin/dash"])
     func copyQuickerThanItsWatcher(shell: String) async throws {
         try await withFolder { dir async throws in
@@ -723,6 +747,52 @@ struct CopyScriptTests {
             #expect(String(decoding: result.stdout, as: UTF8.self).contains("hostdeck-copy-failed"))
             try await cleanedUp(dir, left: ["a", "log", "tools", "watcher"])
             #expect(try sh("cat log", in: dir) == "TERM\nTERM\n")
+        }
+    }
+
+    /// TERM reaches `cp` and the copying shell together, and `cp` ends at once: bash 3.2 (`/bin/sh`
+    /// here) then waits for a process that is gone.
+    @Test(arguments: ["/bin/sh", "/bin/dash"])
+    func copyEndsJustAsTheStopComes(shell: String) async throws {
+        try await withFolder { dir async throws in
+            let bin = try tools(["cp": endlessCopy(in: dir, obeys: true)], in: dir)
+            try sh("ln -s \(shell) tools/sh; echo 1 > a", in: dir)
+            let (process, _, _) = try launch(ServerCopy.command(ServerCopy.script(
+                source: dir.path + "/a", temporary: dir.path + "/.copy-tmp", destination: dir.path + "/b",
+                replacingFile: false)), tools: bin)
+            try await eventually("the copy to run") { try names(dir).contains(".copy-tmp") }
+            try await Task.sleep(for: .milliseconds(300))
+            let parent = try copyingShell(in: dir)
+            let cp = try #require(try children(of: parent).first { try sh("ps -o args= -p \($0)").contains("tools/cp") })
+            kill(parent, SIGSTOP)
+            kill(cp, SIGTERM)
+            try await eventually("cp to end") { try !processes(with: "cp -RPp").contains { $0.contains(dir.path) } }
+            kill(parent, SIGTERM)
+            kill(parent, SIGCONT)
+            try await cleanedUp(dir, left: ["a", "log", "tools"])
+            try await eventually("the shell to end") { !process.isRunning }
+        }
+    }
+
+    /// Every process gets TERM while the watcher has no traps yet: it stays, so a `cp` that does not
+    /// listen to TERM still gets KILL.
+    @Test(arguments: ["/bin/sh", "/bin/dash"])
+    func allTerminatedBeforeTheWatcherIsReady(shell: String) async throws {
+        try await withFolder { dir async throws in
+            let bin = try tools(["cp": endlessCopy(in: dir)], in: dir)
+            try sh("ln -s \(shell) tools/sh; echo 1 > a", in: dir)
+            let script = ServerCopy.script(source: dir.path + "/a", temporary: dir.path + "/.copy-tmp",
+                                           destination: dir.path + "/b", replacingFile: false)
+            let parts = script.components(separatedBy: "  exec 3>&-\n")
+            try #require(parts.count == 2)
+            let starting = "\"\(dir.path)/starting\""
+            let slow = parts.joined(separator: "  exec 3>&-; echo > \(starting); while [ -e \(starting) ]; do /bin/sleep 0.05; done\n")
+            let (process, _, _) = try launch(ServerCopy.command(slow), tools: bin)
+            try await eventually("the copy to run") { try Set(names(dir)).isSuperset(of: [".copy-tmp", "starting"]) }
+            try terminateAll(from: process)
+            try sh("rm starting", in: dir)
+            try await cleanedUp(dir, left: ["a", "log", "tools"])
+            try await eventually("the shell to end") { !process.isRunning }
         }
     }
 
