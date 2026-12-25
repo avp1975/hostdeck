@@ -774,6 +774,49 @@ struct CopyScriptTests {
         }
     }
 
+    /// As above, with the main shell gone too, so only the copying shell can remove the copy, and with
+    /// a finished folder in it that nobody may write to. `again`: TERM comes once more while that
+    /// folder is being opened, to the `find` that does it as well.
+    @Test(arguments: ["/bin/sh", "/bin/dash"], [false, true])
+    func closedFolderGoesWhenTheCopyEndsJustAsTheStopComes(shell: String, again: Bool) async throws {
+        try await withFolder { dir async throws in
+            let bin = try tools([
+                "cp": """
+                    mkdir -p "$4/closed"; echo part > "$4/closed/f"; chmod 555 "$4/closed"; echo > \(q(dir.path + "/ready"))
+                    i=0; while [ $i -lt 600 ]; do i=$((i+1)); /bin/sleep 0.1; done
+                    """,
+                "find": """
+                    echo >> \(q(dir.path + "/finding"))
+                    i=0; while [ -e \(q(dir.path + "/hold")) ] && [ $i -lt 200 ]; do i=$((i+1)); /bin/sleep 0.05; done
+                    exec /usr/bin/find "$@"
+                    """,
+            ], in: dir)
+            try sh("ln -s \(shell) tools/sh; echo 1 > a\(again ? "; echo > hold" : "")", in: dir)
+            let (process, _, _) = try launch(ServerCopy.command(ServerCopy.script(
+                source: dir.path + "/a", temporary: dir.path + "/.copy-tmp", destination: dir.path + "/b",
+                replacingFile: false)), tools: bin)
+            try await eventually("the copy to run") { try names(dir).contains("ready") }
+            let parent = try copyingShell(in: dir)
+            let cp = try #require(try children(of: parent).first { try sh("ps -o args= -p \($0)").contains("tools/cp") })
+            kill(parent, SIGSTOP)
+            // `cp` first: once the main shell is gone the watcher sends signals of its own.
+            kill(cp, SIGTERM)
+            try await eventually("cp to end") { try !processes(with: "cp -RPp").contains { $0.contains(dir.path) } }
+            kill(process.processIdentifier, SIGTERM)
+            try await eventually("the main shell to end") { !process.isRunning }
+            kill(parent, SIGTERM)
+            kill(parent, SIGCONT)
+            if again {
+                try await eventually("the folder to be opened") { try names(dir).contains("finding") }
+                for find in try children(of: parent) { kill(find, SIGTERM) }
+                kill(parent, SIGTERM)
+                try await Task.sleep(for: .milliseconds(200))
+                try sh("rm hold", in: dir)
+            }
+            try await cleanedUp(dir, left: ["a", "finding", "ready", "tools"])
+        }
+    }
+
     /// Every process gets TERM while the watcher has no traps yet: it stays, so a `cp` that does not
     /// listen to TERM still gets KILL.
     @Test(arguments: ["/bin/sh", "/bin/dash"])

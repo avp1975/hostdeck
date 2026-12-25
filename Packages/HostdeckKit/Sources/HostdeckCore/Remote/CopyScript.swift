@@ -190,6 +190,8 @@ enum ServerCopy {
     ///   again (`tell`). Any other shell has no trap for URG, and its `wait` is not disturbed.
     /// - bash 3.2 may wait for ever for a `cp` that ended just when a signal came. It has taken
     ///   note of that end, so the number is free: `halt` looks first and then ends this shell.
+    ///   The main shell may be gone, so the folders are opened for `rm` here; `finish` comes before
+    ///   that, as signals are ignored from then on, by the `find` in `unlock` too.
     /// - `mv` moves INTO an existing folder. That is checked right before; should a folder appear
     ///   even after that, the copy is looked for inside it and removed.
     private static let copyingShell = #"""
@@ -199,7 +201,7 @@ enum ServerCopy {
         halt() {
           stop=$((stop + 1))
           [ -n "$p" ] || return 0
-          kill -0 "$p" || { p=; exit 0; }
+          kill -0 "$p" || { p=; finish; unlock; exit 0; }
           if [ "$stop" -gt 2 ]; then kill -KILL "$p"; else kill -TERM "$p"; fi
         }
         plain() {
