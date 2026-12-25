@@ -13,6 +13,18 @@ final class FTPDataChannel: Sendable {
     /// Writes go out in pieces of at most this size, each with its own `stallTimeout`: a slow upload that keeps
     /// moving never times out, a stalled one does.
     static let writePiece = 65536
+    /// How long the server may take to say how a transfer ended whose data connection failed.
+    static let lossTimeout: Duration = .seconds(5)
+
+    /// How a transfer ended whose data connection failed.
+    enum Loss {
+        /// The server says that it has sent everything. Whether everything arrived is another question.
+        case sent
+        /// The server stopped the transfer for a reason of its own.
+        case refused(RemoteError)
+        /// Only the connection failed (`425`, `426`), or the server says nothing.
+        case cutOff
+    }
 
     private let control: FTPControl
     private let stream: (any FTPByteStream)?
@@ -75,6 +87,23 @@ final class FTPDataChannel: Sendable {
         if let completed { return completed }
         await stream?.close()
         return try await control.finishData(action: action, path: path)
+    }
+
+    /// After `read` failed for another reason than a timeout or a cancel: what the server says about it. The control
+    /// connection is usable afterwards if it still is open; without a reply it is brought back in step like after
+    /// `abort()`, or closed if it is not to be kept.
+    func finishAfterLoss(keepsControl: Bool) async -> Loss {
+        guard let stream, end() else { return .cutOff }
+        await stream.close()
+        guard let reply = await control.finishLostData(within: Self.lossTimeout) else {
+            if keepsControl { await control.abortData() } else { await control.discardData() }
+            return .cutOff
+        }
+        switch reply.code {
+        case 226, 250: return .sent
+        case 425, 426: return .cutOff
+        default: return .refused(control.error(for: reply, action: action, path: path))
+        }
     }
 
     /// `ABOR`; the control connection is usable afterwards (or dropped if the server does not recover).

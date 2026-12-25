@@ -7,6 +7,8 @@ import Synchronization
 /// - `start(reply:reset:)`: writes `reply`, then closes — normally (FIN) or, with `reset`, with a
 ///   TCP RST (SO_LINGER 0). For servers that are not what the client expects (an HTTP port) or
 ///   that drop the connection at once.
+/// - `start(held:)`: writes `held` and keeps the connection until `reset()` ends it with a TCP RST. For a client that
+///   is to have all the bytes first.
 /// - `start(greeting:respond:)`: a line dialog (FTP-like). Writes `greeting`, then answers every
 ///   line it receives (CR/LF stripped, recorded in `received`) with `respond(line)`: `""` says
 ///   nothing, `nil` closes the connection.
@@ -32,6 +34,20 @@ public final class ScriptedTCPServer: Sendable {
     public static func start(reply: Data, reset: Bool = false) async throws -> ScriptedTCPServer {
         let bytes = Array(reply)
         return try await start { _ in ReplyAndClose(reply: bytes, reset: reset) }
+    }
+
+    public static func start(held: Data) async throws -> ScriptedTCPServer {
+        let bytes = Array(held)
+        return try await start { recorder in ReplyAndHold(reply: bytes, recorder: recorder) }
+    }
+
+    /// Ends the connections of `start(held:)`.
+    public func reset() {
+        let channels = recorder.held.withLock { held in
+            defer { held = [] }
+            return held
+        }
+        for channel in channels { resetConnection(channel) }
     }
 
     public static func start(
@@ -67,6 +83,31 @@ public final class ScriptedTCPServer: Sendable {
 
 private final class Recorder: Sendable {
     let lines = Mutex<[String]>([])
+    let held = Mutex<[Channel]>([])
+}
+
+private func resetConnection(_ channel: Channel) {
+    guard let provider = channel as? SocketOptionProvider else { return channel.close(promise: nil) }
+    provider.setSoLinger(linger(l_onoff: 1, l_linger: 0)).whenComplete { _ in channel.close(promise: nil) }
+}
+
+private final class ReplyAndHold: ChannelInboundHandler, Sendable {
+    typealias InboundIn = ByteBuffer
+
+    let reply: [UInt8]
+    let recorder: Recorder
+
+    init(reply: [UInt8], recorder: Recorder) {
+        self.reply = reply
+        self.recorder = recorder
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        recorder.held.withLock { $0.append(context.channel) }
+        context.writeAndFlush(NIOAny(context.channel.allocator.buffer(bytes: reply)), promise: nil)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {}
 }
 
 private final class ReplyAndClose: ChannelInboundHandler, Sendable {
