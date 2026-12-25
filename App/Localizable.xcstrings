@@ -5698,6 +5698,36 @@
           }
         }
       }
+    },
+    "Waiting for the connection" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очікування з’єднання"
+          }
+        }
+      }
+    },
+    "Waiting for the connection · %@ of %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очікування з’єднання · %@ з %@"
+          }
+        }
+      }
+    },
+    "Transfers waiting for the connection: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Передавань, що чекають на з’єднання: %lld"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

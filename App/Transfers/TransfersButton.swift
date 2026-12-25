@@ -2,9 +2,9 @@ import HostdeckCore
 import SwiftUI
 
 /// The toolbar indicator of the tab's transfers: a ring with the overall progress while
-/// something runs (a turning one when that is only copying or moving on the server), a mark for
-/// finished jobs the user has not looked at yet. A click opens the list. Shown only when there is
-/// something to show (`FileBrowserController.showsTransfers`).
+/// something runs (a turning one when that is only copying or moving on the server) or waits for
+/// the connection, a mark for finished jobs the user has not looked at yet. A click opens the
+/// list. Shown only when there is something to show (`FileBrowserController.showsTransfers`).
 struct TransfersButton: View {
     let browser: FileBrowserController
 
@@ -38,6 +38,9 @@ struct TransfersButton: View {
 
     private func help(_ transfers: TransferManager) -> String {
         let active = transfers.activeCount
+        // The ring stands still then: this says why.
+        let waiting = transfers.jobs.count { $0.state == .waiting }
+        if waiting > 0 { return String(localized: "Transfers waiting for the connection: \(waiting)") }
         return active > 0 ? String(localized: "Transfers: \(active) active") : String(localized: "Transfers")
     }
 }

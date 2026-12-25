@@ -38,6 +38,22 @@ import SwiftUI
         if let name = job.currentName { parts.append(FileBrowserController.displayName(name)) }
         return parts.joined(separator: " · ")
     }
+
+    /// "Waiting for the connection · 1.9 GB of 3.1 GB"; without the sizes while they are not known.
+    static func waiting(_ job: TransferJob) -> String {
+        guard job.totalBytes > 0 else { return String(localized: "Waiting for the connection") }
+        return String(localized: "Waiting for the connection · \(bytes(job.doneBytes)) of \(bytes(job.totalBytes))")
+    }
+}
+
+private extension Color {
+    /// Orange for small text: 4.5:1 or more on any grey from white to #E0E0E0 in the light appearance, where the
+    /// system's orange does not reach that, and from black to #505050 in the dark one.
+    static let warningText = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 1, green: 0.702, blue: 0.251, alpha: 1)
+            : NSColor(srgbRed: 0.561, green: 0.29, blue: 0, alpha: 1)
+    })
 }
 
 private extension TransferDirection {
@@ -60,8 +76,9 @@ private extension TransferDirection {
     }
 }
 
-/// One job in the transfer list: direction, title, progress with ✕ while it runs; its outcome
-/// ("Done", "Cancelled", the error in red), then what did not go through ("Not transferred", red)
+/// One job in the transfer list: direction, title, progress with ✕ while it runs or waits for the
+/// connection, and why a file started over; its outcome ("Done", "Cancelled", the error in red),
+/// then what did not go through ("Not transferred", red)
 /// and what was left out by rule ("Skipped", grey: links to folders, special files).
 struct TransferRow: View {
     let job: TransferJob
@@ -111,6 +128,18 @@ struct TransferRow: View {
             Text("Preparing… · started at \(TransferFormat.time(job.startedAt))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        } else if job.state == .waiting {
+            // Never the bar that runs by itself: nothing moves now.
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .controlSize(.small)
+                .tint(.gray)
+            Text(TransferFormat.waiting(job))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Color.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+            startedAt
         } else {
             ProgressView(value: job.isIndeterminate ? nil : fraction)
                 .progressViewStyle(.linear)
@@ -121,10 +150,19 @@ struct TransferRow: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text("Started at \(TransferFormat.time(job.startedAt))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            startedAt
         }
+        if let notice = job.notice {
+            Text(verbatim: notice)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var startedAt: some View {
+        Text("Started at \(TransferFormat.time(job.startedAt))")
+            .font(.caption)
+            .foregroundStyle(.secondary)
     }
 
     private enum Outcome { case cancelled, done, partial, failed }

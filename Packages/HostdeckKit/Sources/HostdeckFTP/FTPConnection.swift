@@ -37,24 +37,27 @@ final class FTPConnection: RemoteConnection {
         var onDisconnect: (@Sendable () -> Void)?
     }
 
-    /// Logs in (`FTPControl.open`); `decide` is asked about the certificate on this first connection only.
+    /// Logs in (`FTPControl.open`); `decide` is asked about the certificate on this first connection only. `dataPort`:
+    /// see `FTPControl`.
     static func open(
         server: Server, password: String, certificates: CertificateTrustStore,
-        decide: @escaping CertificateDecision, timeout: Duration = .seconds(15)
+        decide: @escaping CertificateDecision, timeout: Duration = .seconds(15),
+        dataPort: @escaping @Sendable (Int) -> Int = { $0 }
     ) async throws(RemoteError) -> FTPConnection {
         // One codec for every connection to the server: a name decoded on one is sent as the same bytes on all.
         let codec = FTPNameCodec.resolve(setting: server.nameEncoding ?? .auto, sample: [])
         let control = try await FTPControl.open(server: server, password: password, certificates: certificates,
-                                                decide: decide, timeout: timeout, codec: codec)
+                                                decide: decide, timeout: timeout, codec: codec, dataPort: dataPort)
         return await FTPConnection(server: server, password: password, certificates: certificates,
                                    navigation: control, home: control.home, certificate: control.certificate,
-                                   timeout: timeout)
+                                   timeout: timeout, dataPort: dataPort)
     }
 
     /// `navigation`: the logged-in browsing connection. `certificate`: the one it accepted; a transfer connection
     /// that shows another one (and the system does not trust) is refused (`.certificateRejected`), never asked about.
     init(server: Server, password: String, certificates: CertificateTrustStore, navigation: FTPControl,
-         home: String, certificate: ServerCertificate?, timeout: Duration = .seconds(15)) async {
+         home: String, certificate: ServerCertificate?, timeout: Duration = .seconds(15),
+         dataPort: @escaping @Sendable (Int) -> Int = { $0 }) async {
         self.server = server
         self.navigation = navigation
         let transferControls = TransferControls()
@@ -73,7 +76,8 @@ final class FTPConnection: RemoteConnection {
             () async throws(RemoteError) -> any FTPControlling in
             let control = try await FTPControl.open(
                 server: server, password: password, certificates: certificates,
-                decide: { _, offered in offered.sha256 == accepted }, timeout: timeout, codec: codec)
+                decide: { _, offered in offered.sha256 == accepted }, timeout: timeout, codec: codec,
+                dataPort: dataPort)
             transferControls.add(control)
             return control
         }

@@ -19,6 +19,8 @@ actor FTPControl {
     private let stream: any FTPByteStream
     /// For connecting, each reply and each TLS handshake.
     private let timeout: Duration
+    /// The port to dial for the one the server names for data: another one only behind a relay (tests).
+    private let dataPort: @Sendable (Int) -> Int
     private var controlCertificate: ServerCertificate?
     private var pasvOnly = false
     private var opened = false
@@ -68,10 +70,12 @@ actor FTPControl {
     private var busy = false
     private var turnQueue: [CheckedContinuation<Void, Never>] = []
 
-    private init(server: Server, stream: any FTPByteStream, timeout: Duration, codec: FTPNameCodec?) {
+    private init(server: Server, stream: any FTPByteStream, timeout: Duration, codec: FTPNameCodec?,
+                 dataPort: @escaping @Sendable (Int) -> Int) {
         self.server = server
         self.stream = stream
         self.timeout = timeout
+        self.dataPort = dataPort
         self.codec = codec ?? FTPNameCodec.resolve(setting: server.nameEncoding ?? .auto, sample: [])
     }
 
@@ -87,10 +91,11 @@ actor FTPControl {
     /// all of them); nil makes a new one from `server.nameEncoding`.
     static func open(
         server: Server, password: String, certificates: CertificateTrustStore,
-        decide: @escaping CertificateDecision, timeout: Duration = .seconds(15), codec: FTPNameCodec? = nil
+        decide: @escaping CertificateDecision, timeout: Duration = .seconds(15), codec: FTPNameCodec? = nil,
+        dataPort: @escaping @Sendable (Int) -> Int = { $0 }
     ) async throws(RemoteError) -> FTPControl {
         let stream = try await FTPTransport.connect(host: server.host, port: server.port, timeout: timeout)
-        let control = FTPControl(server: server, stream: stream, timeout: timeout, codec: codec)
+        let control = FTPControl(server: server, stream: stream, timeout: timeout, codec: codec, dataPort: dataPort)
         let result: Result<Void, RemoteError> = await withTaskCancellationHandler {
             do throws(RemoteError) {
                 try await control.login(password: password, certificates: certificates, decide: decide)
@@ -348,7 +353,7 @@ actor FTPControl {
         lastRefusal = nil
 
         let (host, port) = try await passiveAddress(action: action, path: path)
-        let data = try await FTPTransport.connect(host: host, port: port, timeout: timeout)
+        let data = try await FTPTransport.connect(host: host, port: dataPort(port), timeout: timeout)
         do throws(RemoteError) {
             // Directly before the command: servers forget it with any other one in between.
             if offset > 0 {
