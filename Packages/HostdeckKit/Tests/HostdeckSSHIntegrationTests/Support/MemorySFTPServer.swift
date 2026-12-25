@@ -17,6 +17,7 @@ final class MemorySFTPServer: SFTPDelegate {
     private let written = Mutex(0)
     private let requests = Mutex(Requests())
     private let listener = Mutex<Channel?>(nil)
+    private let refusals = Mutex((writes: Set<UInt64>(), close: false))
 
     /// READ and WRITE requests that arrived, over all channels.
     private struct Requests {
@@ -38,6 +39,11 @@ final class MemorySFTPServer: SFTPDelegate {
 
     /// `failing` ends the SFTP channel at the next READ or WRITE, also one that was held.
     func set(_ answers: Answers) { self.answers.withLock { $0 = answers } }
+
+    /// WRITE requests at these offsets are answered with a failure; the others go on.
+    func refuse(writesAt offsets: Set<UInt64>) { refusals.withLock { $0.writes = offsets } }
+    /// CLOSE requests are answered with a failure.
+    func refuseClose() { refusals.withLock { $0.close = true } }
 
     /// Starts listening and returns the port.
     func start() async throws -> Int {
@@ -147,11 +153,12 @@ final class MemorySFTPServer: SFTPDelegate {
 
         func write(_ data: ByteBuffer, atOffset offset: UInt64) async throws -> SFTPStatusCode {
             try await server.answer()
+            if server.refusals.withLock({ $0.writes.contains(offset) }) { return .failure }
             server.written.withLock { $0 += data.readableBytes }
             return .ok
         }
 
-        func close() async throws -> SFTPStatusCode { .ok }
+        func close() async throws -> SFTPStatusCode { server.refusals.withLock { $0.close } ? .failure : .ok }
         func readFileAttributes() async throws -> SFTPFileAttributes { server.attributes }
         func setFileAttributes(to attributes: SFTPFileAttributes) async throws {}
     }

@@ -767,6 +767,8 @@ private final class DiskFileSystem: RemoteFileSystem {
     }
     func chmod(_ path: String, _ p: Permissions) async throws(RemoteError) { try check(path, Darwin.chmod(path, p.mode)) }
     func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader { throw .other("unused") }
+    func openRead(_ path: String, from offset: UInt64) async throws(RemoteError) -> RemoteFileReader { throw .other("unused") }
+    func openWrite(_ path: String, continuingAt offset: UInt64) async throws(RemoteError) -> RemoteFileWriter { throw .other("unused") }
     func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter {
         throw .other("unused")
     }

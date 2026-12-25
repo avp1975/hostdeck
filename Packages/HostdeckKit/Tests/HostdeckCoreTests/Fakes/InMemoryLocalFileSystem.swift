@@ -209,7 +209,9 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         }
     }
 
-    func openRead(_ url: URL) throws(LocalFileError) -> LocalFileReader {
+    func openRead(_ url: URL) throws(LocalFileError) -> LocalFileReader { try openRead(url, from: 0) }
+
+    func openRead(_ url: URL, from offset: UInt64) throws(LocalFileError) -> LocalFileReader {
         let path = Self.key(url)
         guard let resolved = target(path) else { throw Self.notFound(path) }
         guard case .file(let data, _, _) = resolved.node else {
@@ -219,7 +221,7 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
             s.openReaders += 1
             s.peakOpenReaders = max(s.peakOpenReaders, s.openReaders)
         }
-        return InMemoryReader(data: data) { [weak self] in
+        return InMemoryReader(data: Data(data.dropFirst(Int(offset)))) { [weak self] in
             self?.state.withLock { $0.openReaders -= 1 }
         }
     }
@@ -236,6 +238,23 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
             default: throw LocalFileError("\(path) is not a regular file.")
             }
             s.nodes[path] = .file(Data(), permissions: 0o644, modified: Date())
+        }
+        return InMemoryWriter(fs: self, path: path)
+    }
+
+    func openAppend(_ url: URL, size: UInt64) throws(LocalFileError) -> LocalFileWriter {
+        let path = Self.key(url)
+        try state.withLock { s throws(LocalFileError) in
+            if let error = s.writeErrors[path] { throw error }
+            switch s.nodes[path] {
+            case nil: throw Self.notFound(path)
+            case .file(let data, _, _)?:
+                guard data.count == size else {
+                    throw LocalFileError("The file \(path) has changed: its size is not the expected one.")
+                }
+            case .directory?: throw LocalFileError("\(path) is a folder.")
+            default: throw LocalFileError("\(path) is not a regular file.")
+            }
         }
         return InMemoryWriter(fs: self, path: path)
     }

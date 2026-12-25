@@ -166,6 +166,85 @@ struct FTPFileSystemTests {
     }
 
     @Test(arguments: StandServer.allCases)
+    func readsFromAnOffset(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let path = "\(dir)/f.bin"
+            let data = randomData(1_048_577)
+            try await writeAll(fs, path, data)
+            for offset in [0, 1, 500_001, data.count - 1, data.count, data.count + 1000] {
+                let reader = try await fs.openRead(path, from: UInt64(offset))
+                #expect(reader.size == UInt64(data.count))
+                var rest = Data()
+                while case let chunk = try await reader.read(maxLength: 256 * 1024), !chunk.isEmpty { rest.append(chunk) }
+                await reader.close()
+                // A plain Bool: on a mismatch the test would look for the difference of two long files, for minutes.
+                let same = rest == data.dropFirst(offset)
+                #expect(same, "from \(offset)")
+            }
+            // The offset was for that one transfer only.
+            let whole = try await readAll(fs, path) == data
+            #expect(whole)
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/none")) { _ = try await fs.openRead("\(dir)/none", from: 5) }
+            #expect(await fs.pool.leasedCount == 0)
+        }
+    }
+
+    /// An upload cut in the middle and continued from the size the server has.
+    @Test(arguments: StandServer.allCases)
+    func continuesACutUpload(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let path = "\(dir)/cut.bin"
+            let data = randomData(3_000_000)
+            let cut = try await fs.openWrite(path, mode: .createNew, permissions: nil)
+            try await cut.write(data.prefix(1_234_567))
+            let cancelled = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await cut.write(data.subdata(in: 1_234_567..<2_000_000))
+            }
+            await #expect(throws: RemoteError.cancelled) { try await cancelled.value }
+            #expect(await cut.confirmedOffset == nil)
+
+            // The server may still be storing what it has received.
+            var size = try await fs.stat(path).size
+            while true {
+                try await Task.sleep(for: .milliseconds(300))
+                let now = try await fs.stat(path).size
+                if now == size { break }
+                size = now
+            }
+            let offset = try #require(size)
+            #expect(offset > 0 && offset <= 1_234_567)
+            try await fs.chmod(path, Permissions(mode: 0o640))
+            let writer = try await fs.openWrite(path, continuingAt: offset)
+            #expect(await writer.confirmedOffset == nil)
+            try await writer.write(data.subdata(in: Int(offset)..<data.count))
+            try await writer.close()
+            #expect(await writer.confirmedOffset == nil)
+            let same = try await readAll(fs, path) == data
+            #expect(same)
+            #expect(try await fs.list(dir).first?.permissions == Permissions(mode: 0o640))
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
+    func continuingNeedsAFileOfThatSize(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let path = "\(dir)/f.txt"
+            try await writeAll(fs, path, Data("0123456789".utf8))
+            for offset: UInt64 in [0, 9, 11] {
+                await #expect(throws: RemoteError.unexpectedSize(path)) { _ = try await fs.openWrite(path, continuingAt: offset) }
+            }
+            await #expect(throws: RemoteError.notFound(path: "\(dir)/none")) {
+                _ = try await fs.openWrite("\(dir)/none", continuingAt: 0)
+            }
+            await #expect(throws: RemoteError.notRegularFile(dir)) { _ = try await fs.openWrite(dir, continuingAt: 0) }
+            #expect(try await fs.list(dir).map(\.name) == ["f.txt"])
+            #expect(try await readAll(fs, path) == Data("0123456789".utf8))
+            #expect(await fs.pool.leasedCount == 0)
+        }
+    }
+
+    @Test(arguments: StandServer.allCases)
     func roundTripTrickyNames(server: StandServer) async throws {
         try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
             let names = ["my file.txt", "it's.txt", "\u{41E}\u{442}\u{447}\u{451}\u{442}.txt", "-rf", " lead space.txt"]
@@ -897,6 +976,117 @@ struct FTPFileSystemScriptedTests {
             _ = writer
         }
         try await waitUntil { await pool.leasedCount == 0 }
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    // MARK: From an offset
+
+    /// A server with a file of 10 bytes, `/f`; `answer` goes first. The data connection sends what `data` has and closes.
+    private func offsetServer(_ data: ScriptedTCPServer,
+                              answer: @escaping @Sendable (String) -> String?) async throws -> ScriptedTCPServer {
+        try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            if let special = answer(line) { return special }
+            return switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case "SIZE /f": "213 10\r\n"
+            case "MDTM /f": "213 20261121100000\r\n"
+            case "RETR /f", "STOR /f", "APPE /f": "150 Go ahead\r\n226 Done\r\n"
+            case "CWD /": "250 OK\r\n"
+            case "LIST", "LIST -a": "150 Here it comes\r\n226 Done\r\n"
+            case _ where line.hasPrefix("REST "): "350 Restarting\r\n"
+            case _ where line.hasPrefix("SIZE") || line.hasPrefix("CWD"): "550 No such file\r\n"
+            default: "200 OK\r\n"
+            }
+        })
+    }
+
+    /// What was sent after the login.
+    private func commands(_ server: ScriptedTCPServer) -> [String] {
+        Array(server.received.drop { $0 != "PWD" }.dropFirst())
+    }
+
+    @Test func offsetCommands() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let scripted = try await offsetServer(data) { _ in nil }
+        let (fs, pool) = try await fileSystem(scripted)
+        let reader = try await fs.openRead("/f", from: 5)
+        #expect(reader.size == 10)
+        #expect(try await reader.read(maxLength: 100) == Data("56789".utf8))
+        #expect(try await reader.read(maxLength: 100).isEmpty)
+        await reader.close()
+        #expect(commands(scripted) == ["SIZE /f", "MDTM /f", "EPSV", "REST 5", "RETR /f"])
+
+        let writer = try await fs.openWrite("/f", continuingAt: 10)
+        try await writer.close()
+        #expect(commands(scripted).dropFirst(5) == ["SIZE /f", "EPSV", "APPE /f"])
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    @Test func plainOpensSendNoOffset() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let scripted = try await offsetServer(data) { _ in nil }
+        let (fs, pool) = try await fileSystem(scripted)
+        _ = try await readAll(fs, "/f")
+        let writer = try await fs.openWrite("/f", mode: .overwrite, permissions: nil)
+        try await writer.close()
+        #expect(commands(scripted) == ["SIZE /f", "MDTM /f", "EPSV", "RETR /f", "SIZE /f", "MDTM /f", "EPSV", "STOR /f"])
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// Without `350` the server would send the file from its start: it is not asked to.
+    @Test(arguments: ["502 No REST here", "200 Fine"])
+    func refusedRESTSendsNoRETR(reply: String) async throws {
+        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let scripted = try await offsetServer(data) { $0.hasPrefix("REST") ? reply + "\r\n" : nil }
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.serverRefused(action: .read, path: "/f", reply: String(reply.dropFirst(4)))) {
+            _ = try await fs.openRead("/f", from: 5)
+        }
+        #expect(await pool.leasedCount == 0)
+        #expect(commands(scripted) == ["SIZE /f", "MDTM /f", "EPSV", "REST 5"])
+        #expect(try await readAll(fs, "/f") == Data("56789".utf8))
+        #expect(scripted.received.filter { $0.hasPrefix("USER") }.count == 1)  // the same connection
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    @Test func refusedAPPE() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let scripted = try await offsetServer(data) { $0.hasPrefix("APPE") ? "550 No appending\r\n" : nil }
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.serverRefused(action: .write, path: "/f", reply: "No appending")) {
+            _ = try await fs.openWrite("/f", continuingAt: 10)
+        }
+        #expect(await pool.leasedCount == 0)
+        #expect(try await readAll(fs, "/f") == Data("56789".utf8))
+        #expect(scripted.received.filter { $0.hasPrefix("USER") }.count == 1)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `APPE` would create a missing file and add to the end of a longer one: neither is asked for. Without `SIZE`
+    /// nobody knows where it would go on.
+    @Test func noAPPEUnlessTheSizeIsTheOffset() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "-rw-r--r-- 1 u u 10 Nov 21 10:00 unsized\r\n")
+        let scripted = try await offsetServer(data) { _ in nil }
+        let (fs, pool) = try await fileSystem(scripted)
+        for offset: UInt64 in [0, 9, 11] {
+            await #expect(throws: RemoteError.unexpectedSize("/f")) { _ = try await fs.openWrite("/f", continuingAt: offset) }
+        }
+        await #expect(throws: RemoteError.notFound(path: "/none")) { _ = try await fs.openWrite("/none", continuingAt: 0) }
+        await #expect(throws: RemoteError.serverRefused(action: .write, path: "/unsized", reply: "No such file")) {
+            _ = try await fs.openWrite("/unsized", continuingAt: 10)
+        }
+        #expect(!scripted.received.contains { $0.hasPrefix("APPE") || $0.hasPrefix("STOR") })
+        #expect(scripted.received.filter { $0.hasPrefix("USER") }.count == 1)
         await pool.close()
         await scripted.stop()
         await data.stop()

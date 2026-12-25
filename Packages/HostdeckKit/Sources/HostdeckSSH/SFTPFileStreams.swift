@@ -51,7 +51,7 @@ actor SFTPFileReader: RemoteFileReader {
 
     /// In file order: each one starts where the previous one ends.
     private var requests: [Request] = []
-    private var nextOffset: UInt64 = 0
+    private var nextOffset: UInt64
     /// Received but not yet returned (a chunk larger than what the caller asked for).
     private var leftover = Data()
     private var atEnd = false
@@ -63,11 +63,13 @@ actor SFTPFileReader: RemoteFileReader {
     /// pipeline is used).
     private(set) var peakInFlight = 0
 
-    init(file: SFTPOpenFile, lease: SFTPLease, control: SFTPFlightControl, size: UInt64?, path: String, user: String) {
+    init(file: SFTPOpenFile, lease: SFTPLease, control: SFTPFlightControl, size: UInt64?, path: String, user: String,
+         from offset: UInt64) {
         self.file = file
         self.lease = lease
         self.flight = SFTPStreamFlight(control: control)
         self.size = size
+        nextOffset = offset
         self.path = path
         self.user = user
     }
@@ -206,7 +208,9 @@ actor SFTPFileWriter: RemoteFileWriter {
 
     /// Oldest first.
     private var inFlight: [Task<Void, Error>] = []
-    private var offset: UInt64 = 0
+    /// Where the next request goes.
+    private var offset: UInt64
+    private let confirmed: SFTPConfirmedRun
     private var writing = false
     private var failure: RemoteError?
     /// Draining, closing the file and returning the lease; set once. Its value is the first
@@ -215,13 +219,18 @@ actor SFTPFileWriter: RemoteFileWriter {
     /// The most WRITE requests that were in flight or waiting for a permit at once (tests: the
     /// pipeline is used).
     private(set) var peakInFlight = 0
+    /// Follows the answers as they come, not as they are awaited.
+    nonisolated var confirmedOffset: UInt64? { confirmed.end }
 
-    init(file: SFTPOpenFile, lease: SFTPLease, control: SFTPFlightControl, path: String, user: String) {
+    init(file: SFTPOpenFile, lease: SFTPLease, control: SFTPFlightControl, path: String, user: String,
+         from offset: UInt64 = 0) {
         self.file = file
         self.lease = lease
         self.flight = SFTPStreamFlight(control: control)
         self.path = path
         self.user = user
+        self.offset = offset
+        confirmed = SFTPConfirmedRun(from: offset)
     }
 
     deinit {
@@ -264,8 +273,12 @@ actor SFTPFileWriter: RemoteFileWriter {
             let chunk = ByteBuffer(bytes: data[start..<end])
             let at = offset
             offset += UInt64(end - start)
-            let file = self.file
-            inFlight.append(flight.send { try await file.file.write(chunk, at: at) })
+            let range = at..<offset
+            let file = self.file, confirmed = self.confirmed
+            inFlight.append(flight.send {
+                try await file.file.write(chunk, at: at)
+                confirmed.confirm(range)
+            })
             peakInFlight = max(peakInFlight, inFlight.count)
             start = end
         }
@@ -296,6 +309,7 @@ actor SFTPFileWriter: RemoteFileWriter {
     private func finish(cause: Error?) async -> Error? {
         if let shutdown { return await shutdown.value }
         let pending = inFlight, file = file, lease = lease, flight = flight
+        let confirmed = confirmed, path = path, user = user
         inFlight = []
         let task = Task<Error?, Never> {
             var first: Error?
@@ -303,7 +317,14 @@ actor SFTPFileWriter: RemoteFileWriter {
                 if case .failure(let error) = await task.result, first == nil { first = error }
             }
             flight.end()
-            do { try await file.file.close() } catch { if first == nil { first = error } }
+            do { try await file.file.close() } catch {
+                // A server that stores late (a network disk, a quota) says only now that not all of it could be
+                // stored, not which bytes. A lost connection says nothing about them.
+                if SFTPFileSystem.map(error, action: .write, path: path, user: user) != .connectionLost {
+                    confirmed.withdraw()
+                }
+                if first == nil { first = error }
+            }
             await lease.release(failure: cause ?? first)
             return first
         }
@@ -316,10 +337,15 @@ actor SFTPFileWriter: RemoteFileWriter {
 
 extension SFTPFileSystem {
     public func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader {
+        try await openRead(path, from: 0)
+    }
+
+    public func openRead(_ path: String, from offset: UInt64) async throws(RemoteError) -> RemoteFileReader {
         try Self.requireAbsolute(path)
         let (lease, file, attributes) = try await open(path, action: .read, flags: .read, attributes: .none,
                                                        check: .mustBeRegular)
-        return SFTPFileReader(file: file, lease: lease, control: flight, size: attributes?.size, path: path, user: user)
+        return SFTPFileReader(file: file, lease: lease, control: flight, size: attributes?.size, path: path, user: user,
+                              from: offset)
     }
 
     public func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter {
@@ -346,8 +372,19 @@ extension SFTPFileSystem {
         }
     }
 
-    enum OpenCheck {
+    /// Another connection may still be writing what it had received of the same file: that lands at its
+    /// own offsets, so it changes nothing here.
+    public func openWrite(_ path: String, continuingAt offset: UInt64) async throws(RemoteError) -> RemoteFileWriter {
+        try Self.requireAbsolute(path)
+        let (lease, file, _) = try await open(path, action: .write, flags: .write, attributes: .none,
+                                              check: .regularWithAtLeast(offset))
+        return SFTPFileWriter(file: file, lease: lease, control: flight, path: path, user: user, from: offset)
+    }
+
+    enum OpenCheck: Equatable {
         case none, mustBeRegular, regularIfExists
+        /// Regular, and of this size or more.
+        case regularWithAtLeast(UInt64)
     }
 
     /// Opens `path` on a long lease (released here on failure; afterwards by the stream).
@@ -374,6 +411,10 @@ extension SFTPFileSystem {
                 }
                 if let stat, stat.permissions != nil, Self.kind(mode: stat.permissions) != .file {
                     throw RemoteError.notRegularFile(path)
+                }
+                // A size the server does not say is not enough either.
+                if case .regularWithAtLeast(let least) = check, stat?.size.map({ $0 < least }) ?? true {
+                    throw RemoteError.unexpectedSize(path)
                 }
             }
             if Task.isCancelled { throw RemoteError.cancelled }

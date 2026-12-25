@@ -193,6 +193,11 @@ extension RemoteError {
         .other(loc("\(path) is not a regular file: Hostdeck opens regular files only."))
     }
 
+    /// `openWrite(_:continuingAt:)` found a file whose size does not allow going on from there.
+    public static func unexpectedSize(_ path: String) -> RemoteError {
+        .other(loc("The file \(path) has changed: its size is not the expected one."))
+    }
+
     /// The server refused to run a command (`exec`): the account may not run commands, or the
     /// server forbids them.
     public static var commandRefused: RemoteError { .other(loc("The server refused to run the command.")) }
@@ -229,6 +234,13 @@ public protocol RemoteFileReader: AnyObject, Sendable {
 /// Always call `close()`: only its success means every byte was written.
 public protocol RemoteFileWriter: AnyObject, Sendable {
     func write(_ data: Data) async throws(RemoteError)
+    /// Every byte before this position was confirmed by the server, without a gap (counted from the
+    /// start of the file); also readable after an error. nil: the server confirms nothing on the way.
+    ///
+    /// Bytes past it may be in the file too, with or without gaps. It is final once `close()` has
+    /// returned or thrown: until then it may grow, or fall back to where the writer started when the
+    /// server refuses to close the file.
+    var confirmedOffset: UInt64? { get async }
     /// Waits for every outstanding write to be confirmed, then closes the file.
     func close() async throws(RemoteError)
 }
@@ -257,6 +269,9 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
     func chmod(_ path: String, _ p: Permissions) async throws(RemoteError)
     /// Opens a regular file (or a symlink to one) for reading; anything else is refused.
     func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader
+    /// Reads from byte `offset`; `size` of the reader stays the size of the whole file. From its end
+    /// on there is nothing to read: the first `read` returns no bytes.
+    func openRead(_ path: String, from offset: UInt64) async throws(RemoteError) -> RemoteFileReader
     /// Opens `path` for writing from its start. `permissions` apply only when the file is
     /// created (the server's umask still applies). Over an existing file `.overwrite` truncates
     /// it in place (see `WriteMode`).
@@ -266,6 +281,10 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
     /// here; the returned writer throws `.cancelled` on its first `write`/`close`. Other errors
     /// (`.connectionLost` included) leave it unknown whether the server opened the file.
     func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter
+    /// Opens an existing regular file without truncating it; the first `write` goes to `offset`.
+    /// Throws when the file is missing or shorter than `offset`; a file system that can only append
+    /// also when it is longer. Its permissions are kept. `.cancelled` is as for `openWrite` above.
+    func openWrite(_ path: String, continuingAt offset: UInt64) async throws(RemoteError) -> RemoteFileWriter
     /// Opens `source` for reading and `copy`, a new file, for writing, to copy one into the other.
     /// For file systems whose open files each take a connection of a limited number: this waits
     /// only as long as the two can be had, and throws `.tooManyConnections` when they never can.

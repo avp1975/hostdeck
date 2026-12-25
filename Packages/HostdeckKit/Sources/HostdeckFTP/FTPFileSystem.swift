@@ -401,12 +401,17 @@ final class FTPFileSystem: RemoteFileSystem {
     // MARK: Files
 
     func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader {
+        try await openRead(path, from: 0)
+    }
+
+    /// `REST` before `RETR`; a server that does not take it throws.
+    func openRead(_ path: String, from offset: UInt64) async throws(RemoteError) -> RemoteFileReader {
         try Self.requireAbsolute(path)
-        return try await openRead(path, lease: pool.lease(priority: priority))
+        return try await openRead(path, from: offset, lease: pool.lease(priority: priority))
     }
 
     /// Takes over `lease`, also when it fails.
-    private func openRead(_ path: String, lease: FTPLease) async throws(RemoteError) -> RemoteFileReader {
+    private func openRead(_ path: String, from offset: UInt64, lease: FTPLease) async throws(RemoteError) -> RemoteFileReader {
         do throws(RemoteError) {
             let item = try await stat(path, on: lease.control)
             guard Self.isRegular(item) else {
@@ -414,7 +419,12 @@ final class FTPFileSystem: RemoteFileSystem {
                 throw .notRegularFile(path)
             }
             if Task.isCancelled { throw .cancelled }
-            let channel = try await lease.control.openData("RETR", path)
+            // Servers differ in what they answer to an offset at the end or past it: they are not asked.
+            if offset > 0, let size = item.size, offset >= size {
+                await lease.release(broken: false)
+                return FTPNothingToRead(size: size)
+            }
+            let channel = try await lease.control.openData("RETR", path, from: offset)
             return FTPFileReader(channel: channel, lease: lease, size: item.size, path: path)
         } catch {
             await lease.release(broken: Self.breaksOpening(error))
@@ -451,6 +461,30 @@ final class FTPFileSystem: RemoteFileSystem {
         }
     }
 
+    /// `APPE` adds to the end of the file, wherever that is, and creates a missing one: it is sent only right after
+    /// `SIZE` said that the end is at `offset`. A server may still be storing the last bytes of an upload that was
+    /// cut off, and then the end moves: only the size of the finished file shows that nothing got in between.
+    func openWrite(_ path: String, continuingAt offset: UInt64) async throws(RemoteError) -> RemoteFileWriter {
+        try Self.requireAbsolute(path)
+        let lease = try await pool.lease(priority: priority)
+        do throws(RemoteError) {
+            let size = try await lease.control.command("SIZE", path)
+            guard size.code == 213, let bytes = UInt64(size.text) else {
+                let item = try await stat(path, on: lease.control)
+                if item.kind == .symlink(target: nil) { throw .notFound(path: path) }
+                guard Self.isRegular(item) else { throw .notRegularFile(path) }
+                throw .serverRefused(action: .write, path: path, reply: size.text)
+            }
+            guard bytes == offset else { throw .unexpectedSize(path) }
+            if Task.isCancelled { throw .cancelled }
+            let channel = try await lease.control.openData("APPE", path)
+            return FTPFileWriter(channel: channel, lease: lease, path: path, permissions: nil)
+        } catch {
+            await lease.release(broken: Self.breaksOpening(error))
+            throw error
+        }
+    }
+
     /// Both connections are had before anything is opened, so no server waits with an open transfer.
     func openToCopy(_ source: String, to copy: String,
                     permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter) {
@@ -459,7 +493,7 @@ final class FTPFileSystem: RemoteFileSystem {
         let (first, second) = try await pool.leaseTwo()
         let reader: RemoteFileReader
         do throws(RemoteError) {
-            reader = try await openRead(source, lease: first)
+            reader = try await openRead(source, from: 0, lease: first)
         } catch {
             await second.release(broken: false)
             throw error

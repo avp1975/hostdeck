@@ -51,7 +51,7 @@ private final class FakeControl: FTPControlling {
         }
     }
     func currentDirectory() async throws(RemoteError) -> String { "/" }
-    func openData(_ verb: String, _ argument: String?) async throws(RemoteError) -> FTPDataChannel {
+    func openData(_ verb: String, _ argument: String?, from offset: UInt64) async throws(RemoteError) -> FTPDataChannel {
         state.withLock { $0.dataCommands += 1 }
         if verb == "LIST" || verb == "MLSD" { throw .serverRefused(action: .list, path: argument ?? "", reply: "550 no") }
         throw .other("not in this fake")

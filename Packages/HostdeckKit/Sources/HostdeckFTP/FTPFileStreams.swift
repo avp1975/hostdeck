@@ -81,13 +81,30 @@ actor FTPFileReader: RemoteFileReader {
     }
 }
 
+/// A file opened at its end or past it.
+final class FTPNothingToRead: RemoteFileReader {
+    let size: UInt64?
+
+    init(size: UInt64) { self.size = size }
+
+    func read(maxLength: Int) async throws(RemoteError) -> Data {
+        if Task.isCancelled { throw .cancelled }
+        return Data()
+    }
+
+    func close() async {}
+}
+
 // MARK: - Writer
 
-/// `STOR` on a leased connection, held until `close()`, which succeeds only on the server's `226`: then every
+/// `STOR` or `APPE` on a leased connection, held until `close()`, which succeeds only on the server's `226`: then every
 /// byte is written. `permissions` (a file this writer created) are set after that with `SITE CHMOD`, silently
 /// skipped where the server cannot. Cancelling a write (or `close()` while it waits for `226`), a stall or a drop
 /// closes the connection, which is not lent again.
 actor FTPFileWriter: RemoteFileWriter {
+    /// FTP confirms an upload only as a whole, at its end.
+    nonisolated var confirmedOffset: UInt64? { nil }
+
     private let channel: FTPDataChannel
     private let lease: FTPLease
     private let path: String

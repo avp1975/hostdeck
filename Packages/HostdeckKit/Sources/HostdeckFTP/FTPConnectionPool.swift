@@ -14,9 +14,16 @@ protocol FTPControlling: AnyObject, Sendable {
     func useListCommand(_ command: FTPListCommand) async
     func command(_ verb: String, _ argument: String?) async throws(RemoteError) -> FTPReply
     func currentDirectory() async throws(RemoteError) -> String
-    func openData(_ verb: String, _ argument: String?) async throws(RemoteError) -> FTPDataChannel
+    /// `offset`: where in the file the transfer starts (`REST`, not sent for 0).
+    func openData(_ verb: String, _ argument: String?, from offset: UInt64) async throws(RemoteError) -> FTPDataChannel
     func settleCodec(sample: [Data]) async
     func close() async
+}
+
+extension FTPControlling {
+    func openData(_ verb: String, _ argument: String?) async throws(RemoteError) -> FTPDataChannel {
+        try await openData(verb, argument, from: 0)
+    }
 }
 
 extension FTPControl: FTPControlling {}

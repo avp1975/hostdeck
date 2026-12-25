@@ -70,8 +70,12 @@ public protocol LocalFileSystem: Sendable {
     func createDirectory(_ url: URL) throws(LocalFileError)
     /// A regular file (or a symlink to one); anything else is refused without blocking.
     func openRead(_ url: URL) throws(LocalFileError) -> LocalFileReader
+    /// The same, read from byte `offset`; from the end of the file on there is nothing to read.
+    func openRead(_ url: URL, from offset: UInt64) throws(LocalFileError) -> LocalFileReader
     /// Creates the file, or truncates an existing one.
     func openWrite(_ url: URL) throws(LocalFileError) -> LocalFileWriter
+    /// Appends to the regular file at `url` (a symlink is refused), which must have exactly `size` bytes.
+    func openAppend(_ url: URL, size: UInt64) throws(LocalFileError) -> LocalFileWriter
     /// Creates a new file exclusively: anything already at `url` (also a symlink, even a broken
     /// one, which is never followed) fails with reason `.alreadyExists`.
     func createFile(_ url: URL) throws(LocalFileError) -> LocalFileWriter
@@ -164,21 +168,20 @@ public struct RealLocalFileSystem: LocalFileSystem {
     }
 
     public func openRead(_ url: URL) throws(LocalFileError) -> LocalFileReader {
+        try openRead(url, from: 0)
+    }
+
+    public func openRead(_ url: URL, from offset: UInt64) throws(LocalFileError) -> LocalFileReader {
         let path = Self.path(url)
         // O_NONBLOCK: opening a FIFO must not wait for a writer; it is refused below.
         let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw Self.error(errno, path) }
-        var st = stat()
-        guard fstat(fd, &st) == 0 else {
+        _ = try Self.requireRegular(fd, path)
+        if offset > 0, lseek(fd, off_t(clamping: offset), SEEK_SET) < 0 {
             let code = errno
             Darwin.close(fd)
             throw Self.error(code, path)
         }
-        guard st.st_mode & S_IFMT == S_IFREG else {
-            Darwin.close(fd)
-            throw LocalFileError(loc("\(path) is not a regular file."))
-        }
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
         return PosixReader(fd: fd, path: path)
     }
 
@@ -187,6 +190,41 @@ public struct RealLocalFileSystem: LocalFileSystem {
         let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644)
         guard fd >= 0 else { throw Self.error(errno, path) }
         return PosixWriter(fd: fd, path: path)
+    }
+
+    public func openAppend(_ url: URL, size: UInt64) throws(LocalFileError) -> LocalFileWriter {
+        let path = Self.path(url)
+        // O_NONBLOCK: as in `openRead` (a FIFO nobody reads fails with ENXIO).
+        let fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw errno == ELOOP || errno == ENXIO ? Self.notRegular(path) : Self.error(errno, path)
+        }
+        let st = try Self.requireRegular(fd, path)
+        guard st.st_size == size else {
+            Darwin.close(fd)
+            throw LocalFileError(loc("The file \(path) has changed: its size is not the expected one."))
+        }
+        return PosixWriter(fd: fd, path: path)
+    }
+
+    private static func notRegular(_ path: String) -> LocalFileError {
+        LocalFileError(loc("\(path) is not a regular file."))
+    }
+
+    /// Checks a file opened with O_NONBLOCK and lets it block from now on; closes it when it is not a regular one.
+    private static func requireRegular(_ fd: Int32, _ path: String) throws(LocalFileError) -> stat {
+        var st = stat()
+        guard fstat(fd, &st) == 0 else {
+            let code = errno
+            Darwin.close(fd)
+            throw error(code, path)
+        }
+        guard st.st_mode & S_IFMT == S_IFREG else {
+            Darwin.close(fd)
+            throw notRegular(path)
+        }
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
+        return st
     }
 
     public func createFile(_ url: URL) throws(LocalFileError) -> LocalFileWriter {

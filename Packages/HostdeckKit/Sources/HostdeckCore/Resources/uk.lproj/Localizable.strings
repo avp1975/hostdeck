@@ -49,6 +49,7 @@
 "The SSH agent is not running at %@. Choose the agent in Settings → SSH." = "SSH-агент не запущено за адресою %@. Виберіть агент у розділі Параметри → SSH.";
 "The characters “%@” cannot be saved in %@." = "Символи «%@» не можна зберегти в кодуванні %@.";
 "The characters “%@” cannot be saved in the original encoding." = "Символи «%@» не можна зберегти в початковому кодуванні.";
+"The file %@ has changed: its size is not the expected one." = "Файл %@ змінився: його розмір не такий, як очікувалося.";
 "The file %@ is already closed." = "Файл %@ уже закрито.";
 "The file does not look like text." = "Файл не схожий на текст.";
 "The file is already being saved." = "Файл уже зберігається.";

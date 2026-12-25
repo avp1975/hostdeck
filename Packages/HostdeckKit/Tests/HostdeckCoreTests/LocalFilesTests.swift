@@ -152,4 +152,61 @@ import Testing
         #expect(try Data(contentsOf: victim) == Data("victim".utf8))
         #expect(!fs.exists(root.appending(path: "nowhere")))
     }
+
+    @Test(arguments: [0, 1, 300_000, 600_000, 600_001])
+    func readsFromAnOffset(offset: Int) throws {
+        defer { cleanup() }
+        let file = root.appending(path: "f.bin")
+        let data = Data((0..<600_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        try data.write(to: file)
+        let reader = try fs.openRead(file, from: UInt64(offset))
+        var read = Data()
+        while case let chunk = try reader.read(upTo: 256 * 1024), !chunk.isEmpty { read.append(chunk) }
+        reader.close()
+        // A plain Bool: on a mismatch the test would look for the difference of two long files, for minutes.
+        let same = read == data.dropFirst(offset)
+        #expect(same)
+        #expect(throws: LocalFileError("\(path("none")) not found.")) {
+            try fs.openRead(root.appending(path: "none"), from: UInt64(offset))
+        }
+    }
+
+    @Test func appendsToAFileOfTheGivenSize() throws {
+        defer { cleanup() }
+        let file = root.appending(path: "f.txt")
+        try Data("01234".utf8).write(to: file)
+        try fs.setPermissions(0o600, for: file)
+        let writer = try fs.openAppend(file, size: 5)
+        try writer.write(Data("56".utf8))
+        try writer.write(Data("789".utf8))
+        try writer.close()
+        #expect(try Data(contentsOf: file) == Data("0123456789".utf8))
+        #expect(try fs.attributes(file).permissions == 0o600)
+    }
+
+    @Test func appendRefusesAnythingElse() throws {
+        defer { cleanup() }
+        let file = root.appending(path: "f.txt")
+        try Data("01234".utf8).write(to: file)
+        try FileManager.default.createSymbolicLink(atPath: path("link"), withDestinationPath: path("f.txt"))
+        try fs.createDirectory(root.appending(path: "dir"))
+        #expect(mkfifo(path("pipe"), 0o644) == 0)
+        func refusal(_ name: String, _ size: UInt64) -> String? {
+            do {
+                _ = try fs.openAppend(root.appending(path: name), size: size)
+                return nil
+            } catch {
+                return error.message
+            }
+        }
+        for size: UInt64 in [0, 4, 6] {
+            #expect(refusal("f.txt", size) == "The file \(path("f.txt")) has changed: its size is not the expected one.")
+        }
+        #expect(refusal("link", 5) == "\(path("link")) is not a regular file.")
+        #expect(refusal("pipe", 0) == "\(path("pipe")) is not a regular file.")  // and no wait for a reader
+        #expect(refusal("dir", 0) == "\(path("dir")) is a folder.")
+        #expect(refusal("none", 0) == "\(path("none")) not found.")
+        #expect(!fs.exists(root.appending(path: "none")))
+        #expect(try Data(contentsOf: file) == Data("01234".utf8))
+    }
 }

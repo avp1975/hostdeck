@@ -133,6 +133,88 @@ import Testing
         await #expect(throws: RemoteError.notFound(path: "/a/new.txt")) { try await fs.remove("/a/new.txt") }
     }
 
+    @Test(arguments: [0, 4, 10, 15])
+    func readsFromAnOffset(offset: Int) async throws {
+        let fs = FakeFileSystem()
+        let whole = Data("0123456789".utf8)
+        fs.setContent(whole, at: "/a/f.txt")
+        let reader = try await fs.openRead("/a/f.txt", from: UInt64(offset))
+        #expect(reader.size == 10)
+        #expect(try await readAll(reader, maxLength: 4).reduce(Data(), +) == whole.dropFirst(offset))
+        await reader.close()
+        #expect(fs.openReaders == 0)
+        await #expect(throws: RemoteError.notFound(path: "/a/none")) { try await fs.openRead("/a/none", from: 1) }
+    }
+
+    @Test func continuesACutUpload() async throws {
+        let fs = FakeFileSystem()
+        fs.setListing("/a", [])
+        fs.setDropAfter(.write, "/a/f.bin", bytes: 10)
+        let cut = try await fs.openWrite("/a/f.bin", mode: .createNew, permissions: Permissions(mode: 0o640))
+        #expect(await cut.confirmedOffset == 0)
+        try await cut.write(Data("012345".utf8))
+        #expect(await cut.confirmedOffset == 6)
+        await #expect(throws: RemoteError.connectionLost) { try await cut.write(Data("6789ab".utf8)) }
+        await #expect(throws: RemoteError.connectionLost) { try await cut.close() }
+        #expect(await cut.confirmedOffset == 10)
+
+        // From inside the file: what follows is written over, not inserted.
+        let writer = try await fs.openWrite("/a/f.bin", continuingAt: 8)
+        #expect(await writer.confirmedOffset == 8)
+        #expect(fs.content(at: "/a/f.bin") == Data("0123456789".utf8))
+        try await writer.write(Data("8".utf8))
+        #expect(fs.content(at: "/a/f.bin") == Data("0123456789".utf8))
+        try await writer.write(Data("9abc".utf8))
+        try await writer.close()
+        #expect(await writer.confirmedOffset == 13)
+        #expect(fs.content(at: "/a/f.bin") == Data("0123456789abc".utf8))
+        let item = try await fs.stat("/a/f.bin")
+        #expect(item.size == 13 && item.permissions == Permissions(mode: 0o640))
+        #expect(fs.openWriters == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func continuingNeedsAFileOfThatSize(onlyAppends: Bool) async throws {
+        let fs = FakeFileSystem()
+        fs.onlyAppends = onlyAppends
+        fs.setListing("/a", names: ["d/"])
+        fs.setContent(Data("0123456789".utf8), at: "/a/f.txt")
+        await #expect(throws: RemoteError.notFound(path: "/a/none")) { try await fs.openWrite("/a/none", continuingAt: 0) }
+        await #expect(throws: RemoteError.notRegularFile("/a/d")) { try await fs.openWrite("/a/d", continuingAt: 0) }
+        await #expect(throws: RemoteError.unexpectedSize("/a/f.txt")) { try await fs.openWrite("/a/f.txt", continuingAt: 11) }
+        if onlyAppends {
+            await #expect(throws: RemoteError.unexpectedSize("/a/f.txt")) { try await fs.openWrite("/a/f.txt", continuingAt: 9) }
+        }
+        #expect(fs.content(at: "/a/f.txt") == Data("0123456789".utf8) && fs.content(at: "/a/none") == nil)
+        #expect(fs.openWriters == 0)
+        let writer = try await fs.openWrite("/a/f.txt", continuingAt: 10)
+        try await writer.write(Data("ab".utf8))
+        #expect(await writer.confirmedOffset == (onlyAppends ? nil : 12))
+        try await writer.close()
+        #expect(fs.content(at: "/a/f.txt") == Data("0123456789ab".utf8))
+    }
+
+    /// The local disk in memory does what the real one does (`LocalFilesTests`).
+    @Test func localDiskFromAnOffset() throws {
+        let disk = InMemoryLocalFileSystem()
+        disk.addFile("/d/f.txt", Data("0123456789".utf8))
+        disk.addSymlink("/d/link", to: "/d/f.txt")
+        func url(_ path: String) -> URL { URL(filePath: path) }
+        for (offset, rest) in [(0, "0123456789"), (4, "456789"), (10, ""), (15, "")] {
+            let reader = try disk.openRead(url("/d/f.txt"), from: UInt64(offset))
+            #expect(try reader.read(upTo: 100) == Data(rest.utf8))
+            reader.close()
+        }
+        for (path, size) in [("/d/f.txt", 9), ("/d/f.txt", 11), ("/d/link", 10), ("/d", 0), ("/d/none", 0)] as [(String, UInt64)] {
+            #expect(throws: LocalFileError.self) { try disk.openAppend(url(path), size: size) }
+        }
+        #expect(disk.content("/d/f.txt") == Data("0123456789".utf8) && !disk.exists("/d/none"))
+        let writer = try disk.openAppend(url("/d/f.txt"), size: 10)
+        try writer.write(Data("ab".utf8))
+        try writer.close()
+        #expect(disk.content("/d/f.txt") == Data("0123456789ab".utf8))
+    }
+
     @Test func scriptedErrorsAndDelays() async throws {
         let fs = FakeFileSystem()
         fs.setContent(Data("abc".utf8), at: "/a/f.txt")

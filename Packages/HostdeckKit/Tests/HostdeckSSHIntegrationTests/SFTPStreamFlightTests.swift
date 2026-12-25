@@ -187,6 +187,68 @@ final class SFTPStreamFlightTests {
         }
     }
 
+    // MARK: What is confirmed
+
+    @Test func theRunEndsAtTheFirstGap() {
+        let run = SFTPConfirmedRun(from: 100)
+        #expect(run.end == 100)
+        run.confirm(110..<120)
+        run.confirm(130..<140)
+        #expect(run.end == 100)
+        run.confirm(100..<110)
+        #expect(run.end == 120)
+        run.confirm(140..<150)
+        #expect(run.end == 120)
+        run.confirm(120..<130)
+        #expect(run.end == 150)
+        run.withdraw()
+        #expect(run.end == 100)
+    }
+
+    /// One request in the middle fails, those after it succeed.
+    @Test(arguments: [0, 50_000]) func aRefusedWriteHoldsTheConfirmedOffsetBack(start: UInt64) async throws {
+        try await withServer { server, _, fs in
+            server.refuse(writesAt: [start + 3 * 32_000])
+            let writer = try #require(try await fs.openWrite("/file", continuingAt: start) as? SFTPFileWriter)
+            #expect(writer.confirmedOffset == start)
+            try await writer.write(Data(count: 10 * 32_000))
+            await #expect(throws: RemoteError.self) { try await writer.close() }
+            #expect(server.bytesWritten == 9 * 32_000)
+            #expect(writer.confirmedOffset == start + 3 * 32_000)
+            await #expect(throws: RemoteError.self) { try await writer.write(Data(count: 1)) }
+            #expect(writer.confirmedOffset == start + 3 * 32_000)
+            await expectAllReturned(fs)
+        }
+    }
+
+    @Test(arguments: Loss.allCases) func theConfirmedOffsetOutlivesTheConnection(_ loss: Loss) async throws {
+        try await withServer { server, connection, fs in
+            let writer = try await writer(fs)
+            try await writer.write(Data(count: 3 * 32_000 + 1))
+            try await eventually { writer.confirmedOffset == 3 * 32_000 + 1 }
+            server.set(.held)
+            try await writer.write(Data(count: 5 * 32_000))
+            #expect(writer.confirmedOffset == 3 * 32_000 + 1)
+            switch loss {
+            case .serverEndsChannel: server.set(.failing)
+            case .disconnect: await connection.close()
+            }
+            await #expect(throws: RemoteError.self) { try await writer.close() }
+            #expect(writer.confirmedOffset == 3 * 32_000 + 1)
+        }
+    }
+
+    /// The server took every write, but could not store them all: which ones is not known.
+    @Test func aRefusedCloseConfirmsNothing() async throws {
+        try await withServer { server, _, fs in
+            server.refuseClose()
+            let writer = try #require(try await fs.openWrite("/file", continuingAt: 1000) as? SFTPFileWriter)
+            try await writer.write(Data(count: 64_000))
+            await #expect(throws: RemoteError.self) { try await writer.close() }
+            #expect(writer.confirmedOffset == 1000)
+        }
+    }
+
     // MARK: More streams than the limit
 
     /// Sixteen files being read and sixteen being written, two requests or more each.

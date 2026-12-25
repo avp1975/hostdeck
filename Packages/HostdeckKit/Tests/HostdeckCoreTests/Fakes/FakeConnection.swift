@@ -621,6 +621,7 @@ final class FakeFileSystem: RemoteFileSystem {
         var disconnected = false
         var refusesClosedFolders = false
         var opensManySmallFiles = false
+        var onlyAppends = false
         var openLimit: Int?
         var peakOpen = 0
 
@@ -983,6 +984,12 @@ final class FakeFileSystem: RemoteFileSystem {
         set { state.withLock { $0.opensManySmallFiles = newValue } }
     }
 
+    /// Files can only be appended to, and nothing is confirmed on the way (like FTP).
+    var onlyAppends: Bool {
+        get { state.withLock { $0.onlyAppends } }
+        set { state.withLock { $0.onlyAppends = newValue } }
+    }
+
     var createsExclusively: Bool {
         get { state.withLock { $0.createsExclusively } }
         set { state.withLock { $0.createsExclusively = newValue } }
@@ -1017,7 +1024,8 @@ final class FakeFileSystem: RemoteFileSystem {
     }
 
     /// The connection drops once `bytes` bytes of `path` have been read (`.read`) or written
-    /// (`.write`): those bytes go through, the next ones throw `.connectionLost`. nil = never.
+    /// (`.write`) by one stream: those bytes go through, the next ones throw `.connectionLost`.
+    /// nil = never.
     func setDropAfter(_ op: Op, _ path: String, bytes: Int?) {
         state.withLock { $0.dropAfter[Self.key(op, path)] = bytes }
     }
@@ -1025,7 +1033,9 @@ final class FakeFileSystem: RemoteFileSystem {
     /// Scripted `.read` errors are thrown by `openRead`; a `.read` delay applies to every
     /// `read(maxLength:)` call. A listed directory or special item is refused like the real
     /// file system (`RemoteError.notRegularFile`). Logs `"read <path>"`.
-    func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader {
+    func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader { try await openRead(path, from: 0) }
+
+    func openRead(_ path: String, from offset: UInt64) async throws(RemoteError) -> RemoteFileReader {
         try await begin(.read, path, delays: false)
         try await fakeDelay(state.withLock { $0.openDelays[path] })
         let data = try state.withLock { s throws(RemoteError) -> Data in
@@ -1037,7 +1047,7 @@ final class FakeFileSystem: RemoteFileSystem {
                 return s.contents[path] ?? Data()  // listed without content: empty
             }
         }
-        return FakeFileReader(fs: self, path: path, data: data)
+        return FakeFileReader(fs: self, path: path, data: data, from: Int(offset))
     }
 
     /// Scripted `.write` errors are thrown by `openWrite`; a `.write` delay applies to every
@@ -1059,6 +1069,23 @@ final class FakeFileSystem: RemoteFileSystem {
             Self.upsertFile(&s, path, size: 0, permissions: exists ? nil : Permissions(mode: requested.mode & ~s.umask))
         }
         return FakeFileWriter(fs: self, path: path)
+    }
+
+    /// Like `openWrite`, over an existing file from `offset` on. Logs `"write <path>"` too.
+    func openWrite(_ path: String, continuingAt offset: UInt64) async throws(RemoteError) -> RemoteFileWriter {
+        try await begin(.write, path, delays: false)
+        try await fakeDelay(state.withLock { $0.openDelays[path] })
+        try state.withLock { s throws(RemoteError) in
+            switch Self.existing(s, path) {
+            case .missing: throw .notFound(path: path)
+            case .notRegular: throw .notRegularFile(path)
+            case .file: break
+            }
+            let size = UInt64(s.contents[path]?.count ?? 0)
+            guard s.onlyAppends ? size == offset : size >= offset else { throw .unexpectedSize(path) }
+            try Self.openStream(&s, path, reader: false)
+        }
+        return FakeFileWriter(fs: self, path: path, from: Int(offset))
     }
 
     func remove(_ path: String) async throws(RemoteError) {
@@ -1118,11 +1145,14 @@ final class FakeFileSystem: RemoteFileSystem {
         state.withLock { $0.dropAfter[Self.key(op, path)] }
     }
 
-    /// Appends to the file being written (it may have been removed meanwhile: then recreated,
-    /// like an open handle would not, but enough for tests).
-    fileprivate func append(_ data: Data, to path: String) {
+    /// Writes to the open file, over what is there and on past its end (it may have been removed
+    /// meanwhile: then recreated, like an open handle would not, but enough for tests).
+    fileprivate func write(_ data: Data, to path: String, at position: Int) {
         state.withLock { s in
-            s.contents[path, default: Data()].append(data)
+            var content = s.contents[path] ?? Data()
+            let start = min(position, content.count)
+            content.replaceSubrange(start..<min(start + data.count, content.count), with: data)
+            s.contents[path] = content
             Self.upsertFile(&s, path, size: s.contents[path]?.count ?? 0, permissions: nil)
         }
     }
@@ -1131,7 +1161,7 @@ final class FakeFileSystem: RemoteFileSystem {
 /// Reads a snapshot of the content taken at `openRead`.
 final class FakeFileReader: RemoteFileReader {
     private struct State {
-        var offset = 0
+        var offset: Int
         var failure: RemoteError?
         var closed = false
     }
@@ -1140,13 +1170,16 @@ final class FakeFileReader: RemoteFileReader {
     private let fs: FakeFileSystem
     private let path: String
     private let data: Data
-    private let state = Mutex(State())
+    private let start: Int
+    private let state: Mutex<State>
 
-    init(fs: FakeFileSystem, path: String, data: Data) {
+    init(fs: FakeFileSystem, path: String, data: Data, from offset: Int) {
         self.fs = fs
         self.path = path
         self.data = data
         self.size = UInt64(data.count)
+        start = min(offset, data.count)
+        state = Mutex(State(offset: start))
     }
 
     var isClosed: Bool { state.withLock { $0.closed } }
@@ -1165,11 +1198,11 @@ final class FakeFileReader: RemoteFileReader {
         return try state.withLock { s throws(RemoteError) in
             if let failure = s.failure { throw failure }
             if s.closed { throw .other("The file is already closed.") }
-            if let limit, s.offset >= limit {
+            if let limit, s.offset - start >= limit {
                 s.failure = .connectionLost
                 throw .connectionLost
             }
-            let end = min(s.offset + maxLength, data.count, limit ?? .max)
+            let end = min(s.offset + maxLength, data.count, limit.map { start + $0 } ?? .max)
             defer { s.offset = end }
             return data.subdata(in: s.offset..<end)
         }
@@ -1187,7 +1220,7 @@ final class FakeFileReader: RemoteFileReader {
     }
 }
 
-/// Appends straight to the fake's content.
+/// Writes straight to the fake's content.
 final class FakeFileWriter: RemoteFileWriter {
     private struct State {
         var written = 0
@@ -1197,11 +1230,15 @@ final class FakeFileWriter: RemoteFileWriter {
 
     private let fs: FakeFileSystem
     private let path: String
+    private let start: Int
     private let state = Mutex(State())
 
-    init(fs: FakeFileSystem, path: String) {
+    var confirmedOffset: UInt64? { fs.onlyAppends ? nil : UInt64(start + state.withLock { $0.written }) }
+
+    init(fs: FakeFileSystem, path: String, from offset: Int = 0) {
         self.fs = fs
         self.path = path
+        start = offset
     }
 
     var isClosed: Bool { state.withLock { $0.closed } }
@@ -1216,16 +1253,17 @@ final class FakeFileWriter: RemoteFileWriter {
             throw error
         }
         let limit = fs.dropLimit(.write, path)
-        let accepted = try state.withLock { s throws(RemoteError) -> Data in
+        let (accepted, position) = try state.withLock { s throws(RemoteError) -> (Data, Int) in
             if let failure = s.failure { throw failure }
             if s.closed { throw .other("The file is already closed.") }
             let room = limit.map { max(0, $0 - s.written) } ?? data.count
             let accepted = data.prefix(room)
+            let position = start + s.written
             s.written += accepted.count
             if accepted.count < data.count { s.failure = .connectionLost }
-            return Data(accepted)
+            return (Data(accepted), position)
         }
-        fs.append(accepted, to: path)
+        fs.write(accepted, to: path, at: position)
         if accepted.count < data.count { throw .connectionLost }
     }
 

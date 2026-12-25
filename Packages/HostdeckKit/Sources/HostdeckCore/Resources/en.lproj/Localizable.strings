@@ -49,6 +49,7 @@
 "The SSH agent is not running at %@. Choose the agent in Settings → SSH." = "The SSH agent is not running at %@. Choose the agent in Settings → SSH.";
 "The characters “%@” cannot be saved in %@." = "The characters “%@” cannot be saved in %@.";
 "The characters “%@” cannot be saved in the original encoding." = "The characters “%@” cannot be saved in the original encoding.";
+"The file %@ has changed: its size is not the expected one." = "The file %@ has changed: its size is not the expected one.";
 "The file %@ is already closed." = "The file %@ is already closed.";
 "The file does not look like text." = "The file does not look like text.";
 "The file is already being saved." = "The file is already being saved.";

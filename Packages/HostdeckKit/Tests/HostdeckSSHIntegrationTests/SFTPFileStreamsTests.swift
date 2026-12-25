@@ -151,6 +151,86 @@ final class SFTPFileStreamsTests {
         }
     }
 
+    private func readRest(_ fs: RemoteFileSystem, _ path: String, from offset: UInt64, size: UInt64) async throws -> Data {
+        let reader = try await fs.openRead(path, from: offset)
+        #expect(reader.size == size)
+        var data = Data()
+        while case let chunk = try await reader.read(maxLength: 50_000), !chunk.isEmpty { data.append(chunk) }
+        await reader.close()
+        return data
+    }
+
+    @Test func readsFromAnOffset() async throws {
+        try await withScratch { _, fs, base in
+            let path = RemotePath.join(base, "f.bin")
+            let data = randomData(3 << 20)
+            try await write(fs, path, data)
+            for offset in [0, 1, 1_500_001, data.count - 1, data.count, data.count + 100_000] {
+                let rest = try await readRest(fs, path, from: UInt64(offset), size: UInt64(data.count))
+                // A plain Bool: on a mismatch the test would look for the difference of two long files, for minutes.
+                let same = rest == data.dropFirst(offset)
+                #expect(same, "from \(offset)")
+            }
+            await #expect(throws: RemoteError.notFound(path: "\(base)/none")) { try await fs.openRead("\(base)/none", from: 5) }
+            #expect(await fs.pool.leasesOut == 0)
+        }
+    }
+
+    /// The connection goes while requests are on their way; another one goes on from what was confirmed.
+    @Test func continuesAfterALostConnection() async throws {
+        try await withScratch { _, fs, base in
+            let path = RemotePath.join(base, "cut.bin")
+            let data = randomData(24 << 20)
+            let (lost, losing) = try await connect()
+            let writer = try await losing.openWrite(path, mode: .createNew, permissions: Permissions(mode: 0o640))
+            let upload = Task {
+                for offset in stride(from: 0, to: data.count, by: 1 << 20) {
+                    try await writer.write(data.subdata(in: offset..<offset + (1 << 20)))
+                }
+                try await writer.close()
+            }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while await writer.confirmedOffset ?? 0 < 2 << 20, ContinuousClock.now < deadline { await Task.yield() }
+            await lost.close()
+            await #expect(throws: RemoteError.self) { try await upload.value }
+            let confirmed = try #require(await writer.confirmedOffset)
+            print("continuesAfterALostConnection: \(confirmed) bytes confirmed")
+            #expect(confirmed >= 2 << 20 && confirmed < UInt64(data.count))
+            #expect(try await fs.stat(path).size ?? 0 >= confirmed)
+            // A plain Bool: on a mismatch the test would look for the difference of two long files, for minutes.
+            let kept = try await readAll(fs, path).prefix(Int(confirmed)) == data.prefix(Int(confirmed))
+            #expect(kept)
+
+            let next = try await fs.openWrite(path, continuingAt: confirmed)
+            try await next.write(data.subdata(in: Int(confirmed)..<data.count))
+            try await next.close()
+            #expect(await next.confirmedOffset == UInt64(data.count))
+            let same = try await readAll(fs, path) == data
+            #expect(same)
+            #expect(try await fs.stat(path).permissions?.octalString == "0640")
+        }
+    }
+
+    @Test func continuingNeedsAFileLongEnough() async throws {
+        try await withScratch { _, fs, base in
+            let path = RemotePath.join(base, "f.txt")
+            try await write(fs, path, Data("0123456789".utf8))
+            await #expect(throws: RemoteError.unexpectedSize(path)) { try await fs.openWrite(path, continuingAt: 11) }
+            await #expect(throws: RemoteError.notFound(path: "\(base)/none")) {
+                try await fs.openWrite("\(base)/none", continuingAt: 0)
+            }
+            await #expect(throws: RemoteError.notRegularFile(base)) { try await fs.openWrite(base, continuingAt: 0) }
+            #expect(try await fs.list(base).map(\.name) == ["f.txt"])
+            #expect(try await readAll(fs, path) == Data("0123456789".utf8))
+            // Longer than the offset: written over from there, not truncated.
+            let writer = try await fs.openWrite(path, continuingAt: 3)
+            try await writer.write(Data("ab".utf8))
+            try await writer.close()
+            #expect(try await readAll(fs, path) == Data("012ab56789".utf8))
+            #expect(await fs.pool.leasesOut == 0)
+        }
+    }
+
     @Test func overwriteKeepsPermissions() async throws {
         try await withScratch { _, fs, base in
             let path = RemotePath.join(base, "keep.txt")
