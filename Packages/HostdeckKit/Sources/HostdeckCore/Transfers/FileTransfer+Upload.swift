@@ -321,7 +321,9 @@ extension FileTransfer {
         }
         if size > 0 {
             var answer = Comparison.sourceChanged
-            if let known = source { answer = try await compareWithSource(path, known, upTo: size, calls, &holdsSlot) }
+            if let known = source {
+                answer = try await compareWithSource(path, known, upTo: size, confirmed: confirmed, calls, &holdsSlot)
+            }
             if answer == .sourceChanged {
                 source = nil
                 answer = try await compareWithRecord(path, state.sent, ofFirst: size, calls, &holdsSlot)
@@ -343,7 +345,7 @@ extension FileTransfer {
                              _ state: inout UploadState, _ attempts: inout TransferAttempts,
                              _ holdsSlot: inout Bool) async throws(Failure) -> UploadStart {
         let answer = if let source = state.source {
-            try await compareWithSource(path, source, upTo: size, goingOnAt: position, calls, &holdsSlot)
+            try await compareWithSource(path, source, upTo: size, confirmed: position, calls, &holdsSlot)
         } else {
             Comparison.sourceChanged
         }
@@ -408,14 +410,14 @@ extension FileTransfer {
     }
 
     /// Compares the first `size` bytes on the server with the Mac file, `source`: of a small one all of them, of a
-    /// larger one the end. Going on at `position` writes over all that comes after it: that is compared as well, and
-    /// may have gaps, since requests that were sent later may have been stored earlier. `.ours` also when the server
-    /// does not let the file be read.
+    /// larger one the end. What comes after the `confirmed` bytes is all compared, and may have gaps, since requests that
+    /// were sent later may have been stored earlier. nil: that is not known, and a gap counts as a difference. `.ours`
+    /// also when the server does not let the file be read.
     private func compareWithSource(
-        _ path: String, _ source: LocalItemAttributes, upTo size: UInt64, goingOnAt position: UInt64? = nil,
+        _ path: String, _ source: LocalItemAttributes, upTo size: UInt64, confirmed: UInt64?,
         _ calls: TransferCalls, _ holdsSlot: inout Bool
     ) async throws(Failure) -> Comparison {
-        let end = position ?? size
+        let end = confirmed ?? size
         let range = (source.size < Self.smallestToGoOn ? 0 : end - min(end, Self.overlap))..<size
         guard let there = try await part(of: path, range, calls, &holdsSlot) else { return .ours }
         let here: Data

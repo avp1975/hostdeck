@@ -593,6 +593,21 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         }
     }
 
+    /// The requests of the connection that was cut did not come in the order of the file: our own part has a gap.
+    @Test(arguments: [900_000, 2_500_000]) func ourOwnPartWithAGapIsStartedOver(size: Int) async {
+        let content = Data(bigNoise.prefix(size))
+        for part in [Data(count: 32_000) + content[32_000..<200_000],
+                     content.prefix(134_000) + Data(count: 6000) + content[140_000..<200_000]] {
+            let rig = Rig()
+            let job = await rig.interruptedUpload(content, after: 0)
+            rig.fs.setContent(Data(part), at: "/dst/big.bin")
+            rig.restore()
+            await rig.finish(job)
+            #expect(job.failures.isEmpty, "\(job.failures)")
+            #expect(rig.uploaded == content)
+        }
+    }
+
     @Test(arguments: [false, true]) func aSmallFileIsComparedWhole(appends: Bool) async {
         let small = noise(1_000_000)
         var sameEnd = Data(small.prefix(600_000))
