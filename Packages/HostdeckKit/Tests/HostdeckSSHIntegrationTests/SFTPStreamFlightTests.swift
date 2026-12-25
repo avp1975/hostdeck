@@ -92,6 +92,18 @@ final class SFTPStreamFlightTests {
         }
     }
 
+    /// A cut then leaves the beginning of the file on the server, with nothing missing in it. `warm`: false: most
+    /// requests wait for a permit.
+    @Test(arguments: [false, true]) func writesGoOutInTheOrderOfTheFile(warm: Bool) async throws {
+        try await withServer(warm: warm) { server, _, fs in
+            let writer = try await writer(fs)
+            for _ in 0..<8 { try await writer.write(Data(count: 1 << 20)) }
+            try await writer.close()
+            #expect(server.writeOffsets.count > 200)
+            #expect(server.writeOffsets == server.writeOffsets.sorted())
+        }
+    }
+
     /// Nothing prepared: the stream itself reports that its allowance is what holds it back.
     @Test func aBusyStreamRaisesItsAllowance() async throws {
         try await withServer(size: 32 << 20, warm: false) { _, _, fs in

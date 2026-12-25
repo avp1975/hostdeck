@@ -1,3 +1,4 @@
+import Dispatch
 import HostdeckCore
 import Synchronization
 
@@ -54,6 +55,8 @@ final class SFTPFlightControl: Sendable {
     }
 
     private let state = Mutex(State())
+    /// Runs the requests of all streams, so that they go out in the order in which they were made or got their permits.
+    fileprivate let sender = InOrder()
 
     func streamOpened() {
         state.withLock { $0.openStreams += 1 }
@@ -195,7 +198,9 @@ final class SFTPStreamFlight: Sendable {
             return (number, given ? .given : .awaited)
         }
         let asked = ContinuousClock.now
-        return Task {
+        // Without this preference the requests would overtake each other on the way to the channel, and a connection
+        // cut meanwhile would leave gaps in a file on the server.
+        return Task(executorPreference: control.sender) { [self] in
             let held = switch permit {
             case .given: true
             case .awaited: await turns.first { _ in true } ?? false
@@ -229,4 +234,14 @@ final class SFTPStreamFlight: Sendable {
 
     /// The stream is over and none of its requests is on its way. Call it exactly once.
     func end() { control.streamClosed() }
+}
+
+/// Runs tasks one at a time, in the order in which they became ready. They give way whenever they wait.
+private final class InOrder: TaskExecutor {
+    private let queue = DispatchQueue(label: "SFTP requests", qos: .userInitiated)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
 }
