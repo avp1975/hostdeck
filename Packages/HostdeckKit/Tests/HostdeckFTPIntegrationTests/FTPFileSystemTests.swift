@@ -513,7 +513,7 @@ struct FTPFileSystemScriptedTests {
             }
             if reset {
                 let error = await #expect(throws: RemoteError.self) { try await readAll() }
-                #expect(error == .connectionLost || error == .connectionReset)
+                #expect(error == .other("The connection for the file was cut off, so the file may be incomplete."))
             } else {
                 try await readAll()
             }

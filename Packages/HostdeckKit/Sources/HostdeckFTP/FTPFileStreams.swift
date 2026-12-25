@@ -70,7 +70,8 @@ actor FTPFileReader: RemoteFileReader {
         }
     }
 
-    /// The data connection failed. Returns only if the file is complete all the same.
+    /// The data connection failed. Returns only if the file is complete all the same. `.connectionLost`, which stops
+    /// a whole transfer, only when the server did not answer any more.
     private func endAfterLoss() async throws(RemoteError) {
         let channel = channel, control = lease.control
         // `FTPControl` does not cut a wait for a reply short: a cancel closes the connection, which ends it.
@@ -84,7 +85,8 @@ actor FTPFileReader: RemoteFileReader {
             atEnd = true
             await release(broken: false)
         case .refused(let error): throw error
-        case .sent, .cutOff: throw .connectionLost
+        case .sent: throw .other(loc("The connection for the file was cut off, so the file may be incomplete."))
+        case .cutOff(let words): throw words ?? .connectionLost
         }
     }
 

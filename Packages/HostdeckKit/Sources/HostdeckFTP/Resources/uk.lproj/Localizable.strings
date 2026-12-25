@@ -6,6 +6,7 @@
 "FTP connections cannot go through a jump server." = "З’єднання FTP не можуть іти через проміжний сервер.";
 "Internal FTP error: two pending replies." = "Внутрішня помилка FTP: дві відповіді в очікуванні.";
 "Invalid port %@." = "Неправильний порт %@.";
+"The connection for the file was cut off, so the file may be incomplete." = "З’єднання для файлу обірвалося, тому файл може бути неповним.";
 "The connection for the list of files was cut off, so the list may be incomplete." = "З’єднання для списку файлів обірвалося, тому список може бути неповним.";
 "The file %@ is already closed." = "Файл %@ уже закрито.";
 "The name “%@” cannot be sent over FTP: it contains a line break." = "Назву «%@» не можна передати через FTP: вона містить розрив рядка.";

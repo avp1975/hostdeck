@@ -22,8 +22,8 @@ final class FTPDataChannel: Sendable {
         case sent
         /// The server stopped the transfer for a reason of its own.
         case refused(RemoteError)
-        /// Only the connection failed (`425`, `426`), or the server says nothing.
-        case cutOff
+        /// Only the connection failed: the server's words for it (`425`, `426`), or nil when it says nothing.
+        case cutOff(RemoteError?)
     }
 
     private let control: FTPControl
@@ -93,16 +93,17 @@ final class FTPDataChannel: Sendable {
     /// connection is usable afterwards if it still is open; without a reply it is brought back in step like after
     /// `abort()`, or closed if it is not to be kept.
     func finishAfterLoss(keepsControl: Bool) async -> Loss {
-        guard let stream, end() else { return .cutOff }
+        guard let stream, end() else { return .cutOff(nil) }
         await stream.close()
         guard let reply = await control.finishLostData(within: Self.lossTimeout) else {
             if keepsControl { await control.abortData() } else { await control.discardData() }
-            return .cutOff
+            return .cutOff(nil)
         }
+        let refusal = control.error(for: reply, action: action, path: path)
         switch reply.code {
         case 226, 250: return .sent
-        case 425, 426: return .cutOff
-        default: return .refused(control.error(for: reply, action: action, path: path))
+        case 425, 426: return .cutOff(refusal)
+        default: return .refused(refusal)
         }
     }
 

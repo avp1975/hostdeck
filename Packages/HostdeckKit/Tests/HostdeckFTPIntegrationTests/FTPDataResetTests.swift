@@ -102,15 +102,22 @@ struct FTPDataResetTests {
         #expect(reply == String(final.dropFirst(4)))
     }
 
-    /// `426` and `425` only say that the connection failed.
-    @Test(arguments: ["426 Connection closed; transfer aborted", "425 No data connection", "421 Timeout"])
-    func aBrokenTransferIsAnInterruption(final: String) async throws {
-        #expect(try await download(1500, final: final) == .failure(.connectionLost))
-        #expect(try await download(3000, final: final) == .failure(.connectionLost))
+    /// The file failed, not the connection to the server: a transfer goes on with the next file.
+    @Test(arguments: ["426 Connection closed; transfer aborted", "425 No data connection"])
+    func aBrokenTransferIsTheFilesFailure(final: String) async throws {
+        let refused = RemoteError.serverRefused(action: .read, path: "/f", reply: String(final.dropFirst(4)))
+        #expect(try await download(1500, final: final) == .failure(refused))
+        #expect(try await download(3000, final: final) == .failure(refused))
     }
 
+    @Test func theServerGoesDown() async throws {
+        #expect(try await download(1500, final: "421 Timeout") == .failure(.connectionLost))
+    }
+
+    private static let cutOff = RemoteError.other("The connection for the file was cut off, so the file may be incomplete.")
+
     @Test func halfAFileIsNotComplete() async throws {
-        #expect(try await download(1500, final: "226 Done") == .failure(.connectionLost))
+        #expect(try await download(1500, final: "226 Done") == .failure(Self.cutOff))
     }
 
     @Test(arguments: ["226 Done", "250 Done"]) func aWholeFileIsComplete(final: String) async throws {
@@ -119,7 +126,7 @@ struct FTPDataResetTests {
 
     /// Nothing says whether that is all of it.
     @Test func aFileOfUnknownSizeIsNotComplete() async throws {
-        #expect(try await downloadOfUnknownSize() == .failure(.connectionLost))
+        #expect(try await downloadOfUnknownSize() == .failure(Self.cutOff))
     }
 
     /// Without `SIZE` only the listing of its folder says that `/f` is a file; here it says nothing about the size.

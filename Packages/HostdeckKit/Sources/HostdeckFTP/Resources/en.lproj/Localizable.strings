@@ -6,6 +6,7 @@
 "FTP connections cannot go through a jump server." = "FTP connections cannot go through a jump server.";
 "Internal FTP error: two pending replies." = "Internal FTP error: two pending replies.";
 "Invalid port %@." = "Invalid port %@.";
+"The connection for the file was cut off, so the file may be incomplete." = "The connection for the file was cut off, so the file may be incomplete.";
 "The connection for the list of files was cut off, so the list may be incomplete." = "The connection for the list of files was cut off, so the list may be incomplete.";
 "The file %@ is already closed." = "The file %@ is already closed.";
 "The name “%@” cannot be sent over FTP: it contains a line break." = "The name “%@” cannot be sent over FTP: it contains a line break.";
