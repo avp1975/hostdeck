@@ -821,6 +821,23 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         #expect(rig.fs.bytesRead == read + big)
     }
 
+    @Test func theTotalFollowsAGrownMacFile() async {
+        let rig = Rig()
+        let job = await rig.interruptedUpload()
+        rig.local.addFile("/src/big.bin", noise(4_000_000, seed: 8), modified: Date(timeIntervalSince1970: 1_800_000_000))
+        // While it is sent, not only at the end.
+        rig.fs.freeze(after: 3_000_000, .write, "/dst/big.bin")
+        rig.restore()
+        #expect(await waitUntil { rig.fs.stuckCalls > 0 })
+        #expect(await waitUntil { job.doneBytes > 2_500_000 })
+        #expect(job.totalBytes == 4_000_000)
+        rig.fs.thaw()
+        rig.fs.failStuck()
+        await rig.finish(job)
+        #expect(job.totalBytes == 4_000_000)
+        #expect(job.doneBytes == 4_000_000)
+    }
+
     @Test func aLiveConnectionIsGivenTimeToClose() async {
         let rig = Rig()
         rig.manager.timing.closing = .milliseconds(1)
