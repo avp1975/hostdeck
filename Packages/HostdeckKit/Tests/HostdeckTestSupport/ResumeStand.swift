@@ -32,10 +32,10 @@ import Testing
     }
 
     /// `ports`: all that the server uses; `server`: reached at the relay's port. `parent`: a folder that `tester` may
-    /// write to. `connect`: see `StandFactory`.
+    /// write to. `connect`: see `StandFactory`; it also gets a folder for files of its own, which goes with the run.
     public static func run(
         ports: [Int], server: (TCPRelay) -> Server, password: String, parent: String,
-        connect: @escaping (TCPRelay) -> StandFactory, _ body: (ResumeStand) async throws -> Void
+        connect: (TCPRelay, URL) -> StandFactory, _ body: (ResumeStand) async throws -> Void
     ) async throws {
         let id = UUID().uuidString
         let folder = "\(parent)/hostdeck-\(id)"
@@ -44,7 +44,7 @@ import Testing
         var server = server(relay)
         server.initialPath = folder
         let manager = SessionManager(
-            factory: connect(relay), credentials: InMemoryCredentialStore(),
+            factory: connect(relay, temp), credentials: InMemoryCredentialStore(),
             knownHosts: KnownHostsStore(appFile: temp.appending(path: "known_hosts"), userFile: nil),
             autoReconnectDelay: .milliseconds(100),
             autoReconnectBackoff: (1...600).map { .milliseconds(100 * $0) },
@@ -276,7 +276,7 @@ import Testing
 
 private extension ResumeStand.Direction {
     var onTheWire: TCPRelay.Direction { self == .upload ? .up : .down }
-    fileprivate var target: ResumeStand.Place { self == .upload ? .server : .mac }
+    var target: ResumeStand.Place { self == .upload ? .server : .mac }
 }
 
 struct StandFailure: Error, CustomStringConvertible {

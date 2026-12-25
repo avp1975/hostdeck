@@ -12,8 +12,6 @@ import Testing
         let direct = kind.server(stand)
         // The ports for data that the stand's servers are set up with.
         let dataPorts = kind == .vsftpd ? 21100...21109 : 21110...21119
-        let certificates = CertificateTrustStore(file: FileManager.default.temporaryDirectory
-            .appending(path: "hostdeck-ftp-resume-\(UUID().uuidString)/trusted_certificates.json"))
         try await ResumeStand.run(
             ports: [direct.port] + dataPorts,
             server: { relay in
@@ -22,8 +20,9 @@ import Testing
                 return server
             },
             password: stand.password, parent: "/config/ftp/rw",
-            connect: { relay in
-                StandFactory { server, credentials, _ throws(RemoteError) in
+            connect: { relay, temp in
+                let certificates = CertificateTrustStore(file: temp.appending(path: "trusted_certificates.json"))
+                return StandFactory { server, credentials, _ throws(RemoteError) in
                     let connection = try await FTPConnection.open(
                         server: server, password: credentials.password ?? "", certificates: certificates,
                         decide: { _, _ in true }, dataPort: { relay.port(for: $0) })

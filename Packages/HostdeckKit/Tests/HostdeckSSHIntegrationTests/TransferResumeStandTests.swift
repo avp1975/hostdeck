@@ -11,7 +11,7 @@ import Testing
         try await ResumeStand.run(
             ports: [stand.port], server: { stand.server(port: $0.port(for: stand.port)) }, password: stand.password,
             parent: "/config/rw",
-            connect: { _ in
+            connect: { _, _ in
                 StandFactory { server, credentials, knownHosts throws(RemoteError) in
                     let connection = try await SSHConnection.open(server: server, credentials: credentials,
                                                                   knownHosts: knownHosts, decide: { _, _ in true })

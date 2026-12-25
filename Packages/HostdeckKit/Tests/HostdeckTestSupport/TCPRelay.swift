@@ -115,6 +115,7 @@ private final class RelaySide: ChannelInboundHandler, @unchecked Sendable {
     private let direction: TCPRelay.Direction
     /// Of the client's end, which connects the other one.
     private let serverPort: Int?
+    /// Both ends hold each other, so it is let go when this end is over.
     private var peer: RelaySide?
     private var isConnecting = false
     /// Read and not passed on yet.
@@ -153,6 +154,7 @@ private final class RelaySide: ChannelInboundHandler, @unchecked Sendable {
     func reset() {
         channel.eventLoop.execute { [self] in
             pending.removeAll()
+            peer = nil
             relay.remove(self)
             guard let options = channel as? SocketOptionProvider else { return channel.close(promise: nil) }
             options.setSoLinger(linger(l_onoff: 1, l_linger: 0)).whenComplete { _ in self.channel.close(promise: nil) }
@@ -172,6 +174,7 @@ private final class RelaySide: ChannelInboundHandler, @unchecked Sendable {
         } else if hasEnded {
             relay.remove(self)
             peer.channel.close(promise: nil)
+            self.peer = nil
         } else {
             channel.read()
         }
