@@ -494,6 +494,35 @@ struct FTPFileSystemScriptedTests {
         await scripted.stop()
     }
 
+    /// The server has sent everything and says so, but the connection for the data is lost before all of it arrived.
+    @Test(arguments: [false, true]) func aResetIsNotTheEndOfTheFile(reset: Bool) async throws {
+        let data = try await ScriptedTCPServer.start(reply: "the first half", reset: reset)
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
+            switch line {
+            case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+            case _ where line.hasPrefix("SIZE "): "213 28\r\n"
+            case _ where line.hasPrefix("RETR "): "150 Here it comes\r\n226 Done\r\n"
+            default: "500 ?\r\n"
+            }
+        })
+        for _ in 0..<5 {
+            let (fs, pool) = try await fileSystem(scripted)
+            func readAll() async throws {
+                let reader = try await fs.openRead("/home/u/a.txt")
+                while !(try await reader.read(maxLength: 1000)).isEmpty {}
+            }
+            if reset {
+                let error = await #expect(throws: RemoteError.self) { try await readAll() }
+                #expect(error == .connectionLost || error == .connectionReset)
+            } else {
+                try await readAll()
+            }
+            await pool.close()
+        }
+        await scripted.stop()
+        await data.stop()
+    }
+
     /// Renames `from` to another case or spelling of it, which the server says exists. `listed`: the names in the
     /// folder; nil: it cannot be listed. Whether the server was told to rename.
     private func renamed(_ from: String, to: String, listed: [String]?) async throws -> Bool {

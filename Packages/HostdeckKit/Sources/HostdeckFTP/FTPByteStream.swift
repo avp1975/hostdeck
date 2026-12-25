@@ -95,6 +95,8 @@ private final class NetworkByteStream: FTPByteStream {
     private struct State {
         var lastReceive: ContinuousClock.Instant?
         var tcpEOF = false
+        /// The connection failed: what came until then is not all.
+        var tcpFailed = false
         var tls: TLSSession?
         var closed = false
     }
@@ -202,22 +204,21 @@ private final class NetworkByteStream: FTPByteStream {
         }
     }
 
-    /// Bytes as they come from the socket; empty at FIN.
+    /// Bytes as they come from the socket; empty at FIN. A reset is reported as complete too, but with an error: taken
+    /// for a FIN, it would make a file that was cut off look whole when the server's `226` has already come.
     private func receiveTCP(maxLength: Int) async throws(RemoteError) -> Data {
-        if state.withLock({ $0.tcpEOF }) { return Data() }
+        let (hasEnded, hasFailed) = state.withLock { ($0.tcpEOF, $0.tcpFailed) }
+        if hasFailed { throw .connectionLost }
+        if hasEnded { return Data() }
         let result: Result<Data, RemoteError> = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 connection.receive(minimumIncompleteLength: 1, maximumLength: maxLength) { data, _, isComplete, error in
                     let data = data ?? Data()
-                    if data.isEmpty, !isComplete, error != nil {
-                        continuation.resume(returning: .failure(.connectionLost))
-                        return
-                    }
                     self.state.withLock { s in
                         if !data.isEmpty { s.lastReceive = .now }
-                        if isComplete { s.tcpEOF = true }
+                        if error != nil { s.tcpFailed = true } else if isComplete { s.tcpEOF = true }
                     }
-                    continuation.resume(returning: .success(data))
+                    continuation.resume(returning: data.isEmpty && error != nil ? .failure(.connectionLost) : .success(data))
                 }
             }
         } onCancel: {
@@ -260,7 +261,12 @@ private final class NetworkByteStream: FTPByteStream {
             case errSSLPeerAuthCompleted:
                 serverAuthenticated = true
             case errSSLWouldBlock:
-                let chunk = try await receiveTCP(maxLength: 65536)
+                let chunk: Data
+                do {
+                    chunk = try await receiveTCP(maxLength: 65536)
+                } catch {
+                    throw error == .connectionLost ? .connectionReset : error
+                }
                 state.withLock { s in s.tls?.io.append(chunk) }
             case errSSLClosedGraceful, errSSLClosedNoNotify, errSSLClosedAbort:
                 throw .connectionReset
