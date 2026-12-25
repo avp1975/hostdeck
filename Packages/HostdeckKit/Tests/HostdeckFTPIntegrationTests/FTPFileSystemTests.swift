@@ -1057,6 +1057,30 @@ struct FTPFileSystemScriptedTests {
         await data.stop()
     }
 
+    /// A server may keep the position it accepted for the next transfer: that one goes over another connection.
+    @Test func refusedRETRAfterRESTRetiresTheConnection() async throws {
+        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let refuses = Mutex(true)
+        let scripted = try await offsetServer(data) { line in
+            guard line.hasPrefix("RETR") else { return nil }
+            return refuses.withLock { first in
+                defer { first = false }
+                return first ? "550 Not now\r\n" : nil
+            }
+        }
+        let (fs, pool) = try await fileSystem(scripted)
+        await #expect(throws: RemoteError.serverRefused(action: .read, path: "/f", reply: "Not now")) {
+            _ = try await fs.openRead("/f", from: 5)
+        }
+        #expect(await pool.leasedCount == 0)
+        #expect(commands(scripted) == ["SIZE /f", "MDTM /f", "EPSV", "REST 5", "RETR /f"])
+        #expect(try await readAll(fs, "/f") == Data("56789".utf8))
+        #expect(scripted.received.filter { $0.hasPrefix("USER") }.count == 2)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
     @Test func refusedAPPE() async throws {
         let data = try await ScriptedTCPServer.start(reply: "56789")
         let scripted = try await offsetServer(data) { $0.hasPrefix("APPE") ? "550 No appending\r\n" : nil }

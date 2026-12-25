@@ -330,9 +330,10 @@ actor FTPControl {
     // MARK: Data channels
 
     /// `EPSV` (refused once → `PASV` from then on) → TCP to the data address → `REST` for an `offset` other than 0
-    /// (anything but `350` and the command is not sent: the server would start at 0) → the command → for FTPS, TLS on the
-    /// data connection resuming the control session (servers start it only after the command), same certificate
-    /// → `125`/`150`. The channel holds the connection's turn until `finish()` or `abort()`.
+    /// (anything but `350` and the command is not sent: the server would start at 0) → the command (refused after a
+    /// `350`: the connection is closed) → for FTPS, TLS on the data connection resuming the control session (servers
+    /// start it only after the command), same certificate → `125`/`150`. The channel holds the connection's turn
+    /// until `finish()` or `abort()`.
     func openData(_ verb: String, _ argument: String?, from offset: UInt64) async throws(RemoteError) -> FTPDataChannel {
         let commandLine = try encodedLine(verb, argument)
         let action = Self.action(for: verb)
@@ -388,6 +389,9 @@ actor FTPControl {
             await data.close()
             _ = await tls?.value
             if first.code == 421 { fail(.connectionLost) }
+            // Some servers keep the accepted position for the next transfer, which would then start in the middle of
+            // another file: nobody gets this connection any more.
+            if offset > 0 { await close() }
             // An empty folder listed without a data transfer.
             if (first.code == 226 || first.code == 250), Self.listingVerbs.contains(verb.uppercased()) {
                 return FTPDataChannel(completed: first, control: self, host: host)

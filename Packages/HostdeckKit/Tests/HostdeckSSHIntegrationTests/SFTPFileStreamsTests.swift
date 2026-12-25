@@ -194,8 +194,7 @@ final class SFTPFileStreamsTests {
             await lost.close()
             await #expect(throws: RemoteError.self) { try await upload.value }
             let confirmed = try #require(await writer.confirmedOffset)
-            print("continuesAfterALostConnection: \(confirmed) bytes confirmed")
-            #expect(confirmed >= 2 << 20 && confirmed < UInt64(data.count))
+            #expect(confirmed >= 2 << 20 && confirmed < UInt64(data.count), "\(confirmed) bytes confirmed")
             #expect(try await fs.stat(path).size ?? 0 >= confirmed)
             // A plain Bool: on a mismatch the test would look for the difference of two long files, for minutes.
             let kept = try await readAll(fs, path).prefix(Int(confirmed)) == data.prefix(Int(confirmed))

@@ -528,8 +528,9 @@ final class FTPFileSystem: RemoteFileSystem {
         error == .connectionLost || error == .timeout || error == .cancelled
     }
 
-    /// While a file is being opened: a cancel comes only before `RETR`/`STOR` was sent (`FTPControl` does not cut
-    /// a command short once it is sent), so it leaves the connection as it was.
+    /// While a file is being opened: a cancel comes only before `RETR`, `STOR` or `APPE` was sent, and before the
+    /// `REST` that goes ahead of a `RETR` (`FTPControl` does not cut commands short once the first is sent), so it
+    /// leaves the connection as it was.
     private static func breaksOpening(_ error: RemoteError) -> Bool {
         error == .connectionLost || error == .timeout
     }
