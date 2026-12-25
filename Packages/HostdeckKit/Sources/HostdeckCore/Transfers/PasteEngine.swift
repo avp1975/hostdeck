@@ -29,7 +29,8 @@ struct PasteTurns: Sendable {
     let server: UUID
 }
 
-/// Something a paste left in the target folder under a name of its own (`.hostdeck-<UUID>`).
+/// Something a job left on the server: a paste under a name of its own in the target folder
+/// (`.hostdeck-<UUID>`), an upload that was stopped under the file's own name.
 struct PasteLeftover: Sendable {
     enum Kind: Sendable {
         /// A copy that is not wanted (any more). Its script may still run on the server, after a lost
@@ -41,6 +42,10 @@ struct PasteLeftover: Sendable {
         case setAside(original: String, new: RemoteItem, source: String)
         /// The old file of a replacement that is done.
         case replaced
+        /// The beginning of a new file. Somebody else may have written to it since: it is only removed while its
+        /// size is one that the upload can have left, at least what the server confirmed and at most what was sent.
+        /// `name`: the path inside the job.
+        case upload(name: String, confirmed: UInt64, sent: UInt64)
     }
 
     let id = UUID()
@@ -54,7 +59,15 @@ struct PasteLeftover: Sendable {
 
     /// What a report about it is filed under.
     var name: String {
-        if case .setAside(let original, _, _) = kind { RemotePath.lastName(original) } else { RemotePath.lastName(path) }
+        switch kind {
+        case .setAside(let original, _, _): RemotePath.lastName(original)
+        case .upload(let name, _, _): name
+        case .unfinished, .replaced: RemotePath.lastName(path)
+        }
+    }
+
+    var isUpload: Bool {
+        if case .upload = kind { true } else { false }
     }
 
     /// Does nothing when it is gone already. Returns what the person must know, if anything.
@@ -86,6 +99,11 @@ struct PasteLeftover: Sendable {
             return try await keepVisibly(original, on: fs)
         case .replaced:
             if try await fs.itemIfThere(path) != nil { try await fs.remove(path) }
+            return nil
+        case .upload(_, let confirmed, let sent):
+            guard let item = try await fs.itemIfThere(path), item.kind == .file, let size = item.size,
+                  size >= confirmed, size <= sent else { return nil }
+            try await fs.remove(path)
             return nil
         }
     }

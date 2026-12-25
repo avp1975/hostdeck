@@ -52,6 +52,7 @@ final class FakeConnectionFactory: ConnectionFactory {
         var signIn: SignIn?
         var signInNeededAnswer = false
         var savedPasswordsRefused: Set<UUID> = []
+        var transferFS: FakeFileSystem?
     }
 
     let fileSystem: FakeFileSystem
@@ -82,6 +83,12 @@ final class FakeConnectionFactory: ConnectionFactory {
     var hostKeyPrompt: (HostKeyCheck, HostKey)? {
         get { state.withLock { $0.hostKeyPrompt } }
         set { state.withLock { $0.hostKeyPrompt = newValue } }
+    }
+
+    /// The `transferFS` of connections created after it is set.
+    var transferFS: FakeFileSystem? {
+        get { state.withLock { $0.transferFS } }
+        set { state.withLock { $0.transferFS = newValue } }
     }
 
     /// Applied to connections created after it is set.
@@ -152,6 +159,7 @@ final class FakeConnectionFactory: ConnectionFactory {
                                             signInNeededAnswer: neededAnswer, savedPasswordsRefused: refused)
             connection.shellFailure = state.withLock { $0.shellFailure }
             connection.commandOutput = state.withLock { $0.loginShell.map { .success($0) } }
+            if let fs = transferFS { connection.transferFS = fs }
             state.withLock { $0.connections.append(connection) }
             return connection
         }
@@ -601,6 +609,15 @@ final class FakeFileSystem: RemoteFileSystem {
         var ignoresCase = false
         var renameOverwrites = false
         var losesAnswers: Set<String> = []
+        var losesOpening: Set<String> = []
+        var losesClosing: Set<String> = []
+        var isFrozen = false
+        var freezeAfter: [String: Int] = [:]
+        /// Those that a frozen connection holds up.
+        var stuck: [CheckedContinuation<Void, Never>] = []
+        var bytesWritten = 0
+        var bytesRead = 0
+        var refusesOffsets = false
         var listings: PathMap<[RemoteItem]> = ["/home/tester": []]
         var realpaths: PathMap<String> = [:]
         var delays: [String: Duration] = [:]
@@ -682,6 +699,65 @@ final class FakeFileSystem: RemoteFileSystem {
     /// The next rename of `path` is done, but the connection goes before the answer comes.
     func loseAnswer(ofRenaming path: String) {
         state.withLock { _ = $0.losesAnswers.insert(path) }
+    }
+
+    /// The next `openWrite` of `path` is done, but the connection goes before the answer comes.
+    func loseAnswer(ofOpening path: String) { state.withLock { _ = $0.losesOpening.insert(path) } }
+    /// The same for the next `close()` of a writer of `path`.
+    func loseAnswer(ofClosing path: String) { state.withLock { _ = $0.losesClosing.insert(path) } }
+    fileprivate func losesClosing(_ path: String) -> Bool { state.withLock { $0.losesClosing.remove(path) != nil } }
+
+    /// The connection stops answering: calls and streams in use hang, cancelled or not, until `failStuck`.
+    func freeze() { state.withLock { $0.isFrozen = true } }
+    /// Freezes once `bytes` bytes of `path` have been read or written by one stream (once).
+    func freeze(after bytes: Int, _ op: Op, _ path: String) {
+        state.withLock { $0.freezeAfter[Self.key(op, path)] = bytes }
+    }
+    /// How many of `count` bytes a stream still gets through before that.
+    fileprivate func roomBeforeFreeze(_ op: Op, _ path: String, done: Int, _ count: Int) -> Int {
+        state.withLock { s in
+            guard let limit = s.freezeAfter[Self.key(op, path)], done + count > limit else { return count }
+            if done >= limit {
+                s.freezeAfter[Self.key(op, path)] = nil
+                s.isFrozen = true
+            }
+            return max(0, limit - done)
+        }
+    }
+
+    /// New calls are answered again; those that hang go on hanging.
+    func thaw() { state.withLock { $0.isFrozen = false } }
+    var stuckCalls: Int { state.withLock { $0.stuck.count } }
+    /// What hangs ends with `.connectionLost`.
+    func failStuck() {
+        let stuck = state.withLock { s in
+            defer { s.stuck = [] }
+            return s.stuck
+        }
+        for call in stuck { call.resume() }
+    }
+
+    fileprivate func waitIfFrozen() async throws(RemoteError) {
+        var hung = false
+        await withCheckedContinuation { continuation in
+            hung = state.withLock { s in
+                if s.isFrozen { s.stuck.append(continuation) }
+                return s.isFrozen
+            }
+            if !hung { continuation.resume() }
+        }
+        if hung { throw .connectionLost }
+    }
+
+    /// Everything that streams have written and read.
+    var bytesWritten: Int { state.withLock { $0.bytesWritten } }
+    var bytesRead: Int { state.withLock { $0.bytesRead } }
+    fileprivate func noteRead(_ count: Int) { state.withLock { $0.bytesRead += count } }
+
+    /// Opening a file at an offset other than 0 is refused.
+    var refusesOffsets: Bool {
+        get { state.withLock { $0.refusesOffsets } }
+        set { state.withLock { $0.refusesOffsets = newValue } }
     }
 
     /// Changes what is listed at `path`.
@@ -781,6 +857,7 @@ final class FakeFileSystem: RemoteFileSystem {
                     s.disconnected)
         }
         if dead { throw .connectionLost }
+        try await waitIfFrozen()
         if stubborn, let delay {
             await Task.detached { try? await Task.sleep(for: delay) }.value
         } else {
@@ -1038,6 +1115,7 @@ final class FakeFileSystem: RemoteFileSystem {
     func openRead(_ path: String, from offset: UInt64) async throws(RemoteError) -> RemoteFileReader {
         try await begin(.read, path, delays: false)
         try await fakeDelay(state.withLock { $0.openDelays[path] })
+        if offset > 0, refusesOffsets { throw .serverRefused(action: .read, path: path, reply: "No offsets") }
         let data = try state.withLock { s throws(RemoteError) -> Data in
             switch Self.existing(s, path) {
             case .missing: throw .notFound(path: path)
@@ -1067,6 +1145,10 @@ final class FakeFileSystem: RemoteFileSystem {
             s.contents[path] = Data()
             let requested = permissions ?? Permissions(mode: 0o644)
             Self.upsertFile(&s, path, size: 0, permissions: exists ? nil : Permissions(mode: requested.mode & ~s.umask))
+            if s.losesOpening.remove(path) != nil {
+                s.openWriters -= 1
+                throw .connectionLost
+            }
         }
         return FakeFileWriter(fs: self, path: path)
     }
@@ -1074,6 +1156,7 @@ final class FakeFileSystem: RemoteFileSystem {
     /// Like `openWrite`, over an existing file from `offset` on. Logs `"write <path>"` too.
     func openWrite(_ path: String, continuingAt offset: UInt64) async throws(RemoteError) -> RemoteFileWriter {
         try await begin(.write, path, delays: false)
+        if refusesOffsets { throw .serverRefused(action: .write, path: path, reply: "No offsets") }
         try await fakeDelay(state.withLock { $0.openDelays[path] })
         try state.withLock { s throws(RemoteError) in
             switch Self.existing(s, path) {
@@ -1138,6 +1221,7 @@ final class FakeFileSystem: RemoteFileSystem {
                 try await fakeDelay(min(left, .milliseconds(20)))
             }
         }
+        try await waitIfFrozen()
         if Task.isCancelled { throw .cancelled }
     }
 
@@ -1153,6 +1237,7 @@ final class FakeFileSystem: RemoteFileSystem {
             let start = min(position, content.count)
             content.replaceSubrange(start..<min(start + data.count, content.count), with: data)
             s.contents[path] = content
+            s.bytesWritten += data.count
             Self.upsertFile(&s, path, size: s.contents[path]?.count ?? 0, permissions: nil)
         }
     }
@@ -1187,6 +1272,9 @@ final class FakeFileReader: RemoteFileReader {
     func read(maxLength: Int) async throws(RemoteError) -> Data {
         precondition(maxLength > 0)
         if let failure = state.withLock({ $0.failure }) { throw failure }
+        var maxLength = maxLength
+        let room = fs.roomBeforeFreeze(.read, path, done: state.withLock { $0.offset } - start, maxLength)
+        if room > 0 { maxLength = room }
         do {
             try await fs.chunkDelay(.read, path)
         } catch {
@@ -1204,11 +1292,15 @@ final class FakeFileReader: RemoteFileReader {
             }
             let end = min(s.offset + maxLength, data.count, limit.map { start + $0 } ?? .max)
             defer { s.offset = end }
+            fs.noteRead(end - s.offset)
             return data.subdata(in: s.offset..<end)
         }
     }
 
-    func close() async { markClosed() }
+    func close() async {
+        try? await fs.waitIfFrozen()
+        markClosed()
+    }
 
     /// Counts the reader as closed in the fake once (an error closes it like the real stream).
     private func markClosed() {
@@ -1244,6 +1336,11 @@ final class FakeFileWriter: RemoteFileWriter {
     var isClosed: Bool { state.withLock { $0.closed } }
 
     func write(_ data: Data) async throws(RemoteError) {
+        let room = fs.roomBeforeFreeze(.write, path, done: state.withLock { $0.written }, data.count)
+        if room > 0, room < data.count {
+            try await write(data.prefix(room))
+            return try await write(Data(data.dropFirst(room)))
+        }
         if let failure = state.withLock({ $0.failure }) { throw failure }
         do {
             try await fs.chunkDelay(.write, path)
@@ -1268,6 +1365,8 @@ final class FakeFileWriter: RemoteFileWriter {
     }
 
     func close() async throws(RemoteError) {
+        try? await fs.waitIfFrozen()
+        if fs.losesClosing(path) { state.withLock { $0.failure = .connectionLost } }
         markClosed()
         if let failure = state.withLock({ $0.failure }) { throw failure }
     }

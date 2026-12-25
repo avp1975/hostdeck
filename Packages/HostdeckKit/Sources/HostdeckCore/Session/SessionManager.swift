@@ -226,7 +226,7 @@ public final class SessionManager {
     enum OpenOutcome {
         /// `secrets`: the secret each server of the chain signed in with, without the passwords
         /// that a typed one had to replace.
-        case opened(RemoteConnection, secrets: [CredentialKey: String])
+        case opened(RemoteConnection, secrets: [CredentialKey: String], route: ServerRoute)
         case cancelled
         /// `rejected`: the servers given as rejected, brought up to date: those whose last secret
         /// was refused as wrong. `refused`: the servers of the chain that refused a secret as wrong
@@ -392,7 +392,7 @@ public final class SessionManager {
                     secrets[key] = secret
                     if link.remember { try? self.credentials.setSecret(secret, for: key) }
                 }
-                return .opened(connection, secrets: secrets)
+                return .opened(connection, secrets: secrets, route: ServerRoute(to: server, via: jumps))
             } catch {
                 // The server that failed: the jump server the error names, else the target.
                 var index = target

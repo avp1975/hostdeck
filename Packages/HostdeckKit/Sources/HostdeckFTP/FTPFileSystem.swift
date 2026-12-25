@@ -174,6 +174,8 @@ final class FTPFileSystem: RemoteFileSystem {
 
     /// `.createNew` is a `stat` before `STOR`.
     var createsExclusively: Bool { false }
+    /// `APPE`; how much of an upload has arrived is only known from the size.
+    var onlyAppends: Bool { true }
 
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
         try Self.requireAbsolute(path)

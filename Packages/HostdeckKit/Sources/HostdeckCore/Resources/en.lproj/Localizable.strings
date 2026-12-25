@@ -56,6 +56,10 @@
 "The file is larger than 5 MB — view only." = "The file is larger than 5 MB — view only.";
 "The file keeps changing — save it in the editor again." = "The file keeps changing — save it in the editor again.";
 "The file on the server was written partially: %@" = "The file on the server was written partially: %@";
+"The file on the server changed while the connection was lost." = "The file on the server changed while the connection was lost.";
+"Started over: the file on the server changed" = "Started over: the file on the server changed";
+"Started over: the file on this Mac changed" = "Started over: the file on this Mac changed";
+"Started over: the server cannot continue a file" = "Started over: the server cannot continue a file";
 "The folder %@ is not available — showing %@." = "The folder %@ is not available — showing %@.";
 "The folder name contains control characters — open it manually." = "The folder name contains control characters — open it manually.";
 "The jump server of “%@” no longer exists. Choose another one in the server settings." = "The jump server of “%@” no longer exists. Choose another one in the server settings.";

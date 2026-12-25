@@ -245,22 +245,30 @@ public protocol RemoteFileWriter: AnyObject, Sendable {
     func close() async throws(RemoteError)
 }
 
+/// The part of a file system that shows folders and makes them.
+public protocol RemoteFolders: AnyObject, Sendable {
+    /// `openWrite(.createNew)` never writes over a file, even one that appears at that moment.
+    /// true unless the file system says otherwise.
+    var createsExclusively: Bool { get }
+    func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
+    func stat(_ path: String) async throws(RemoteError) -> RemoteItem
+    func mkdir(_ path: String) async throws(RemoteError)
+}
+
 /// Every path argument is absolute; an implementation refuses other paths (it never resolves
 /// them against its own working directory).
-public protocol RemoteFileSystem: AnyObject, Sendable {
+public protocol RemoteFileSystem: RemoteFolders {
     var user: String { get }
     /// Many files can be open at once at no cost (their requests share one connection), so
     /// transfers open small files many at a time. false unless the file system says otherwise.
     var opensManySmallFiles: Bool { get }
-    /// `openWrite(.createNew)` never writes over a file, even one that appears at that moment.
-    /// true unless the file system says otherwise.
-    var createsExclusively: Bool { get }
+    /// `openWrite(_:continuingAt:)` only adds to the end of the file, and a writer confirms nothing on the way.
+    /// The server may go on storing what it had received after a connection is lost, so the end can still move.
+    /// false unless the file system says otherwise.
+    var onlyAppends: Bool { get }
     func home() async throws(RemoteError) -> String
-    func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
-    func stat(_ path: String) async throws(RemoteError) -> RemoteItem
     /// The canonical form of an absolute path (symlinks resolved); `.notFound` if it is missing.
     func realpath(_ path: String) async throws(RemoteError) -> String
-    func mkdir(_ path: String) async throws(RemoteError)
     /// `.cancelled` is thrown only before the server was asked to rename; from then on its answer is
     /// waited for.
     func rename(_ from: String, to: String) async throws(RemoteError)
@@ -300,6 +308,7 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
 extension RemoteFileSystem {
     public var opensManySmallFiles: Bool { false }
     public var createsExclusively: Bool { true }
+    public var onlyAppends: Bool { false }
 
     public func openToCopy(_ source: String, to copy: String,
                            permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter) {

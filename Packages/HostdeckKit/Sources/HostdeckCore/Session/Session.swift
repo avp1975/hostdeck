@@ -174,8 +174,7 @@ public final class Session: Identifiable {
     var sudoPassword: String?
 
     /// Uploads and downloads of this tab. They run on the current connection's transfer file
-    /// system (looked up for every job, so reconnects are followed); a drop fails the running
-    /// jobs («Connection lost»), closing the tab cancels them.
+    /// system; after a drop they wait for the next connection and go on, closing the tab cancels them.
     @ObservationIgnored public let transfers: TransferManager
 
     /// Files opened in other apps («Open With…»), by remote path. Kept while the tab is open (a
@@ -324,7 +323,7 @@ public final class Session: Identifiable {
         }, cleanupFileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
             guard let session = owner.session else { throw .connectionLost }
             return try await session.cleanupFileSystem()
-        }, local: manager.localFileSystem)
+        }, local: manager.localFileSystem, isConnected: false)
         // Not over FTP: there every request may have to wait for one of the few connections, and a turn
         // must not be held meanwhile.
         if server.proto == .sftp { transfers.pasteTurns = PasteTurns(turns: manager.fileWriteTurns, server: server.id) }
@@ -660,11 +659,12 @@ public final class Session: Identifiable {
                 self.setSignInProgress(isAwaiting: isAwaiting, message: message)
             })
         guard current == attempt, !isClosed else {
-            if case .opened(let connection, _) = opened { await connection.close() }
+            if case .opened(let connection, _, _) = opened { await connection.close() }
             return .superseded
         }
 
         let connection: RemoteConnection
+        let route: ServerRoute
         switch opened {
         case .cancelled:
             serverMessage = previousMessage
@@ -676,7 +676,8 @@ public final class Session: Identifiable {
             rejectedSecrets = rejected
             attemptFailed(error, interactive: interactive)
             return .failed(error)
-        case .opened(let c, let secrets):
+        case .opened(let c, let secrets, let r):
+            route = r
             serverMessage = nil
             connection = c
             rememberedSecrets = secrets
@@ -709,7 +710,7 @@ public final class Session: Identifiable {
         state = .connected
         startKeepAlive(connection, connectionID: id)
         startForwards()
-        transfers.connectionRestored()
+        transfers.connectionRestored(to: route)
         for edit in editSessions.values { edit.connectionRestored() }
         // Connected again: the panel no longer says the connection is lost. A reopened shell
         // (below) clears the notice once it is installed.
@@ -969,7 +970,7 @@ public final class Session: Identifiable {
         stopLoading()
         // The transfers are told to stop first: a write below may wait for a connection that one of
         // them holds. They remove their partial files from here on, while the connection is still open.
-        transfers.cancelAll()
+        transfers.close()
         // A copy's upload that is running ends (never cut off), on the open connection, unless that
         // connection turns out to be dead.
         isFinishingWrites = true

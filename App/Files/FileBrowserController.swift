@@ -639,7 +639,7 @@ final class FileBrowserController {
         switch job.state {
         case .failed: true
         case .finished: !job.errors.isEmpty  // rule-based skips ("Skipped: …") are informational
-        case .preparing, .running, .cancelled: false
+        case .preparing, .running, .waiting, .cancelled: false
         }
     }
 

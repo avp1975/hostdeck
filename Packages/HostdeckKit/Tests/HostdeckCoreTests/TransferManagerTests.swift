@@ -414,6 +414,7 @@ final class ConflictScript {
         #expect(!local.exists("/dl/other/files/c.txt.hostdeck-download"))
     }
 
+    /// The tab counts as connected all the time, but nothing gets through any more.
     @Test func connectionLostStopsJob() async throws {
         let fs = FakeFileSystem()
         fs.setListing("/dst", [])
@@ -421,6 +422,7 @@ final class ConflictScript {
         for name in ["a", "b", "c", "d", "e"] { local.addFile("/src/\(name).bin", bytes(100_000)) }
         fs.setDropAfter(.write, "/dst/c.bin", bytes: 1000)
         let manager = makeTransfers(fs, local, parallel: 1)
+        manager.timing.sleep = { _ in }
         let job = manager.upload(["a", "b", "c", "d", "e"].map { fileURL("/src/\($0).bin") }, to: "/dst")
         #expect(await waitDone(job))
         #expect(job.state == .failed("Connection lost"))
@@ -434,6 +436,7 @@ final class ConflictScript {
         let offline = TransferManager(fileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
             throw .connectionLost
         }, local: local)
+        offline.timing.sleep = { _ in }
         let job2 = offline.upload([fileURL("/src/a.bin")], to: "/dst")
         #expect(await waitDone(job2))
         #expect(job2.state == .failed("Connection lost"))
@@ -710,7 +713,7 @@ final class ConflictScript {
         #expect(newFS.content(at: "/a/f.txt") == Data("f".utf8))
     }
 
-    @Test func sessionDropFailsRunningJobAndCloseCancels() async throws {
+    @Test func sessionDropLetsRunningJobWaitAndCloseCancels() async throws {
         /// A transfer file system of its own per connection (it goes dead when the connection
         /// closes or drops), writing slowly.
         func slowTransferFS() -> FakeFileSystem {
@@ -732,16 +735,26 @@ final class ConflictScript {
 
         let job = session.transfers.upload([fileURL("/src/big.bin")], to: "/a")
         #expect(await waitUntil { job.doneBytes > 0 })
+        // The same server after the reconnect: it has what arrived.
+        let secondFS = slowTransferFS()
+        factory.transferFS = secondFS
         factory.lastConnection?.simulateDisconnect()
-        #expect(await waitDone(job))
-        #expect(job.state == .failed("Connection lost"))
-        // The connection is gone: the partial new file could not be removed, and says so.
-        #expect(job.failures.map(\.message) == ["The file on the server was written partially: /a/big.bin"])
+        #expect(await waitUntil { job.state == .waiting })
+        #expect(await waitUntil { firstFS.openWriters == 0 })
+        secondFS.setContent(firstFS.content(at: "/a/big.bin"), at: "/a/big.bin")
+        let arrived = secondFS.content(at: "/a/big.bin")?.count ?? 0
 
         await session.reconnect()
         try #require(session.state == .connected)
-        let secondFS = slowTransferFS()
-        factory.lastConnection?.transferFS = secondFS
+        #expect(await waitDone(job))
+        #expect(job.state == .finished)
+        #expect(job.failures.isEmpty)
+        #expect(job.notice == nil)
+        #expect(secondFS.content(at: "/a/big.bin") == bytes(4 << 20))
+        #expect(secondFS.bytesWritten == (4 << 20) - arrived)
+
+        secondFS.vanish("/a/big.bin")
+        secondFS.clearCalls()
         let second = session.transfers.upload([fileURL("/src/big.bin")], to: "/a")
         #expect(await waitUntil { second.doneBytes > 0 })
         // Closing the tab waits for the cleanup before it closes the connection.
@@ -868,6 +881,7 @@ final class ConflictScript {
 
         // The connection drops while opening a new file: no «written partially».
         fs.setError(.write, "/dst/y.bin", .connectionLost)
+        manager.timing.sleep = { _ in }
         let lost = manager.upload([fileURL("/src/y.bin")], to: "/dst")
         #expect(await waitDone(lost))
         #expect(lost.state == .failed("Connection lost"))
@@ -1164,7 +1178,7 @@ final class ConflictScript {
     }
 
     @Test func cancelDuringARetryFreesEverySlot() async throws {
-        let (fs, local) = manyFiles(20)
+        let (fs, local) = manyFiles(20, delay: .seconds(30))  // whichever files get the two handles keep them
         fs.openLimit = 2
         for i in 0..<2 { addRemoteFile(fs, "a\(i).bin", 300_000, .seconds(30)) }
         let paths = LocalPathRegistry()

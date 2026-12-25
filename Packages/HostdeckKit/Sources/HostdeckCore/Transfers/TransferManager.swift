@@ -16,8 +16,12 @@ import Synchronization
 /// on error or cancel) and replace with `.overwrite` (never delete + create; an interrupted
 /// replacement is reported as «The file on the server was written partially: <path>»). Downloads write
 /// `<name>.hostdeck-download` next to the destination and rename it when complete (the temporary
-/// file is removed on error or cancel). An error in one file does not stop the others;
-/// `.connectionLost` stops the job (`.failed("Connection lost")`).
+/// file is removed on error or cancel). An error in one file does not stop the others.
+///
+/// When the connection is lost, uploads and downloads wait (`.waiting`) and go on over the tab's next one: files
+/// that are done stay done, a file that was under way goes on where it stopped (`FileTransfer`). A job ends as
+/// `.failed("Connection lost")` when several attempts in a row bring nothing, and when the tab is connected to
+/// another server. Pastes end so at once.
 @MainActor @Observable
 public final class TransferManager {
     /// Active and finished jobs of this session, oldest first.
@@ -34,7 +38,18 @@ public final class TransferManager {
         get { slots.limit }
         set { slots.setLimit(newValue) }
     }
+    /// The connection, for uploads and downloads.
+    @ObservationIgnored private let link: TransferLink
+    /// For pastes, which ask once.
     @ObservationIgnored private let fileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
+    /// The server of the last connection.
+    @ObservationIgnored private var route: ServerRoute?
+    @ObservationIgnored private let uploadPaths = UploadPaths()
+    /// The pauses of interrupted uploads and downloads.
+    @ObservationIgnored var timing: TransferTiming {
+        get { link.timing }
+        set { link.timing = newValue }
+    }
     /// For the removal of what pastes left: also while the tab is closing, when no job may start.
     @ObservationIgnored private let cleanupFileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
     /// The turns that pastes take at the server's files; nil: none (see `PasteEngine.turns`).
@@ -44,7 +59,7 @@ public final class TransferManager {
     @ObservationIgnored private let localPaths: LocalPathRegistry
     /// Held while a paste opens a file to read and one to write (`RemoteFileSystem.openToCopy`).
     @ObservationIgnored private let pairOpening = TransferSlots(1, small: 1)
-    /// What pastes left on the server; kept until it could be removed.
+    /// What pastes and stopped uploads left on the server; kept until it could be removed.
     @ObservationIgnored private(set) var leftovers: [PasteLeftover] = []
     @ObservationIgnored private var cleaning: Task<Void, Never>?
     @ObservationIgnored private var cleansAgain = false
@@ -55,29 +70,31 @@ public final class TransferManager {
 
     static var connectionLostMessage: String { loc("Connection lost") }
 
-    /// `fileSystem` is asked once per job (it must give the current connection's transfer
+    /// `fileSystem` is asked at least once per connection (it must give the current connection's transfer
     /// file system, `.connectionLost` while there is none). `cleanupFileSystem`: the same for removing
-    /// what pastes left, as long as there is a connection; nil: `fileSystem`.
+    /// what was left on the server, as long as there is a connection; nil: `fileSystem`. `isConnected`: false when
+    /// there is no connection yet; `connectionRestored` tells about the first one, too.
     public convenience init(fileSystem: @escaping @MainActor () async throws(RemoteError) -> RemoteFileSystem,
                             cleanupFileSystem: (@MainActor () async throws(RemoteError) -> RemoteFileSystem)? = nil,
-                            local: LocalFileSystem, maxParallelFiles: Int = 3) {
+                            local: LocalFileSystem, maxParallelFiles: Int = 3, isConnected: Bool = true) {
         self.init(fileSystem: fileSystem, cleanupFileSystem: cleanupFileSystem, local: local,
-                  maxParallelFiles: maxParallelFiles, localPaths: .shared)
+                  maxParallelFiles: maxParallelFiles, localPaths: .shared, isConnected: isConnected)
     }
 
     /// `localPaths`: the local files being written; shared by every manager of the app (tests
     /// with an in-memory disk use their own).
     init(fileSystem: @escaping @MainActor () async throws(RemoteError) -> RemoteFileSystem,
          cleanupFileSystem: (@MainActor () async throws(RemoteError) -> RemoteFileSystem)? = nil,
-         local: LocalFileSystem, maxParallelFiles: Int, localPaths: LocalPathRegistry) {
+         local: LocalFileSystem, maxParallelFiles: Int, localPaths: LocalPathRegistry, isConnected: Bool = true) {
         self.fileSystem = fileSystem
+        link = TransferLink(isUp: isConnected, fileSystem: fileSystem)
         self.cleanupFileSystem = cleanupFileSystem ?? fileSystem
         self.local = local
         self.slots = TransferSlots(maxParallelFiles, small: TransferEngine.smallFilesAtOnce)
         self.localPaths = localPaths
     }
 
-    /// Jobs still preparing or running.
+    /// Jobs still preparing, running or waiting for the connection.
     public var activeCount: Int { jobs.count { $0.isActive } }
 
     /// Bytes done over bytes planned for the active uploads and downloads; nil when none is active.
@@ -122,13 +139,43 @@ public final class TransferManager {
         }
     }
 
-    /// The session lost its connection: every active job stops as `.failed("Connection lost")`.
+    /// The session lost its connection: uploads and downloads wait for the next one, pastes end as
+    /// `.failed("Connection lost")`.
     func connectionLost() {
-        for job in jobs { job.stop(.connectionLost) }
+        for job in jobs {
+            if job.direction.isPaste { job.stop(.connectionLost) } else { job.connectionLost() }
+        }
+        link.lost()
     }
 
-    /// The session is connected again: what a paste left behind when the connection went is removed.
-    func connectionRestored() { removeLeftovers() }
+    /// The session is connected (again): what waited for that goes on, and what was left behind on the server is
+    /// removed. `route`: where the connection goes. If that is another server than before, nothing goes on there.
+    func connectionRestored(to route: ServerRoute? = nil) {
+        let isSame = route == nil || self.route == nil || route == self.route
+        if let route { self.route = route }
+        if !isSame {
+            // Stopped before the link has the new connection, so none of them gets it.
+            for job in jobs where !job.direction.isPaste { job.stop(.connectionLost) }
+            leftovers.removeAll(where: \.isUpload)
+        }
+        link.restored(sameServer: isSame)
+        for job in jobs { job.connectionRestored() }
+        removeLeftovers()
+    }
+
+    /// The tab closes: every job ends, and none starts any more.
+    func close() {
+        // In this order: what waits for a connection ends as cancelled.
+        cancelAll()
+        link.close()
+    }
+
+    /// Takes over what an upload over connection number `connection` left on the server.
+    private func leave(_ leftover: PasteLeftover, _ connection: Int) {
+        guard link.isSameServer(as: connection) else { return }
+        leftovers.append(leftover)
+        removeLeftovers()
+    }
 
     private func removeLeftovers() {
         guard !leftovers.isEmpty else { return }
@@ -149,12 +196,23 @@ public final class TransferManager {
     private func isCleared(_ leftover: PasteLeftover) async -> Bool {
         for attempt in 0..<5 {
             if attempt > 0 { try? await Task.sleep(for: leftoverPause) }
+            if leftover.isUpload {
+                // Another server by now, or another upload has written there.
+                guard leftovers.contains(where: { $0.id == leftover.id }), uploadPaths.beginRemoval(leftover.path)
+                else { return true }
+            }
+            defer { if leftover.isUpload { uploadPaths.endRemoval(leftover.path) } }
             do throws(RemoteError) {
                 if let text = try await leftover.clear(on: try await cleanupFileSystem()) { leftover.job.report(leftover.name, text) }
                 return true
             } catch .connectionLost {
                 return false
             } catch {}
+        }
+        if leftover.isUpload {
+            // The server does not let go of it; the user should know what is there.
+            leftover.job.report(leftover.name, FileTransfer.partialMessage(leftover.path))
+            return true
         }
         return false
     }
@@ -221,7 +279,7 @@ public final class TransferManager {
             }
         case .failed(let message):
             throw message == Self.connectionLostMessage ? .connectionLost : .other(message)
-        case .cancelled, .preparing, .running:
+        case .cancelled, .preparing, .running, .waiting:
             throw .cancelled
         }
     }
@@ -249,34 +307,38 @@ public final class TransferManager {
                 self.leftovers.append(leftover)
                 self.removeLeftovers()
             })
-        start(job) { fs in await engine.run(fs: fs) }
+        let provider = fileSystem
+        start(job) { @MainActor in
+            do throws(RemoteError) {
+                return await engine.run(fs: try await provider())
+            } catch .connectionLost {
+                return .connectionLost
+            } catch {
+                return Task.isCancelled ? .cancelled : .failed(error.userMessage)
+            }
+        }
         return job
     }
 
     private func start(_ job: TransferJob, _ work: TransferEngine.Work) {
+        let link = link
         let engine = TransferEngine(
-            work: work, job: job, local: local, localPaths: localPaths, slots: slots,
+            work: work, job: job, local: local, localPaths: localPaths, slots: slots, link: link, uploadPaths: uploadPaths,
+            // Not weak, as for pastes.
+            leave: { leftover, connection in self.leave(leftover, connection) },
             ask: { [weak self] question in await self?.ask(question) ?? nil })
-        start(job) { fs in await engine.run(fs: fs) }
+        // Only what has begun waits for a connection.
+        let isOpen = link.isOpen
+        start(job) { isOpen ? await engine.run() : .connectionLost }
     }
 
-    private func start(_ job: TransferJob,
-                       _ run: @escaping @Sendable (RemoteFileSystem) async -> TransferEngine.Outcome) {
+    private func start(_ job: TransferJob, _ run: @escaping @Sendable () async -> TransferEngine.Outcome) {
         // What an earlier job learned about the server may no longer hold.
         if activeCount == 0 { slots.restoreSmallLimit(evenConfirmed: true) }
         jobs.append(job)
         job.startTicker()
-        let provider = fileSystem
         job.task = Task { @MainActor in
-            let outcome: TransferEngine.Outcome
-            do throws(RemoteError) {
-                let fs = try await provider()
-                outcome = await run(fs)
-            } catch .connectionLost {
-                outcome = .connectionLost
-            } catch {
-                outcome = Task.isCancelled ? .cancelled : .failed(error.userMessage)
-            }
+            let outcome = await run()
             switch job.progress.stop ?? (Task.isCancelled ? .cancelled : nil) {
             case .connectionLost?: job.finish(.failed(Self.connectionLostMessage))
             case .cancelled?: job.finish(outcome == .connectionLost ? .failed(Self.connectionLostMessage) : .cancelled)
@@ -334,12 +396,23 @@ struct TransferEngine: Sendable {
     let local: LocalFileSystem
     let localPaths: LocalPathRegistry
     let slots: TransferSlots
+    let link: TransferLink
+    let uploadPaths: UploadPaths
+    let leave: @MainActor @Sendable (PasteLeftover, _ connection: Int) -> Void
     let ask: @Sendable (ConflictQuestion) async -> ConflictAnswer?
 
     var progress: TransferProgress { job.progress }
 
     @concurrent
-    func run(fs: RemoteFileSystem) async -> Outcome {
+    func run() async -> Outcome {
+        let fs: LinkedFolders
+        do throws(RemoteError) {
+            fs = try await LinkedFolders(link)
+        } catch .connectionLost {
+            return .connectionLost
+        } catch {
+            return Task.isCancelled ? .cancelled : .failed(error.userMessage)
+        }
         let plan: TransferPlan
         switch work.source {
         case .upload(let urls):
@@ -376,7 +449,7 @@ struct TransferEngine: Sendable {
     private static func key(_ relative: some Collection<String>) -> String { relative.joined(separator: "/") }
 
     private func execute(_ plan: TransferPlan, destination: TransferDestination, direction: TransferDirection,
-                         fs: RemoteFileSystem) async -> Outcome {
+                         fs: LinkedFolders) async -> Outcome {
         var lost = false
         var cancelled = false
         var failedFolders: Set<ExactText> = []
@@ -425,6 +498,7 @@ struct TransferEngine: Sendable {
                 let folder = Array(relative.dropLast())
                 var name = relative[relative.count - 1]
                 var replace = false
+                var replaced: ExistingItem?
                 var answered = false
                 var decision: ConflictDecision? = exact ? (work.exactPolicy == .replace ? .replace : .keepBoth) : nil
                 do throws(RemoteError) {
@@ -434,6 +508,7 @@ struct TransferEngine: Sendable {
                     while true {
                         name = original
                         replace = false
+                        replaced = nil
                         if let existing = try await destination.existing(in: folder, name) {
                             if existing.isFolder {
                                 progress.fail(display, RemoteError.alreadyExists(path: destination.display(folder, name)).userMessage)
@@ -471,6 +546,7 @@ struct TransferEngine: Sendable {
                                 name = try await destination.freeName(in: folder, for: name)
                             case .replace:
                                 replace = true
+                                replaced = existing
                             case .keepBoth:
                                 name = try await destination.freeName(in: folder, for: name)
                             }
@@ -490,10 +566,11 @@ struct TransferEngine: Sendable {
                 let small = fs.opensManySmallFiles && entry.size <= Self.smallFile
                 let transfer = FileTransfer(
                     display: display, name: name, source: entry.source,
-                    target: destination.target(in: folder, name), replace: replace, plannedSize: entry.size,
-                    modified: entry.modified, permissions: entry.permissions,
-                    fs: fs, local: local, progress: progress, slots: slots,
-                    small: small, jobID: job.id, localPaths: localPaths, avoidPlainTemporary: temporaryClash)
+                    target: destination.target(in: folder, name), replace: replace, replaced: replaced,
+                    plannedSize: entry.size, modified: entry.modified, permissions: entry.permissions,
+                    link: link, local: local, progress: progress, slots: slots,
+                    small: small, job: job, localPaths: localPaths, avoidPlainTemporary: temporaryClash,
+                    uploadPaths: uploadPaths, leave: leave)
                 // The slot is taken only now, so this job waits in line with at most one file; a
                 // finished or raised limit wakes it.
                 let held = await slots.acquire(small: small, job: job.id)
@@ -533,44 +610,13 @@ struct TransferEngine: Sendable {
     static func answer(
         to question: ConflictQuestion, _ ask: @escaping @Sendable (ConflictQuestion) async -> ConflictAnswer?
     ) async -> ConflictAnswer? {
-        let box = AnswerBox()
+        let box = FirstResult<ConflictAnswer?>()
         let asking = Task { box.resolve(await ask(question)) }
         return await withTaskCancellationHandler {
             await box.value()
         } onCancel: {
             box.resolve(nil)
             asking.cancel()
-        }
-    }
-}
-
-/// One answer, delivered once (by the question or by a cancel, whichever comes first).
-private final class AnswerBox: Sendable {
-    private struct State {
-        var answer: ConflictAnswer??
-        var waiter: CheckedContinuation<ConflictAnswer?, Never>?
-    }
-
-    private let state = Mutex(State())
-
-    func resolve(_ answer: ConflictAnswer?) {
-        let waiter = state.withLock { s -> CheckedContinuation<ConflictAnswer?, Never>? in
-            guard s.answer == nil else { return nil }
-            s.answer = .some(answer)
-            defer { s.waiter = nil }
-            return s.waiter
-        }
-        waiter?.resume(returning: answer)
-    }
-
-    func value() async -> ConflictAnswer? {
-        await withCheckedContinuation { continuation in
-            let ready = state.withLock { s -> ConflictAnswer?? in
-                if let answer = s.answer { return .some(answer) }
-                s.waiter = continuation
-                return nil
-            }
-            if let ready { continuation.resume(returning: ready) }
         }
     }
 }
@@ -887,7 +933,7 @@ enum NameMatching {
 }
 
 final class RemoteDestination: TransferDestination {
-    private let fs: RemoteFileSystem
+    private let fs: RemoteFolders
     private let base: String
     private let topName: String?
     private let matching: NameMatching
@@ -903,7 +949,7 @@ final class RemoteDestination: TransferDestination {
     /// Those given with `landed`, in lower case.
     private var landedNames: Set<String> = []
 
-    init(fs: RemoteFileSystem, base: String, topName: String?, matching: NameMatching = .bytes) {
+    init(fs: RemoteFolders, base: String, topName: String?, matching: NameMatching = .bytes) {
         self.fs = fs
         self.base = base
         self.topName = topName
@@ -1275,286 +1321,5 @@ private final class ResumeOnce: Sendable {
             return s.continuation
         }
         continuation?.resume()
-    }
-}
-
-// MARK: - One file
-
-/// Transfers one file; failures are recorded in `progress`.
-struct FileTransfer: Sendable {
-    enum Result: Sendable, Equatable {
-        case done, failed, cancelled, connectionLost
-    }
-
-    static let temporarySuffix = ".hostdeck-download"
-
-    static func partialMessage(_ path: String) -> String { loc("The file on the server was written partially: \(path)") }
-
-    let display: String
-    let name: String
-    let source: String
-    let target: TransferTarget
-    let replace: Bool
-    let plannedSize: UInt64
-    let modified: Date?
-    let permissions: UInt16?
-    let fs: RemoteFileSystem
-    let local: LocalFileSystem
-    let progress: TransferProgress
-    let slots: TransferSlots
-    /// Which kind of slot the file takes.
-    let small: Bool
-    let jobID: UUID
-    /// Holds the download's destination (reserved by the coordinator) and its temporary file.
-    let localPaths: LocalPathRegistry
-    /// `<name>.hostdeck-download` is the name of another file of the job: use a unique variant.
-    let avoidPlainTemporary: Bool
-
-    @concurrent
-    func run() async -> Result {
-        // The destination was reserved for this file; free once it is moved there (or not).
-        defer { if case .local(let url) = target { localPaths.releaseFinal(url) } }
-        // The coordinator took the slot for this file; it is given back when the file ends.
-        var holdsSlot = true
-        defer { if holdsSlot { slots.release(small: small) } }
-        let id = progress.fileStarted(name)
-        var planned = Int64(clamping: plannedSize)
-        var transferred: Int64 = 0
-        defer { progress.fileEnded(id, planned: planned, transferred: transferred) }
-        let result: Result
-        switch target {
-        case .remote(let path):
-            result = await upload(to: path, transferred: &transferred, holdsSlot: &holdsSlot)
-        case .local(let url):
-            result = await download(to: url, planned: &planned, transferred: &transferred,
-                                    holdsSlot: &holdsSlot)
-        }
-        if result == .done { progress.fileTransferred() }
-        // Known before the slot is given back, so files queued behind this one do not start.
-        if result == .connectionLost { progress.requestStop(.connectionLost) }
-        return result
-    }
-
-    /// What stopped a file.
-    private enum Failure {
-        case remote(RemoteError)
-        case local(LocalFileError)
-
-        var result: Result {
-            switch self {
-            case .remote(.cancelled): .cancelled
-            case .remote(.connectionLost): .connectionLost
-            default: .failed
-            }
-        }
-
-        var message: String {
-            switch self {
-            case .remote(let error): error.userMessage
-            case .local(let error): error.message
-            }
-        }
-    }
-
-    /// `TransferSlots.opening` for this file's slot.
-    private func opened<Stream>(
-        holdsSlot: inout Bool, _ open: () async throws(RemoteError) -> Stream
-    ) async throws(RemoteError) -> Stream {
-        try await slots.opening(small: small, job: jobID, retries: fs.opensManySmallFiles, holdsSlot: &holdsSlot,
-                                isStopped: { progress.stop != nil }, open)
-    }
-
-    // MARK: Upload
-
-    private func upload(to path: String, transferred: inout Int64, holdsSlot: inout Bool) async -> Result {
-        let reader: LocalFileReader
-        do {
-            reader = try local.openRead(URL(filePath: source, directoryHint: .notDirectory))
-        } catch {
-            progress.fail(display, error.message)
-            return .failed
-        }
-        defer { reader.close() }
-
-        let writer: RemoteFileWriter
-        do {
-            writer = try await opened(holdsSlot: &holdsSlot) { () async throws(RemoteError) in
-                try await fs.openWrite(
-                    path, mode: replace ? .overwrite : .createNew,
-                    permissions: replace ? nil : permissions.map { Permissions(mode: $0 & 0o777) })
-            }
-        } catch {
-            // Nothing was written: `.cancelled` means that no try opened the file (see
-            // `RemoteFileSystem.openWrite`; earlier tries, if any, were refused by the server);
-            // after `.connectionLost` nothing can be cleaned up.
-            let failure = Failure.remote(error)
-            if failure.result == .failed { progress.fail(display, failure.message) }
-            return failure.result
-        }
-
-        var failure: Failure?
-        while failure == nil {
-            if Task.isCancelled {
-                failure = .remote(.cancelled)
-                break
-            }
-            let chunk: Data
-            do {
-                chunk = try reader.read(upTo: TransferEngine.blockSize)
-            } catch {
-                failure = .local(error)
-                break
-            }
-            if chunk.isEmpty { break }
-            do {
-                try await writer.write(chunk)
-            } catch {
-                failure = .remote(error)
-                break
-            }
-            transferred += Int64(chunk.count)
-            progress.add(chunk.count)
-        }
-        do {
-            // Also after a failure: waits for what was sent and closes the handle.
-            try await writer.close()
-        } catch {
-            if failure == nil { failure = .remote(error) }
-        }
-        guard let failure else {
-            // The server's umask may have stripped bits of the requested permissions.
-            if !replace, let permissions {
-                try? await fs.chmod(path, Permissions(mode: permissions & 0o777))
-            }
-            return .done
-        }
-        return await interruptedUpload(path, failure)
-    }
-
-    /// The upload did not complete (a `.cancelled` from `close()` may still have written it all:
-    /// unknown). A new file is removed; a replaced one cannot be restored and is reported.
-    private func interruptedUpload(_ path: String, _ failure: Failure) async -> Result {
-        if replace {
-            progress.fail(display, Self.partialMessage(path))
-            return failure.result
-        }
-        let fs = self.fs
-        // A task of its own: the cleanup must run even though this task is cancelled.
-        let removal = await Task { () -> RemoteError? in
-            do throws(RemoteError) {
-                try await fs.remove(path)
-                return nil
-            } catch {
-                return error
-            }
-        }.value
-        switch removal {
-        case nil, .notFound?:
-            if failure.result == .failed { progress.fail(display, failure.message) }
-        default:
-            progress.fail(display, Self.partialMessage(path))
-        }
-        return failure.result
-    }
-
-    // MARK: Download
-
-    /// A new temporary file next to `url`, created exclusively (never over an existing item, never
-    /// through a symlink): `<name>.hostdeck-download`, or `<name>.<random>.hostdeck-download` when
-    /// that is taken (another download, a leftover, a file of the same job with that name).
-    private func createTemporary(for url: URL) throws(LocalFileError) -> (URL, LocalFileWriter) {
-        let folder = url.deletingLastPathComponent()
-        var names = avoidPlainTemporary ? [] : [url.lastPathComponent + Self.temporarySuffix]
-        for _ in 0..<8 {
-            let random = String(format: "%06x", Int.random(in: 0..<0x100_0000))
-            names.append("\(url.lastPathComponent).\(random)\(Self.temporarySuffix)")
-        }
-        for name in names {
-            let candidate = folder.appending(component: name, directoryHint: .notDirectory)
-            guard localPaths.reserveTemporary(candidate) else { continue }
-            do {
-                return (candidate, try local.createFile(candidate))
-            } catch where error.reason == .alreadyExists {
-                localPaths.releaseTemporary(candidate)
-            } catch {
-                localPaths.releaseTemporary(candidate)
-                throw error
-            }
-        }
-        throw LocalFileError(loc("Could not create a temporary file in \(folder.path(percentEncoded: false))."))
-    }
-
-    private func download(to url: URL, planned: inout Int64, transferred: inout Int64,
-                          holdsSlot: inout Bool) async -> Result {
-        let reader: RemoteFileReader
-        do {
-            reader = try await opened(holdsSlot: &holdsSlot) { () async throws(RemoteError) in
-                try await fs.openRead(source)
-            }
-        } catch {
-            let failure = Failure.remote(error)
-            if failure.result == .failed { progress.fail(display, failure.message) }
-            return failure.result
-        }
-        if let size = reader.size {
-            progress.adjustTotal(Int64(clamping: size) - planned)
-            planned = Int64(clamping: size)
-        }
-
-        let temporary: URL
-        let writer: LocalFileWriter
-        do {
-            (temporary, writer) = try createTemporary(for: url)
-        } catch {
-            await reader.close()
-            progress.fail(display, error.message)
-            return .failed
-        }
-        defer { localPaths.releaseTemporary(temporary) }
-
-        var failure: Failure?
-        while failure == nil {
-            if Task.isCancelled {
-                failure = .remote(.cancelled)
-                break
-            }
-            let chunk: Data
-            do {
-                chunk = try await reader.read(maxLength: TransferEngine.blockSize)
-            } catch {
-                failure = .remote(error)
-                break
-            }
-            if chunk.isEmpty { break }
-            do {
-                try writer.write(chunk)
-            } catch {
-                failure = .local(error)
-                break
-            }
-            transferred += Int64(chunk.count)
-            progress.add(chunk.count)
-        }
-        await reader.close()
-        do {
-            try writer.close()
-        } catch {
-            if failure == nil { failure = .local(error) }
-        }
-        if failure == nil, Task.isCancelled { failure = .remote(.cancelled) }
-        if failure == nil {
-            do {
-                try local.moveItem(temporary, to: url, replacing: replace)
-            } catch {
-                failure = .local(error)
-            }
-        }
-        guard let failure else {
-            if let modified { try? local.setModificationDate(modified, for: url) }
-            return .done
-        }
-        try? local.removeItem(temporary)
-        if failure.result == .failed { progress.fail(display, failure.message) }
-        return failure.result
     }
 }

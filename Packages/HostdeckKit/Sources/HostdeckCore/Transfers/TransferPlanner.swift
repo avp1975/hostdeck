@@ -105,7 +105,7 @@ enum TransferPlanner {
 
     /// Same rules by `RemoteItemKind`. A folder that cannot be listed is reported and left out;
     /// `.connectionLost` and `.cancelled` stop the planning (thrown).
-    static func planDownload(_ items: [RemoteItem], fs: RemoteFileSystem) async throws(RemoteError) -> TransferPlan {
+    static func planDownload(_ items: [RemoteItem], fs: RemoteFolders) async throws(RemoteError) -> TransferPlan {
         var plan = TransferPlan()
         for item in items.sorted(by: { finderOrder($0.name, $1.name) }) {
             try await addRemote(item, relative: [item.name], fs: fs, to: &plan)
@@ -113,7 +113,7 @@ enum TransferPlanner {
         return plan
     }
 
-    private static func addRemote(_ item: RemoteItem, relative: [String], fs: RemoteFileSystem,
+    private static func addRemote(_ item: RemoteItem, relative: [String], fs: RemoteFolders,
                                   to plan: inout TransferPlan) async throws(RemoteError) {
         if Task.isCancelled { throw .cancelled }
         switch item.kind {

@@ -104,6 +104,8 @@ public final class TransferJob: Identifiable {
         /// Folders are being expanded (sizes not known yet).
         case preparing
         case running
+        /// The connection is lost: goes on by itself when the tab is connected again.
+        case waiting
         case finished
         /// The whole job stopped (e.g. «Connection lost»).
         case failed(String)
@@ -140,7 +142,10 @@ public final class TransferJob: Identifiable {
     /// the job (`site/css/a.css`).
     public private(set) var failures: [(name: String, message: String)] = []
 
-    public var isActive: Bool { state == .preparing || state == .running }
+    /// Why a file had to be sent from its start again ("Started over: …"); the latest one.
+    public private(set) var notice: String?
+
+    public var isActive: Bool { state == .preparing || state == .running || state == .waiting }
 
     /// Entries of `failures` left out by rule (a link to a folder, a special file or broken
     /// link): informational, the job is still complete without them.
@@ -156,6 +161,8 @@ public final class TransferJob: Identifiable {
     @ObservationIgnored let progress = TransferProgress()
     @ObservationIgnored var task: Task<Void, Never>?
     @ObservationIgnored private var ticker: Task<Void, Never>?
+    /// The state to go back to once the wait for a connection is over.
+    @ObservationIgnored private var stateBeforeWaiting: State = .preparing
     @ObservationIgnored private var runningSince: ContinuousClock.Instant?
     @ObservationIgnored private var samples: [(at: ContinuousClock.Instant, bytes: UInt64)] = []
 
@@ -207,11 +214,29 @@ public final class TransferJob: Identifiable {
 
     /// The plan is known: transfers begin.
     func markRunning() {
+        if state == .waiting { stateBeforeWaiting = .running }
         guard state == .preparing else { return }
+        run()
+    }
+
+    private func run() {
         state = .running
         runningSince = ContinuousClock.now
         samples = []
         publish()
+    }
+
+    /// The tab lost its connection. Nothing is measured while the job waits, its progress stays.
+    func connectionLost() {
+        guard state == .preparing || state == .running else { return }
+        stateBeforeWaiting = state
+        state = .waiting
+        bytesPerSecond = 0
+    }
+
+    func connectionRestored() {
+        guard state == .waiting else { return }
+        if stateBeforeWaiting == .running { run() } else { state = .preparing }
     }
 
     func finish(_ state: State) {
@@ -245,6 +270,7 @@ public final class TransferJob: Identifiable {
         if currentName != snapshot.currentName { currentName = snapshot.currentName }
         if isIndeterminate != snapshot.isIndeterminate { isIndeterminate = snapshot.isIndeterminate }
         if goesThroughMac != snapshot.goesThroughMac { goesThroughMac = snapshot.goesThroughMac }
+        if notice != snapshot.notice { notice = snapshot.notice }
         if !snapshot.newFailures.isEmpty { failures.append(contentsOf: snapshot.newFailures) }
         updateSpeed(done)
     }
@@ -281,6 +307,7 @@ final class TransferProgress: Sendable {
         var currentName: String?
         var isIndeterminate: Bool
         var goesThroughMac: Bool
+        var notice: String?
         var newFailures: [(name: String, message: String)]
     }
 
@@ -296,6 +323,7 @@ final class TransferProgress: Sendable {
         var stop: Stop?
         var isIndeterminate = false
         var goesThroughMac = false
+        var notice: String?
         var peakUndrained = 0
     }
 
@@ -306,7 +334,7 @@ final class TransferProgress: Sendable {
             Snapshot(totalBytes: s.totalBytes, doneBytes: s.doneBytes, fileCount: s.fileCount,
                      doneFiles: s.doneFiles, transferredFiles: s.transferredFiles, currentName: s.active.last?.name,
                      isIndeterminate: s.isIndeterminate, goesThroughMac: s.goesThroughMac,
-                     newFailures: index < s.failures.count ? Array(s.failures[index...]) : [])
+                     notice: s.notice, newFailures: index < s.failures.count ? Array(s.failures[index...]) : [])
         }
     }
 
@@ -339,6 +367,7 @@ final class TransferProgress: Sendable {
         state.withLock { $0.failures.append((name, message)) }
     }
 
+    /// Fewer when a file goes on from an earlier position.
     func add(_ bytes: Int) {
         state.withLock { $0.doneBytes += Int64(bytes) }
     }
@@ -349,6 +378,10 @@ final class TransferProgress: Sendable {
 
     func noteGoesThroughMac() {
         state.withLock { $0.goesThroughMac = true }
+    }
+
+    func setNotice(_ text: String) {
+        state.withLock { $0.notice = text }
     }
 
     /// The file turned out to have a different size than planned.
