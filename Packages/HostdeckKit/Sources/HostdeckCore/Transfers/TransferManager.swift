@@ -58,7 +58,7 @@ public final class TransferManager {
     /// The turns that pastes take at the server's files; nil: none (see `PasteEngine.turns`).
     @ObservationIgnored var pasteTurns: PasteTurns?
     @ObservationIgnored private let local: LocalFileSystem
-    @ObservationIgnored private let slots: TransferSlots
+    @ObservationIgnored let slots: TransferSlots
     @ObservationIgnored private let localPaths: LocalPathRegistry
     /// Held while a paste opens a file to read and one to write (`RemoteFileSystem.openToCopy`).
     @ObservationIgnored private let pairOpening = TransferSlots(1, small: 1)
@@ -563,6 +563,10 @@ struct TransferEngine: Sendable {
                                 replace = true
                                 replaced = existing
                                 if existing.connection == nil { replaced?.connection = fs.connection }
+                                if case .symlink? = existing.listed?.kind {
+                                    replaced?.behind = try await behind(
+                                        destination.display(folder, name), fs, since: answered ? nil : existing.connection)
+                                }
                             case .keepBoth:
                                 name = try await destination.freeName(in: folder, for: name)
                             }
@@ -620,6 +624,21 @@ struct TransferEngine: Sendable {
         if lost || progress.stop == .connectionLost { return .connectionLost }
         if cancelled || Task.isCancelled || progress.stop != nil { return .cancelled }
         return .finished
+    }
+
+    /// What the link at `path`, which is to be replaced, leads to at the moment of that decision. When it was made
+    /// earlier (`listedOver`: the connection its folder was listed over) and the connection is another one now, that
+    /// is not known any more: nil.
+    private func behind(_ path: String, _ fs: LinkedFolders, since listedOver: Int?) async throws(RemoteError) -> RemoteItem? {
+        let item: RemoteItem
+        do throws(RemoteError) {
+            item = try await fs.file(behind: path)
+        } catch {
+            if error == .cancelled || error == .connectionLost { throw error }
+            return nil
+        }
+        if let listedOver, fs.connection != listedOver { return nil }
+        return item.ifComparable
     }
 
     /// Asks on the main actor; a cancelled job stops waiting at once (nil).
@@ -714,6 +733,8 @@ final class TransferSlots: Sendable {
     }
 
     var limit: Int { state.withLock { $0.limit } }
+    /// How many files wait for a slot.
+    var waiting: Int { state.withLock { $0.waiters.count } }
 
     /// How many files may be open at once in all; `manySmall`: small ones have slots of their own.
     func total(manySmall: Bool) -> Int {
@@ -860,6 +881,8 @@ struct ExistingItem: Sendable {
     var modified: Date?
     /// The item in the listing of its folder; nil on the Mac, and for what the job itself puts there.
     var listed: RemoteItem?
+    /// When that is a link to be replaced: the file it leads to, as it was when that was decided; nil if not known.
+    var behind: RemoteItem?
     /// The connection the listing came over.
     var connection: Int?
 }

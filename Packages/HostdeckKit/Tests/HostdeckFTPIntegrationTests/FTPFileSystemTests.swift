@@ -135,7 +135,7 @@ struct FTPFileSystemTests {
         #expect(!byName.keys.contains(".") && !byName.keys.contains(".."))
         // There, but not readable: the server's refusal (FTP has no sudo to suggest).
         let refusal = await #expect(throws: RemoteError.self) { _ = try await fs.list("/config/fixtures/noaccess") }
-        guard case let .serverRefused(.list, "/config/fixtures/noaccess", reply)? = refusal, !reply.isEmpty else {
+        guard case let .serverRefused(.list, "/config/fixtures/noaccess", reply, _)? = refusal, !reply.isEmpty else {
             Issue.record("noaccess: \(String(describing: refusal))")
             await pool.close()
             return
@@ -368,7 +368,7 @@ struct FTPFileSystemTests {
             try await writeAll(fs, "\(locked)/f.txt", Data("f".utf8))
             try await fs.chmod(locked, Permissions(mode: 0o311))
             let refusal = await #expect(throws: RemoteError.self) { _ = try await fs.list(locked) }
-            if case let .serverRefused(.list, path, reply)? = refusal {
+            if case let .serverRefused(.list, path, reply, _)? = refusal {
                 #expect(path == locked && !reply.isEmpty)
             } else {
                 Issue.record("locked: \(String(describing: refusal))")
@@ -1054,6 +1054,23 @@ struct FTPFileSystemScriptedTests {
         #expect(scripted.received.filter { $0.hasPrefix("USER") }.count == 1)  // the same connection
         await pool.close()
         await scripted.stop()
+        await data.stop()
+    }
+
+    /// A `5xx` says that the file cannot be read, anything else only that it cannot be now.
+    @Test(arguments: [("550 No", false), ("450 Busy", true), ("425 No data connection", true)])
+    func aRefusalToReadSaysWhetherItIsTemporary(reply: String, isTemporary: Bool) async throws {
+        let data = try await ScriptedTCPServer.start(reply: "56789")
+        for (verb, offset) in [("REST", UInt64(5)), ("RETR", 5), ("RETR", 0)] {
+            let scripted = try await offsetServer(data) { $0.hasPrefix(verb) ? reply + "\r\n" : nil }
+            let (fs, pool) = try await fileSystem(scripted)
+            await #expect(throws: RemoteError.serverRefused(action: .read, path: "/f", reply: String(reply.dropFirst(4)),
+                                                            isTemporary: isTemporary)) {
+                _ = try await fs.openRead("/f", from: offset)
+            }
+            await pool.close()
+            await scripted.stop()
+        }
         await data.stop()
     }
 

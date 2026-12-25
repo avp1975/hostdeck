@@ -1,6 +1,6 @@
 import Citadel
 import Foundation
-import HostdeckCore
+@testable import HostdeckCore
 import NIOCore
 import Testing
 @testable import HostdeckSSH
@@ -69,6 +69,41 @@ final class SFTPFileSystemTests {
         #expect(byName["noaccess"]?.permissions?.octalString == "0000")
         #expect(byName["link-dir"]?.kind == .symlink(target: .directory))
         #expect(byName["broken"]?.kind == .symlink(target: nil))
+    }
+
+    /// Neither a listing nor `stat` tells the size and date of what a link leads to.
+    @Test func theFileBehindALink() async throws {
+        try await withScratch { connection, fs, base in
+            try await sh(connection, "cd \(base) && printf 12345 > file && touch -d @1700000000 file && ln -s file link && ln -s nowhere broken")
+            let path = base + "/link"
+            let listed = try #require(try await fs.list(base).first { $0.name == "link" })
+            #expect(listed.kind == .symlink(target: .file))
+            #expect(listed.size == 4)  // the length of «file»
+            let link = try await fs.stat(path)
+            #expect(link.kind == .symlink(target: .file))
+            #expect(link.size == nil && link.modified == nil)
+            let file = try await fs.file(behind: path)
+            #expect(file.path == path && file.name == "link" && file.kind == .file)
+            #expect(file.size == 5)
+            #expect(file.modified == Date(timeIntervalSince1970: 1_700_000_000))
+            #expect(try await fs.file(behind: base + "/file").size == 5)
+            await #expect(throws: RemoteError.notFound(path: base + "/broken")) { _ = try await fs.file(behind: base + "/broken") }
+
+            // Whether a link to be replaced still leads to the same file, over the next connection.
+            let transfers = TransferLink(isUp: true) { () async throws(RemoteError) in fs }
+            let calls = TransferCalls(link: transfers, number: 1, fs: fs)
+            let known = ExistingItem(isFolder: false, listed: listed, behind: file, connection: 0)
+            func look() async throws -> ReplacedFiles.Answer {
+                try await ReplacedFiles().look(at: known, in: base, calls, isFresh: true)
+            }
+            #expect(try await look() == .unchanged)
+            try await sh(connection, "cd \(base) && printf 123456 > file && touch -d @1700000000 file")
+            #expect(try await look() == .changed)
+            try await sh(connection, "cd \(base) && printf 54321 > file")
+            #expect(try await look() == .changed)
+            try await sh(connection, "rm \(base)/link")
+            #expect(try await look() == .gone)
+        }
     }
 
     @Test func listNoAccessIsPermissionDenied() async throws {

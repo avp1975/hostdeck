@@ -14,11 +14,10 @@ struct SentRecord: Sendable {
     /// The block that is not full yet.
     private var unfinished = SHA256()
 
-    /// `data` goes out at `offset`, not past the end of what was sent before. Bytes that are sent again must be the
-    /// same as the first time.
+    /// `data` goes out at `offset`, the end of what was sent before.
     mutating func add(_ data: Data, at offset: UInt64) {
-        precondition(offset <= length)
-        var rest = data.dropFirst(Int(min(length - offset, UInt64(data.count))))
+        precondition(offset == length)
+        var rest = data[...]
         while !rest.isEmpty {
             let filled = Int(length % UInt64(Self.block))
             let piece = rest.prefix(Self.block - filled)
@@ -31,6 +30,18 @@ struct SentRecord: Sendable {
                 unfinished = SHA256()
             }
         }
+    }
+
+    /// What follows goes out at `offset`: nothing after it is known any more. `piece`: what was sent of the block that
+    /// `offset` is in, up to there.
+    mutating func cut(to offset: UInt64, endingWith piece: Data) {
+        let block = UInt64(Self.block)
+        precondition(offset <= length && UInt64(piece.count) == offset % block)
+        length = offset
+        head = Data(offset < block ? piece : head)
+        hashes = Data(hashes.prefix(Int(offset / block) * SHA256.byteCount))
+        unfinished = SHA256()
+        unfinished.update(data: piece)
     }
 
     /// Which bytes of a file of `size` bytes on the server tell whether it is what was sent: all when they are less

@@ -21,11 +21,10 @@ struct UploadPart: Sendable {
         guard size >= confirmed, size <= sent.length, size < full ?? .max else { return FileTransfer.partialMessage(path) }
         let range = sent.rangeToCompare(ofFirst: size)
         let data: Data
-        do throws(RemoteError) {
-            data = try await fs.readPart(of: path, range)
-        } catch {
-            guard error.refusesReading else { throw error }
-            return FileTransfer.partialMessage(path)
+        switch try await fs.readPart(of: path, range) {
+        case .data(let read): data = read
+        case .notReadable: return FileTransfer.partialMessage(path)
+        case .failed(let error): throw error
         }
         guard UInt64(data.count) == range.upperBound - range.lowerBound, sent.matches(data, at: range.lowerBound) else {
             return FileTransfer.partialMessage(path)
@@ -35,19 +34,36 @@ struct UploadPart: Sendable {
     }
 }
 
+/// What came of reading a part of a file.
+enum PartOfFile: Sendable {
+    case data(Data)
+    /// The server does not let the file be read, whatever is in it.
+    case notReadable
+    /// It may be readable at another time: a temporary refusal, or an error on the way.
+    case failed(RemoteError)
+}
+
 extension RemoteFileSystem {
     /// The bytes of the file in `range`, fewer when it ends before. A server that only sends files from their start
     /// has to send all that comes before `range`, too.
-    func readPart(of path: String, _ range: Range<UInt64>) async throws(RemoteError) -> Data {
-        guard !range.isEmpty else { return Data() }
+    func readPart(of path: String, _ range: Range<UInt64>) async throws(RemoteError) -> PartOfFile {
+        guard !range.isEmpty else { return .data(Data()) }
         let reader: RemoteFileReader
         var position = range.lowerBound
         do throws(RemoteError) {
-            reader = try await openRead(path, from: position)
+            do throws(RemoteError) {
+                reader = try await openRead(path, from: position)
+            } catch {
+                guard case .serverRefused(_, _, _, isTemporary: false) = error, position > 0 else { throw error }
+                position = 0
+                reader = try await openRead(path)
+            }
         } catch {
-            guard case .serverRefused = error, position > 0 else { throw error }
-            position = 0
-            reader = try await openRead(path)
+            switch error {
+            case .permissionDenied, .serverRefused(_, _, _, isTemporary: false): return .notReadable
+            case .serverRefused: return .failed(error)
+            default: throw error
+            }
         }
         var data = Data()
         do throws(RemoteError) {
@@ -61,19 +77,9 @@ extension RemoteFileSystem {
             }
         } catch {
             await reader.close()
-            throw error
+            return .failed(error)
         }
         await reader.close()
-        return data
-    }
-}
-
-extension RemoteError {
-    /// The server does not let the file be read, whatever is in it.
-    var refusesReading: Bool {
-        switch self {
-        case .permissionDenied, .serverRefused: true
-        default: false
-        }
+        return .data(data)
     }
 }

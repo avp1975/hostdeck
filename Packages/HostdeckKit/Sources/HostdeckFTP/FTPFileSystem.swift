@@ -133,7 +133,7 @@ final class FTPFileSystem: RemoteFileSystem {
                 ? try await control.openData("MLSD", path)
                 : try await control.openData("LIST", command == .listAll ? "-a" : nil)
         } catch {
-            guard case let .serverRefused(_, _, reply) = error else { throw error }
+            guard case let .serverRefused(_, _, reply, _) = error else { throw error }
             // `lastRefusal` is this `openData`'s: it is reset when `openData` starts.
             refusal = await control.lastRefusal
             throw .serverRefused(action: .list, path: path, reply: reply)
@@ -150,7 +150,7 @@ final class FTPFileSystem: RemoteFileSystem {
         } catch {
             await channel.abort()
             // `LIST` went without the path (the folder was entered with `CWD`): the refusal names the folder.
-            if case let .serverRefused(action, _, reply) = error {
+            if case let .serverRefused(action, _, reply, _) = error {
                 throw .serverRefused(action: action, path: path, reply: reply)
             }
             throw error

@@ -98,6 +98,16 @@ public final class SFTPFileSystem: RemoteFileSystem {
             permissions: attributes.permissions.map(Self.permissions))
     }
 
+    /// `SSH_FXP_STAT` follows links.
+    public func file(behind path: String) async throws(RemoteError) -> RemoteItem {
+        try Self.requireAbsolute(path)
+        let attributes = try await withClient(action: .list, path: path) { try await $0.getAttributes(at: path) }
+        return RemoteItem(
+            path: path, name: Self.lastComponent(path), kind: Self.kind(mode: attributes.permissions),
+            size: attributes.size, modified: attributes.accessModificationTime?.modificationTime,
+            permissions: attributes.permissions.map(Self.permissions))
+    }
+
     public func realpath(_ path: String) async throws(RemoteError) -> String {
         try Self.requireAbsolute(path)
         return try await withClient(action: .list, path: path) { try await $0.getRealPath(atPath: path) }

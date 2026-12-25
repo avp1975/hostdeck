@@ -759,7 +759,7 @@ private final class PasteRun {
     /// (a missing right has a code), FTP only a refusal. `error` must be the answer to that rename.
     private static func mayBeAnotherDisk(_ error: RemoteError) -> Bool {
         switch error {
-        case .other, .serverRefused(action: .rename, _, _): true
+        case .other, .serverRefused(action: .rename, _, _, _): true
         default: false
         }
     }

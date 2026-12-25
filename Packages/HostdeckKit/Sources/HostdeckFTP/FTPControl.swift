@@ -316,9 +316,12 @@ actor FTPControl {
     }
 
     /// A negative reply as an error: `421` → `.connectionLost`; other 4xx/5xx (`550`, `552`/`452` no space, …)
-    /// → `.serverRefused`. (`.notFound` is decided by the file system, not here.)
+    /// → `.serverRefused`. (`.notFound` is decided by the file system, not here.) Only a `5xx` says that a file cannot
+    /// be read; other replies may be different the next time.
     nonisolated func error(for reply: FTPReply, action: RemoteAction, path: String) -> RemoteError {
-        reply.code == 421 ? .connectionLost : .serverRefused(action: action, path: path, reply: reply.text)
+        if reply.code == 421 { return .connectionLost }
+        return .serverRefused(action: action, path: path, reply: reply.text,
+                              isTemporary: action == .read && !(500..<600).contains(reply.code))
     }
 
     private func checked(_ reply: FTPReply) throws(RemoteError) -> FTPReply {
@@ -352,7 +355,9 @@ actor FTPControl {
                 let rest = try checked(try await exchange(Self.line("REST \(offset)")).reply)
                 guard rest.code == 350 else {
                     lastRefusal = rest
-                    throw self.error(for: rest, action: action, path: path)
+                    // Another positive reply will be the same the next time: it does not know what `REST` is.
+                    throw .serverRefused(action: action, path: path, reply: rest.text,
+                                         isTemporary: action == .read && (400..<500).contains(rest.code))
                 }
             }
             try await send(commandLine)

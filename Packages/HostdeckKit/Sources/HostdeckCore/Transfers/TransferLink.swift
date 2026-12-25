@@ -334,6 +334,10 @@ final class LinkedFolders: RemoteFolders {
         try await repeating { fs throws(RemoteError) in try await fs.stat(path) }
     }
 
+    func file(behind path: String) async throws(RemoteError) -> RemoteItem {
+        try await repeating { fs throws(RemoteError) in try await fs.file(behind: path) }
+    }
+
     /// Made again, it may find the folder it has made: `.alreadyExists`.
     func mkdir(_ path: String) async throws(RemoteError) {
         try await repeating { fs throws(RemoteError) in try await fs.mkdir(path) }

@@ -62,12 +62,20 @@ import Testing
         #expect(!record.matches(data, at: 0))
     }
 
-    @Test func bytesSentAgainCountOnce() {
-        var record = record(150_000, chunk: 10_000)
-        record.add(data[100_000..<140_000], at: 100_000)
-        #expect(record.length == 150_000)
-        record.add(data[140_000..<300_000], at: 140_000)
-        #expect(record.length == 300_000)
-        #expect(accepts(record, data))
+    /// After going on at an offset the record is of what went out then, not of what had been sent there before.
+    @Test func cuttingForgetsWhatCameAfter() {
+        for offset in [0, 100, 65_536, 100_000, 131_072, 150_000] {
+            var record = record(150_000, chunk: 10_000)
+            let start = offset / 65_536 * 65_536
+            record.cut(to: UInt64(offset), endingWith: data.subdata(in: start..<offset))
+            #expect(record.length == UInt64(offset))
+            #expect(accepts(record, data.prefix(offset)))
+            var other = data
+            for i in offset..<other.count { other[i] ^= 1 }
+            record.add(other[offset..<300_000], at: UInt64(offset))
+            #expect(record.length == 300_000)
+            for size in [offset, min(offset + 50, 300_000), 200_000, 300_000] { #expect(accepts(record, other.prefix(size)), "\(offset) \(size)") }
+            if offset < 131_072 { #expect(!accepts(record, data.prefix(140_000)), "\(offset)") }
+        }
     }
 }

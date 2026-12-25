@@ -1,5 +1,10 @@
 import Synchronization
 
+extension RemoteItem {
+    /// nil unless it is a file whose size and date are known.
+    var ifComparable: RemoteItem? { kind == .file && size != nil && modified != nil ? self : nil }
+}
+
 /// Whether files to be replaced are still those that the decision was about, once the connection is another one.
 /// They are looked up in a new listing, as they were for the decision: dates in FTP listings are coarser than those
 /// of single files. One listing per folder and connection serves all files of a job.
@@ -24,8 +29,22 @@ final class ReplacedFiles: Sendable {
         guard let known = file.listed else { return .changed }
         let listing = isFresh ? try await Self.list(folder, calls) : try await shared(folder, calls)
         guard let now = listing[ExactText(known.name)] else { return .gone }
-        let isSame = now.kind == known.kind && now.size != nil && now.size == known.size && now.modified == known.modified
-        return isSame ? .unchanged : .changed
+        guard case .symlink = known.kind else { return FileTransfer.isSame(now, known) ? .unchanged : .changed }
+        // Of a link the listing only tells whether it still leads to the same path. What it leads to is written over.
+        guard now.kind == known.kind, now.size == known.size, now.modified == known.modified, let old = file.behind,
+              let new = try await Self.behind(known, in: folder, calls) else { return .changed }
+        return FileTransfer.isSame(new, old) ? .unchanged : .changed
+    }
+
+    /// The file that a link leads to; nil when nobody could tell later whether it has changed.
+    private static func behind(_ link: RemoteItem, in folder: String, _ calls: TransferCalls) async throws(RemoteError) -> RemoteItem? {
+        let fs = calls.fs, path = RemotePath.join(folder, link.name)
+        do throws(RemoteError) {
+            return try await calls.call { () async throws(RemoteError) in try await fs.file(behind: path) }.ifComparable
+        } catch {
+            if error == .cancelled || error.isInterruption(goingOn: true) { throw error }
+            return nil
+        }
     }
 
     private func shared(_ folder: String, _ calls: TransferCalls) async throws(RemoteError) -> Listing {

@@ -28,7 +28,8 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
     case certificateRejected
     case tooManyConnections
     /// A negative FTP reply to a file operation; `reply` is the server's text.
-    case serverRefused(action: RemoteAction, path: String, reply: String)
+    /// `isTemporary`: said of reading a file only; the same question may be answered later.
+    case serverRefused(action: RemoteAction, path: String, reply: String, isTemporary: Bool = false)
     case authFailed
     /// The server does not (or no longer) offer our login method. `offered`: the methods it
     /// lists that the SSH library knows (`publickey`, `password`, `hostbased`,
@@ -105,7 +106,7 @@ public indirect enum RemoteError: Error, Equatable, Sendable {
         case .certificateRejected: loc("Connection cancelled: the server certificate was not trusted.")
         case .tooManyConnections:
             loc("Too many connections from your address. Close other connections and try again.")
-        case let .serverRefused(action, path, reply): Self.serverRefusedMessage(action, path, reply)
+        case let .serverRefused(action, path, reply, _): Self.serverRefusedMessage(action, path, reply)
         case .authFailed: loc("Incorrect user name or password.")
         case let .authMethodNotOffered(method, offered):
             Self.authMethodMessage(method, offered: offered)
@@ -251,8 +252,15 @@ public protocol RemoteFolders: AnyObject, Sendable {
     /// true unless the file system says otherwise.
     var createsExclusively: Bool { get }
     func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
+    /// The item at `path`. Of a link to a file, a file system may tell neither size nor date.
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem
+    /// What a path leads to, through a link if it is one: size and date are those of the file there.
+    func file(behind path: String) async throws(RemoteError) -> RemoteItem
     func mkdir(_ path: String) async throws(RemoteError)
+}
+
+extension RemoteFolders {
+    public func file(behind path: String) async throws(RemoteError) -> RemoteItem { try await stat(path) }
 }
 
 /// Every path argument is absolute; an implementation refuses other paths (it never resolves

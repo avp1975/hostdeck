@@ -18,6 +18,8 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         var peakOpenReaders = 0
         var writeErrors: [String: LocalFileError] = [:]
         var moveErrors: [String: LocalFileError] = [:]
+        var attributesAsked = 0
+        var afterAttributes: (@Sendable (_ count: Int) -> Void)?
         var afterList: (@Sendable (_ path: String) -> Void)?
         var beforeMove: (@Sendable (_ to: String) -> Void)?
         /// Folders whose mode was set (0755 otherwise).
@@ -89,6 +91,11 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
     /// Called with the new path before every `moveItem`, while nothing has moved yet.
     func setBeforeMove(_ action: (@Sendable (_ to: String) -> Void)?) {
         state.withLock { $0.beforeMove = action }
+    }
+
+    /// Called after every look at a file's attributes, with how many there were since this was set.
+    func setAfterAttributes(_ action: (@Sendable (_ count: Int) -> Void)?) {
+        state.withLock { $0.attributesAsked = 0; $0.afterAttributes = action }
     }
 
     private func addParents(_ path: String) {
@@ -183,6 +190,10 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
     }
 
     func attributes(_ url: URL) throws(LocalFileError) -> LocalItemAttributes {
+        defer {
+            let (action, count) = state.withLock { $0.attributesAsked += 1; return ($0.afterAttributes, $0.attributesAsked) }
+            action?(count)
+        }
         let path = Self.key(url)
         guard let node = node(path) else { throw Self.notFound(path) }
         guard case .symlink = node else { return withDirectoryMode(Self.attributes(node), path) }

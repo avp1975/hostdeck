@@ -663,7 +663,281 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         }
     }
 
+    /// The server had stored more than it had confirmed when the connection went. Going on writes over that.
+    @Test(arguments: [false, true]) func bytesAfterTheConfirmedOffsetAreCompared(replacing: Bool) async {
+        // The upload had sent 1 310 720 bytes, of which 1 300 000 were confirmed.
+        let mine = bigNoise.prefix(1_300_000), tail = bigNoise[1_300_000..<1_310_000]
+        var zeroByte = Data(bigNoise.prefix(1_310_000))
+        zeroByte[(1_305_000..<1_310_000).first { zeroByte[$0] != 0 }!] = 0
+        for other in [mine + noise(5000, seed: 4), mine + tail + noise(500, seed: 4), mine + Data(count: 6000) + noise(500, seed: 4), zeroByte] {
+            let rig = Rig()
+            let job = await rig.interruptedUpload(replacing: replacing ? noise(100, seed: 3) : nil)
+            await expectLeftAlone(rig, job, Data(other), "\(other.count)")
+        }
+        // Our own, also with a request missing on the way.
+        for own in [mine + tail, mine + Data(count: 6000) + tail.dropFirst(6000)] {
+            let rig = Rig()
+            let job = await rig.interruptedUpload(replacing: replacing ? noise(100, seed: 3) : nil)
+            rig.fs.setContent(Data(own), at: "/dst/big.bin")
+            rig.restore()
+            await rig.finish(job)
+            #expect(rig.uploaded == bigNoise)
+            #expect(rig.fs.bytesWritten == big)
+            #expect(rig.fs.bytesRead == overlap + 10_000)
+            #expect(job.notice == nil)
+        }
+    }
+
+    /// The file may hold more than was sent since the upload went on.
+    @Test func aSecondDropRightAfterGoingOn() async {
+        let rig = Rig()
+        let job = await rig.interruptedUpload()
+        rig.fs.setContent(bigNoise.prefix(1_310_000), at: "/dst/big.bin")
+        rig.fs.freeze(after: 0, .write, "/dst/big.bin")
+        rig.restore()
+        await rig.drop()
+        rig.restore()
+        await rig.finish(job)
+        #expect(rig.uploaded == bigNoise)
+        #expect(rig.fs.bytesWritten == big)
+    }
+
+    @Test(arguments: [false, true]) func theMacFileChangesDuringTheComparison(appends: Bool) async {
+        let later = Date(timeIntervalSince1970: 1_800_000_000), new = noise(2_000_000, seed: 8)
+        // The first look at the Mac file is before the comparison, the second after it.
+        for count in [1, 2] {
+            let rig = Rig(), local = rig.local
+            rig.fs.onlyAppends = appends
+            let job = await rig.interruptedUpload()
+            local.setAfterAttributes { if $0 == count { local.addFile("/src/big.bin", new, modified: later) } }
+            rig.restore()
+            await rig.finish(job)
+            #expect(rig.uploaded == new, "\(count)")
+            #expect(job.notice == macNotice, "\(count)")
+            // Nothing of the new file went behind the old one.
+            #expect(rig.fs.bytesWritten == 1_300_000 + new.count, "\(count)")
+        }
+        // A small one, which starts over anyway.
+        let rig = Rig(), local = rig.local
+        rig.fs.onlyAppends = appends
+        let job = await rig.interruptedUpload(noise(900_000), after: 600_000)
+        local.setAfterAttributes { if $0 == 1 { local.addFile("/src/big.bin", new, modified: later) } }
+        rig.restore()
+        await rig.finish(job)
+        #expect(rig.uploaded == new)
+    }
+
+    /// Only a server that says for good that the file cannot be read is believed.
+    @Test(arguments: [false, true]) func aComparisonThatFailsIsMadeAgain(appends: Bool) async {
+        let path = "/dst/big.bin"
+        let failures: [@Sendable (FakeFileSystem) -> Void] = [
+            { $0.failOnce(.read, path, .serverRefused(action: .read, path: path, reply: "Busy", isTemporary: true)) },
+            { $0.failReading(path, after: 0, .serverRefused(action: .read, path: path, reply: "Local error")) },
+            { $0.failReading(path, after: 0, .permissionDenied(action: .read, path: path, user: "tester")) },
+        ]
+        for (index, fail) in failures.enumerated() {
+            var other = Data(bigNoise.prefix(1_300_000))
+            other[1_299_000] ^= 1
+            let foreign = Rig()
+            foreign.fs.onlyAppends = appends
+            let job = await foreign.interruptedUpload()
+            fail(foreign.fs)
+            await expectLeftAlone(foreign, job, other, "\(index)")
+
+            let own = Rig()
+            own.fs.onlyAppends = appends
+            let job2 = await own.interruptedUpload()
+            own.fs.clearCalls()
+            fail(own.fs)
+            own.restore()
+            await own.finish(job2)
+            #expect(own.uploaded == bigNoise)
+            #expect(own.fs.bytesWritten == big)
+            #expect(own.fs.calls(.read).count == 2, "\(index)")
+        }
+        // Never answered: nothing is written.
+        let rig = Rig()
+        rig.fs.onlyAppends = appends
+        let job = await rig.interruptedUpload()
+        rig.fs.clearCalls()
+        rig.fs.setError(.read, path, .serverRefused(action: .read, path: path, reply: "Busy", isTemporary: true))
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(job.state == .failed("Connection lost"))
+        #expect(rig.fs.calls(.write).isEmpty)
+        #expect(rig.fs.calls(.remove).isEmpty)
+        #expect(rig.uploaded == bigNoise.prefix(1_300_000))
+    }
+
+    @Test func aFileThatKeepsGrowingIsNotWaitedForForever() async {
+        let rig = Rig(), fs = rig.fs
+        fs.onlyAppends = true
+        let job = await rig.interruptedUpload()
+        fs.setContent(bigNoise.prefix(100_000), at: "/dst/big.bin")
+        rig.onSleep.withLock { $0 = { count in
+            if count <= 60 { fs.setContent(bigNoise.prefix(100_000 + count * 1000), at: "/dst/big.bin") }
+        } }
+        fs.clearCalls()
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(job.failures.map(\.message) == [changed])
+        #expect(rig.pauses.count == 30)
+        #expect(fs.calls(.write).isEmpty)
+        #expect(fs.calls(.remove).isEmpty)
+    }
+
     // MARK: Replacements that had not begun
+
+    /// The question to open the old file was lost, and the file grows: that is somebody else.
+    @Test func anOldFileThatGrowsIsNotWaitedFor() async {
+        let rig = Rig(), fs = rig.fs
+        fs.failOnce(.write, "/dst/big.bin", .connectionLost)
+        rig.onSleep.withLock { $0 = { count in
+            if count <= 5 { fs.setContent(noise(5000 + count, seed: 3), at: "/dst/big.bin") }
+        } }
+        let job = rig.upload(replacing: noise(5000, seed: 3))
+        #expect(await waitDone(job))
+        #expect(job.failures.map(\.message) == [changed])
+        // Before the next attempt, and between two looks.
+        #expect(rig.pauses.count == 2)
+        #expect(fs.calls(.write).count == 1)
+    }
+
+    /// The question to open the file was lost, and the next one is refused: nothing was written.
+    @Test func aRefusalAfterALostQuestionIsReportedAsSuch() async {
+        let path = "/dst/big.bin"
+        let denied = RemoteError.permissionDenied(action: .write, path: path, user: "tester")
+        let rig = Rig(), old = noise(5000, seed: 3)
+        rig.fs.setError(.write, path, denied)
+        rig.fs.failOnce(.write, path, .connectionLost)
+        let job = rig.upload(replacing: old)
+        #expect(await waitDone(job))
+        #expect(job.failures.map(\.message) == [denied.userMessage])
+        #expect(rig.uploaded == old)
+
+        // The same when the old file went away meanwhile, and another came.
+        let gone = Rig(), other = Data("other".utf8)
+        gone.fs.failOnce(.write, path, .connectionLost)
+        let writes = Mutex(0), listings = Mutex(0)
+        gone.fs.onCall = { fs, call in
+            if call == "list /dst", listings.withLock({ $0 += 1; return $0 }) == 2 { fs.vanish(path) }
+            if call == "write " + path, writes.withLock({ $0 += 1; return $0 }) == 2 { fs.setContent(other, at: path) }
+        }
+        let job2 = gone.upload(replacing: old)
+        #expect(await waitDone(job2))
+        #expect(job2.failures.map(\.message) == [RemoteError.alreadyExists(path: path).userMessage])
+        #expect(gone.uploaded == other)
+    }
+
+    // MARK: Links that are replaced
+
+    private func uploadOverLink(_ rig: Rig, _ old: Data) -> TransferJob {
+        rig.local.addFile("/src/big.bin", bigNoise)
+        rig.fs.setContent(old, at: "/dst/big.bin")
+        rig.fs.makeLink("/dst/big.bin", targetDate: Date(timeIntervalSince1970: 1000))
+        ConflictScript { _ in (.replace, false) }.install(on: rig.manager)
+        return rig.manager.upload([fileURL("/src/big.bin")], to: "/dst")
+    }
+
+    /// A listing has the link's own size and date: what is behind it is looked at.
+    @Test(arguments: [false, true]) func aReplacedLinkGoesOn(appends: Bool) async {
+        let rig = Rig()
+        rig.fs.onlyAppends = appends
+        rig.fs.freeze(after: 1_300_000, .write, "/dst/big.bin")
+        let job = uploadOverLink(rig, noise(3_000_000, seed: 9))
+        await rig.drop()
+        rig.restore()
+        await rig.finish(job)
+        #expect(rig.uploaded == bigNoise)
+        #expect(rig.fs.bytesWritten == big)
+        #expect(job.notice == nil)
+        #expect(rig.fs.item(at: "/dst/big.bin")?.kind == .symlink(target: .file))
+
+        // Lost with the last answer: all of it is there.
+        let last = Rig()
+        last.fs.onlyAppends = appends
+        last.fs.loseAnswer(ofClosing: "/dst/big.bin")
+        let job2 = uploadOverLink(last, noise(100, seed: 9))
+        await last.finish(job2)
+        #expect(last.uploaded == bigNoise)
+        #expect(last.fs.bytesWritten == big)
+
+        let foreign = Rig()
+        foreign.fs.onlyAppends = appends
+        foreign.fs.freeze(after: 1_300_000, .write, "/dst/big.bin")
+        let job3 = uploadOverLink(foreign, noise(100, seed: 9))
+        await foreign.drop()
+        await expectLeftAlone(foreign, job3, noise(1_300_000, seed: 4), "foreign")
+    }
+
+    /// `f0` is under way and `f1`, a link, waits for its turn when the connection goes; so `f2`, another link, is only
+    /// looked at afterwards.
+    @Test(arguments: [false, true]) func aReplacedLinkNotBegunIsJudgedByItsTarget(appends: Bool) async {
+        let newDate = Date(timeIntervalSince1970: 2000)
+        let sameSize = Data("new 1".utf8), longer = Data("longer 1".utf8), old = Data("old 1".utf8)
+        let cases: [(what: Comment, new: Data?, date: Date?, fails: Bool)] = [
+            ("untouched", nil, nil, false), ("new date", sameSize, newDate, false), ("new size", longer, nil, false),
+            ("cannot be looked at", nil, nil, true),
+        ]
+        for (what, new, date, fails) in cases {
+            let rig = Rig(parallel: 1), fs = rig.fs
+            fs.onlyAppends = appends
+            fs.setListing("/dst", [])
+            for i in 0..<3 {
+                rig.local.addFile("/src/f\(i)", noise(1000, seed: UInt64(i + 1)))
+                fs.setContent(Data("old \(i)".utf8), at: "/dst/f\(i)")
+                fs.update("/dst/f\(i)") { $0.modified = Date(timeIntervalSince1970: 1000) }
+                if i > 0 { fs.makeLink("/dst/f\(i)", targetDate: Date(timeIntervalSince1970: 1000)) }
+            }
+            ConflictScript { _ in (.replace, true) }.install(on: rig.manager)
+            fs.setDelay(.write, "/dst/f0", .seconds(600))
+            if fails { fs.setError(.target, "/dst/f1", .permissionDenied(action: .list, path: "/dst/f1", user: "tester")) }
+            let job = rig.manager.upload((0..<3).map { fileURL("/src/f\($0)") }, to: "/dst")
+            #expect(await waitUntil { fs.openWriters == 1 && rig.manager.slots.waiting == 1 }, what)
+            // One look when it was decided to replace the link, and none at a file.
+            #expect(fs.calls(.target) == ["target /dst/f1"], what)
+            rig.lose()
+            #expect(await waitUntil { fs.openWriters == 0 }, what)
+            fs.setDelay(.write, "/dst/f0", nil)
+            if let new { fs.setContent(new, at: "/dst/f1") }
+            if let date { fs.setTargetDate("/dst/f1", date) }
+            rig.restore()
+            #expect(await waitDone(job), what)
+            #expect(job.state == .finished, what)
+            // What `f2` led to when "Replace" was said for all is not known.
+            let isLeftAlone = new != nil || fails
+            #expect(job.failures.map(\.name) == (isLeftAlone ? ["f1", "f2"] : ["f2"]), what)
+            #expect(job.failures.allSatisfy { $0.message == changed }, what)
+            #expect(fs.content(at: "/dst/f1") == (isLeftAlone ? new ?? old : noise(1000, seed: 2)), what)
+            #expect(fs.content(at: "/dst/f2") == Data("old 2".utf8), what)
+            #expect(fs.content(at: "/dst/f0") == noise(1000, seed: 1), what)
+            #expect(!fs.calls(.target).contains("target /dst/f0"), what)
+        }
+    }
+
+    @Test(arguments: [false, true]) func aLostQuestionToOpenALink(appends: Bool) async {
+        for (index, change) in [nil, noise(4000, seed: 5), noise(5000, seed: 5)].enumerated() {
+            let rig = Rig(), fs = rig.fs
+            fs.onlyAppends = appends
+            fs.failOnce(.write, "/dst/big.bin", .connectionLost)
+            if let change {
+                rig.onSleep.withLock { $0 = { count in
+                    guard count == 1 else { return }
+                    fs.setContent(change, at: "/dst/big.bin")
+                    fs.setTargetDate("/dst/big.bin", Date(timeIntervalSince1970: 2000))
+                } }
+            }
+            let job = uploadOverLink(rig, noise(5000, seed: 3))
+            if let change {
+                #expect(await waitDone(job))
+                #expect(job.failures.map(\.message) == [changed], "\(index)")
+                #expect(rig.uploaded == change)
+            } else {
+                await rig.finish(job)
+                #expect(rig.uploaded == bigNoise)
+            }
+        }
+    }
 
     /// `a`, `b` … replace old files, one after another; the connection goes while `a` is under way.
     private func replacing(_ count: Int, _ rig: Rig) async -> TransferJob {

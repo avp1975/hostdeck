@@ -600,7 +600,7 @@ struct PathMap<Value>: ExpressibleByDictionaryLiteral {
 }
 
 final class FakeFileSystem: RemoteFileSystem {
-    enum Op: String, Sendable { case home, list, stat, realpath, mkdir, rename, delete, chmod, read, write, remove, rmdir }
+    enum Op: String, Sendable { case home, list, stat, target, realpath, mkdir, rename, delete, chmod, read, write, remove, rmdir }
 
     private struct State {
         var home = "/home/tester"
@@ -620,6 +620,9 @@ final class FakeFileSystem: RemoteFileSystem {
         var refusesOffsets = false
         var closeDelay: Duration?
         var statDate: Date?
+        /// The dates of the files that links lead to.
+        var targetDates: [String: Date] = [:]
+        var failsReading: [String: (after: Int, error: RemoteError)] = [:]
         var listings: PathMap<[RemoteItem]> = ["/home/tester": []]
         var realpaths: PathMap<String> = [:]
         var delays: [String: Duration] = [:]
@@ -760,6 +763,27 @@ final class FakeFileSystem: RemoteFileSystem {
     var closeDelay: Duration? {
         get { state.withLock { $0.closeDelay } }
         set { state.withLock { $0.closeDelay = newValue } }
+    }
+
+    /// Makes what is listed at `path` a link to a file with the content set there. As on a real server the listing
+    /// has the link's own size and date, and only `file(behind:)` those of the file (`stat` has none of either, or
+    /// those of the file where files can only be appended to).
+    func makeLink(_ path: String, targetDate: Date) {
+        state.withLock { $0.targetDates[path] = targetDate }
+        update(path) { $0.kind = .symlink(target: .file); $0.size = 7; $0.modified = Date(timeIntervalSince1970: 500) }
+    }
+    func setTargetDate(_ path: String, _ date: Date) { state.withLock { $0.targetDates[path] = date } }
+
+    /// Once `bytes` bytes of `path` have been read by one stream, it fails with `error` (once).
+    func failReading(_ path: String, after bytes: Int, _ error: RemoteError) {
+        state.withLock { $0.failsReading[path] = (bytes, error) }
+    }
+    fileprivate func readFailure(_ path: String, done: Int) -> RemoteError? {
+        state.withLock { s in
+            guard let failure = s.failsReading[path], done >= failure.after else { return nil }
+            s.failsReading[path] = nil
+            return failure.error
+        }
     }
 
     /// `stat` gives every item this date (FTP: `MDTM` is exact, the dates in a listing are not).
@@ -906,7 +930,26 @@ final class FakeFileSystem: RemoteFileSystem {
         item.path = path
         item.name = RemotePath.lastName(path)
         if let statDate { item.modified = statDate }
+        if item.kind == .symlink(target: .file) {
+            if onlyAppends { return linked(item) }
+            return RemoteItem(path: path, name: item.name, kind: item.kind)
+        }
         return item
+    }
+
+    func file(behind path: String) async throws(RemoteError) -> RemoteItem {
+        try await begin(.target, path)
+        guard var item = item(at: path) else { throw .notFound(path: path) }
+        item.path = path
+        return item.kind == .symlink(target: .file) ? linked(item) : item
+    }
+
+    /// The file that the link `item` leads to.
+    private func linked(_ item: RemoteItem) -> RemoteItem {
+        state.withLock { s in
+            RemoteItem(path: item.path, name: item.name, kind: .file, size: UInt64(s.contents[item.path]?.count ?? 0),
+                       modified: s.targetDates[item.path])
+        }
     }
 
     func realpath(_ path: String) async throws(RemoteError) -> String {
@@ -1215,6 +1258,8 @@ final class FakeFileSystem: RemoteFileSystem {
         let parent = RemotePath.parent(path)
         guard s.listings[parent] != nil else { return }
         if let i = s.listings[parent]?.firstIndex(where: { s.same($0.path, path) }) {
+            // Of a link only the file behind it changes.
+            if case .symlink = s.listings[parent]?[i].kind { return }
             s.listings[parent]?[i].size = UInt64(size)
             if let permissions { s.listings[parent]?[i].permissions = permissions }
         } else {
@@ -1293,6 +1338,11 @@ final class FakeFileReader: RemoteFileReader {
         do {
             try await fs.chunkDelay(.read, path)
         } catch {
+            state.withLock { $0.failure = error }
+            markClosed()
+            throw error
+        }
+        if let error = fs.readFailure(path, done: state.withLock { $0.offset } - start) {
             state.withLock { $0.failure = error }
             markClosed()
             throw error
