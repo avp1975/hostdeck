@@ -55,7 +55,7 @@ final class SFTPFlightControl: Sendable {
     }
 
     private let state = Mutex(State())
-    /// Runs the requests of all streams, so that they go out in the order in which they were made or got their permits.
+    /// Runs the requests of all streams, one at a time until they are on their way. `SFTPStreamFlight` keeps the order.
     fileprivate let sender = InOrder()
 
     func streamOpened() {
@@ -163,6 +163,8 @@ final class SFTPStreamFlight: Sendable {
         /// Requests with a smaller number were sent before the stream was last at its allowance.
         var fullBefore = 0
         var stopped = false
+        /// Ends when the latest request is on its way or has failed.
+        var latest: AsyncStream<Never>?
     }
 
     private enum Permit { case given, awaited, refused }
@@ -184,22 +186,26 @@ final class SFTPStreamFlight: Sendable {
     func send<Answer: Sendable>(_ request: @escaping @Sendable () async throws -> Answer) -> Task<Answer, Error> {
         let allowance = control.allowance
         let (turns, turn) = AsyncStream.makeStream(of: Bool.self)
-        let (number, permit) = state.withLock { state -> (Int, Permit) in
-            let number = state.sent
+        let (sending, sent) = AsyncStream.makeStream(of: Never.self)
+        let (number, previous, permit) = state.withLock { state -> (Int, AsyncStream<Never>?, Permit) in
+            let number = state.sent, previous = state.latest
+            state.latest = sending
             state.sent += 1
             state.unanswered += 1
             if state.unanswered >= allowance { state.fullBefore = state.sent }
             // Asked for under this lock, so that `stop()` finds every request that waits.
-            if state.stopped { return (number, .refused) }
+            if state.stopped { return (number, previous, .refused) }
             let given = control.ask(for: ObjectIdentifier(self)) { given in
                 turn.yield(given)
                 turn.finish()
             }
-            return (number, given ? .given : .awaited)
+            return (number, previous, given ? .given : .awaited)
         }
         let asked = ContinuousClock.now
-        // Without this preference the requests would overtake each other on the way to the channel, and a connection
-        // cut meanwhile would leave gaps in a file on the server.
+        // Requests that overtake each other on the way to the channel would leave gaps in a file on the server when the
+        // connection is cut meanwhile. Permits come in the order of the calls, but the tasks may notice them in another
+        // one, so each waits for the one before it. That one says so just before it sends: with this preference no other
+        // task runs until it has sent and waits for the answer.
         return Task(executorPreference: control.sender) { [self] in
             let held = switch permit {
             case .given: true
@@ -207,6 +213,9 @@ final class SFTPStreamFlight: Sendable {
             case .refused: false
             }
             defer { if held { control.giveBack() } }
+            // Never long: the one before has its permit, or was refused it, no later than this one.
+            if let previous { for await _ in previous {} }
+            sent.finish()
             guard held, !state.withLock({ $0.stopped }) else {
                 state.withLock { $0.unanswered -= 1 }
                 throw RemoteError.cancelled

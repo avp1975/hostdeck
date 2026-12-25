@@ -170,6 +170,49 @@ struct SFTPFlightControlTests {
         #expect(turns.given == [9, 11])
     }
 
+    // MARK: Order of a stream
+
+    /// A request that got its permit before its task had begun must not overtake an older one that already waits, when
+    /// both get theirs at once.
+    @Test func permitsGivenTogetherKeepTheOrder() async throws {
+        let control = SFTPFlightControl(), order = Mutex<[Int]>([])
+        let busy = SFTPStreamFlight(control: control), stream = SFTPStreamFlight(control: control)
+        let stopped = SFTPStreamFlight(control: control)
+        stopped.stop()
+        /// Returns once the requests sent so far have run until they wait for something.
+        func settle() async { _ = await stopped.send {}.result }
+
+        // All permits are out; the last of these requests can hold up the thread that sends.
+        let (answers, answer) = AsyncStream.makeStream(of: Void.self)
+        let (holding, holds) = AsyncStream.makeStream(of: Void.self)
+        let goOn = DispatchSemaphore(value: 0)
+        let others = (1..<SFTPFlightControl.start).map { _ in
+            busy.send { while control.limit == SFTPFlightControl.start { try await Task.sleep(for: .milliseconds(1)) } }
+        }
+        let last = busy.send {
+            for await _ in answers {}
+            holds.finish()
+            Self.wait(for: goOn)
+        }
+        let first = stream.send { order.withLock { $0.append(1) } }
+        await settle()
+        #expect(control.waiting == 1)
+        answer.finish()
+        for await _ in holding {}
+        let second = stream.send { order.withLock { $0.append(2) } }
+        #expect(control.waiting == 2)
+        round(control, 30)
+        #expect(control.waiting == 0)
+        goOn.signal()
+
+        for task in others + [last, first, second] { try await task.value }
+        #expect(order.withLock { $0 } == [1, 2])
+        #expect(control.permitsOut == 0)
+        for flight in [busy, stream, stopped] { flight.end() }
+    }
+
+    private static func wait(for semaphore: DispatchSemaphore) { semaphore.wait() }
+
     // MARK: Simulated link
 
     enum Link: CaseIterable {

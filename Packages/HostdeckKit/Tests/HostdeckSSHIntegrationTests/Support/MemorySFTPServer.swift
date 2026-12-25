@@ -15,7 +15,7 @@ final class MemorySFTPServer: SFTPDelegate {
     let size: Int
     private let answers = Mutex(Answers.flowing)
     private let written = Mutex(0)
-    private let offsets = Mutex<[UInt64]>([])
+    private let offsets = Mutex<[[UInt64]]>([])
     private let requests = Mutex(Requests())
     private let listener = Mutex<Channel?>(nil)
     private let refusals = Mutex((writes: Set<UInt64>(), close: false))
@@ -32,8 +32,8 @@ final class MemorySFTPServer: SFTPDelegate {
     init(size: Int) { self.size = size }
 
     var bytesWritten: Int { written.withLock { $0 } }
-    /// Where the WRITE requests go, in the order they came.
-    var writeOffsets: [UInt64] { offsets.withLock { $0 } }
+    /// Where the WRITE requests go, in the order they came, for every opened file.
+    var writeOffsets: [[UInt64]] { offsets.withLock { $0 } }
     /// READ and WRITE requests received and not yet answered.
     var unanswered: Int { requests.withLock { $0.unanswered } }
     /// The most unanswered requests above the limit given to `watch`.
@@ -148,6 +148,15 @@ final class MemorySFTPServer: SFTPDelegate {
 
     private struct File: SFTPFileHandle {
         let server: MemorySFTPServer
+        let number: Int
+
+        init(server: MemorySFTPServer) {
+            self.server = server
+            number = server.offsets.withLock { offsets in
+                offsets.append([])
+                return offsets.count - 1
+            }
+        }
 
         func read(at offset: UInt64, length: UInt32) async throws -> ByteBuffer {
             try await server.answer()
@@ -155,7 +164,7 @@ final class MemorySFTPServer: SFTPDelegate {
         }
 
         func write(_ data: ByteBuffer, atOffset offset: UInt64) async throws -> SFTPStatusCode {
-            server.offsets.withLock { $0.append(offset) }
+            server.offsets.withLock { $0[number].append(offset) }
             try await server.answer()
             if server.refusals.withLock({ $0.writes.contains(offset) }) { return .failure }
             server.written.withLock { $0 += data.readableBytes }

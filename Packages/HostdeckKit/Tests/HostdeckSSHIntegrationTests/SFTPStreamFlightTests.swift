@@ -99,8 +99,26 @@ final class SFTPStreamFlightTests {
             let writer = try await writer(fs)
             for _ in 0..<8 { try await writer.write(Data(count: 1 << 20)) }
             try await writer.close()
-            #expect(server.writeOffsets.count > 200)
-            #expect(server.writeOffsets == server.writeOffsets.sorted())
+            #expect(server.writeOffsets.map(\.count) == [264])
+            #expect(server.writeOffsets.allSatisfy { $0 == $0.sorted() })
+        }
+    }
+
+    @Test func manyFilesAreWrittenEachInItsOrder() async throws {
+        try await withServer(warm: false) { server, _, fs in
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<8 {
+                    let writer = try await writer(fs)
+                    group.addTask {
+                        for _ in 0..<4 { try await writer.write(Data(count: 1 << 20)) }
+                        try await writer.close()
+                    }
+                }
+                try await group.waitForAll()
+            }
+            #expect(server.writeOffsets.map(\.count) == Array(repeating: 132, count: 8))
+            #expect(server.writeOffsets.allSatisfy { $0 == $0.sorted() })
+            await expectAllReturned(fs)
         }
     }
 
