@@ -410,9 +410,9 @@ extension FileTransfer {
     }
 
     /// Compares the first `size` bytes on the server with the Mac file, `source`: of a small one all of them, of a
-    /// larger one the end. What comes after the `confirmed` bytes is all compared, and may have gaps, since requests that
-    /// were sent later may have been stored earlier. nil: that is not known, and a gap counts as a difference. `.ours`
-    /// also when the server does not let the file be read.
+    /// larger one the end. `size` is that of the file there. What comes after the `confirmed` bytes is all compared, and
+    /// may have gaps, since requests that were sent later may have been stored earlier. nil: that is not known, and a gap
+    /// counts as a difference. `.ours` also when the server does not let the file be read.
     private func compareWithSource(
         _ path: String, _ source: LocalItemAttributes, upTo size: UInt64, confirmed: UInt64?,
         _ calls: TransferCalls, _ holdsSlot: inout Bool
@@ -458,8 +458,9 @@ extension FileTransfer {
         }
     }
 
-    /// Whether `there` is `here`, except for ranges of zeros from `gapsFrom` on: there the server has stored nothing
-    /// yet. A single zero is no gap: requests have several kilobytes.
+    /// Whether `there`, which ends where the file on the server ends, is `here`, except for ranges of zeros from
+    /// `gapsFrom` on: there the server has stored nothing yet. A single zero is no gap: requests have several kilobytes.
+    /// Nor are zeros up to the end: the file is only as long as it is because something was stored behind every gap.
     static func isSame(_ there: Data, _ here: Data, gapsFrom: Int) -> Bool {
         guard there.count == here.count else { return false }
         if there == here { return true }
@@ -475,7 +476,7 @@ extension FileTransfer {
                     var start = i, end = i
                     while start > gapsFrom, there[start - 1] == 0 { start -= 1 }
                     while end < there.count, there[end] == 0 { end += 1 }
-                    guard end > i, end - start >= smallestGap else { return false }
+                    guard end > i, end < there.count, end - start >= smallestGap else { return false }
                     i = end
                 }
                 return true

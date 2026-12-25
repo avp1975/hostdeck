@@ -596,15 +596,27 @@ private let cannotNotice = "Started over: the server cannot continue a file"
     /// The requests of the connection that was cut did not come in the order of the file: our own part has a gap.
     @Test(arguments: [900_000, 2_500_000]) func ourOwnPartWithAGapIsStartedOver(size: Int) async {
         let content = Data(bigNoise.prefix(size))
-        for part in [Data(count: 32_000) + content[32_000..<200_000],
-                     content.prefix(134_000) + Data(count: 6000) + content[140_000..<200_000]] {
+        // At the start, a short one, and one across the border of two blocks of 64 KiB.
+        for gap in [0..<32_000, 134_000..<140_000, 120_000..<152_000] {
+            var part = Data(content.prefix(200_000))
+            part.replaceSubrange(gap, with: Data(count: gap.count))
             let rig = Rig()
             let job = await rig.interruptedUpload(content, after: 0)
-            rig.fs.setContent(Data(part), at: "/dst/big.bin")
+            rig.fs.setContent(part, at: "/dst/big.bin")
             rig.restore()
             await rig.finish(job)
             #expect(job.failures.isEmpty, "\(job.failures)")
             #expect(rig.uploaded == content)
+        }
+    }
+
+    /// Zeros up to the end of the file are no gap: something stored behind it makes a file that long.
+    @Test(arguments: [900_000, 2_500_000]) func zerosOfOthersAreNotAGap(size: Int) async {
+        let content = Data(bigNoise.prefix(size))
+        for other in [Data(count: 150_000), content.prefix(1000) + Data(count: 100_000)] {
+            let rig = Rig()
+            let job = await rig.interruptedUpload(content, after: 0)
+            await expectLeftAlone(rig, job, Data(other), "\(other.count)")
         }
     }
 
@@ -684,7 +696,8 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         let mine = bigNoise.prefix(1_300_000), tail = bigNoise[1_300_000..<1_310_000]
         var zeroByte = Data(bigNoise.prefix(1_310_000))
         zeroByte[(1_305_000..<1_310_000).first { zeroByte[$0] != 0 }!] = 0
-        for other in [mine + noise(5000, seed: 4), mine + tail + noise(500, seed: 4), mine + Data(count: 6000) + noise(500, seed: 4), zeroByte] {
+        let endsInZeros = [mine + Data(count: 10_000), mine + tail.prefix(2000) + Data(count: 8000)]
+        for other in [mine + noise(5000, seed: 4), mine + tail + noise(500, seed: 4), mine + Data(count: 6000) + noise(500, seed: 4), zeroByte] + endsInZeros {
             let rig = Rig()
             let job = await rig.interruptedUpload(replacing: replacing ? noise(100, seed: 3) : nil)
             await expectLeftAlone(rig, job, Data(other), "\(other.count)")
