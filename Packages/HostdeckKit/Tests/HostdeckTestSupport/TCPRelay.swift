@@ -58,6 +58,13 @@ public final class TCPRelay: Sendable {
         for side in sides { side.resume() }
     }
 
+    /// Resets the clients' connections to these server ports only; the server notices nothing at first.
+    public func reset(_ ports: some Sequence<Int>) {
+        let ports = Set(ports)
+        let sides = state.withLock { Array($0.sides.values) }
+        for side in sides where side.serverPort.map(ports.contains) == true { side.reset() }
+    }
+
     public func stop() async {
         let (listeners, sides) = state.withLock { s in
             s.outage = .cut
@@ -114,7 +121,7 @@ private final class RelaySide: ChannelInboundHandler, @unchecked Sendable {
     private let channel: Channel
     private let direction: TCPRelay.Direction
     /// Of the client's end, which connects the other one.
-    private let serverPort: Int?
+    let serverPort: Int?
     /// Both ends hold each other, so it is let go when this end is over.
     private var peer: RelaySide?
     private var isConnecting = false

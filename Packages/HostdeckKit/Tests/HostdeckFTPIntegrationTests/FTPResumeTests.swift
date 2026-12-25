@@ -53,3 +53,30 @@ import Testing
         try await run(server) { try await $0.cancelledWhileWaiting() }
     }
 }
+
+/// Only the TLS connection for the data is reset, without the `close_notify` that ends it properly (vsftpd).
+@Suite("FTPS data connection reset (stand)", .english, .enabled(if: itEnabled), .serialized, .timeLimit(.minutes(1)))
+struct FTPSDataResetTests {
+    @Test func aResetDownloadIsNotComplete() async throws {
+        let stand = FTPStand(), dataPorts = 21100...21109
+        let relay = try await TCPRelay.start(to: Array(dataPorts))
+        let folder = FileManager.default.temporaryDirectory.appending(path: "hostdeck-ftps-reset-\(UUID().uuidString)")
+        let connection = try await FTPConnection.open(
+            server: StandServer.vsftpd.server(stand), password: stand.password,
+            certificates: CertificateTrustStore(file: folder.appending(path: "trusted_certificates.json")),
+            decide: { _, _ in true }, dataPort: { relay.port(for: $0) })
+        let reader = try await connection.transferFileSystem().openRead("/config/fixtures/media/random-8m.bin")
+        #expect(reader.size == 8_388_608)
+        #expect(try await !reader.read(maxLength: 65_536).isEmpty)
+        relay.reset(dataPorts)
+        await #expect(throws: RemoteError.connectionLost) { () async throws in
+            while try await !reader.read(maxLength: 65_536).isEmpty {}
+        }
+        await reader.close()
+        let listed = try await connection.fileSystem().list("/config/fixtures/media")
+        #expect(listed.contains { $0.name == "random-8m.bin" })
+        await connection.close()
+        await relay.stop()
+        try? FileManager.default.removeItem(at: folder)
+    }
+}
