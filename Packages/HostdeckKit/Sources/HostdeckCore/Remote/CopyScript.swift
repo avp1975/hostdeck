@@ -157,10 +157,11 @@ enum ServerCopy {
 
     /// The copying shell and, in `watch`, its watcher. Descriptor 3 takes the errors.
     ///
-    /// - However this shell ends (a failed fork ends it too), its EXIT trap ends `cp` and the
-    ///   watcher and turns into `rm`: nothing of that needs a new process. It is set after the
-    ///   watcher is started: a bash that gets a deadly signal right after a fork runs the EXIT trap
-    ///   of its parent, and the watcher would remove a copy that is whole.
+    /// - However this shell ends, its EXIT trap ends `cp` and the watcher and turns into `rm`:
+    ///   nothing of that needs a new process. It is set after the watcher is started: a bash that
+    ///   gets a deadly signal right after a fork runs the EXIT trap of its parent, and the watcher
+    ///   would remove a copy that is whole. When not even the watcher can be started, this shell
+    ///   ends without that trap; there is nothing to clean up yet.
     /// - The watcher is started first, so `cp` never runs without one. It leaves by itself only
     ///   when it cannot go on (no `sleep`, no new process), and says so with USR2: `cp` is killed
     ///   at once then, as there is nobody left to count seconds. A watcher that somebody else
@@ -168,20 +169,27 @@ enum ServerCopy {
     /// - A signal to all processes of the script reaches the watcher (or its `sleep`) too: it stays,
     ///   so that a `cp` which does not listen to TERM still gets KILL. It speaks up only after a
     ///   whole second, however many signals come, so `cp` always has the time to end by itself.
+    ///   Until its traps are set it ignores such signals, as this shell does while starting it. If
+    ///   the main shell ended with one, the watcher sees that after its first second.
     /// - A new child first has the handlers of its parent, then forgets them and whatever they
-    ///   noted: a signal that this shell has a trap for may be lost on the way to a watcher that
-    ///   has not set its own traps yet. A quick `cp` ends within that time.
-    /// - So ALRM ends the watcher: this shell never sets a trap for it, and it ends the watcher
-    ///   before that has its trap, too (no `sleep` is there yet). TERM would not do: it may be
-    ///   ignored since before the script. The `sleep` goes with the watcher (`$!`, unless that is
-    ///   already `over`). The watcher must not hold descriptor 3, or a round would not
-    ///   end without this shell; closed by `exec`, as dash keeps a duplicate for a redirection.
+    ///   noted: a signal this shell has a trap for may be lost on the way to a new watcher. A quick
+    ///   `cp` ends within that time. Later a shell may be slow to run a trap, or never do it.
+    /// - So the watcher is ended by a signal that neither shell has a trap for when it is sent: the
+    ///   system does it, at any moment. That is PROF, as bash has a handler of its own for most
+    ///   others, and KILL would look like somebody else's. If PROF does not get through (ignored or
+    ///   blocked since before the script; this shell tries it on itself), it is KILL all the same,
+    ///   and a watcher that somebody else killed goes unnoticed.
+    /// - The watcher's `sleep` may outlive it, by a second at most, and holds nothing the command
+    ///   waits for. The watcher must not hold descriptor 3, or a round would not end without this
+    ///   shell; closed by `exec`, as dash keeps a duplicate for a redirection.
     ///   Should somebody kill the watcher, its number may already be another process's when this
     ///   shell signals it: a shell cannot tell.
     /// - URG tells the watcher that this shell was asked to stop. Without a trap URG does nothing,
     ///   so an early one is lost but does not leave `cp` unwatched. Therefore the watcher sends URG
     ///   itself once its traps are set, and a shell that was asked to stop before that tells it
     ///   again (`tell`). Any other shell has no trap for URG, and its `wait` is not disturbed.
+    /// - bash 3.2 may wait for ever for a `cp` that ended just when a signal came. It has taken
+    ///   note of that end, so the number is free: `halt` looks first and then ends this shell.
     /// - `mv` moves INTO an existing folder. That is checked right before; should a folder appear
     ///   even after that, the copy is looked for inside it and removed.
     private static let copyingShell = #"""
@@ -191,6 +199,7 @@ enum ServerCopy {
         halt() {
           stop=$((stop + 1))
           [ -n "$p" ] || return 0
+          kill -0 "$p" || { p=; exit 0; }
           if [ "$stop" -gt 2 ]; then kill -KILL "$p"; else kill -TERM "$p"; fi
         }
         plain() {
@@ -202,9 +211,9 @@ enum ServerCopy {
           trap '' HUP INT TERM URG USR1 USR2
           [ -z "$p" ] || { kill -KILL "$p"; wait "$p"; p=; }
           if [ -n "$w" ]; then
-            kill -ALRM "$w"
+            kill -"$end" "$w"
             wait "$w"
-            case $? in 137|143) stop=1;; esac
+            case $?$end in 137PROF|143*) stop=1;; esac
             w=
           fi
         }
@@ -214,7 +223,6 @@ enum ServerCopy {
           gone= woken= over=$!
           wake() { woken=1; [ "$!" = "$over" ] || kill -KILL "$!"; }
           trap 'kill -0 "$$" && kill -USR2 "$$"' EXIT
-          trap 'trap - EXIT; wake; exit 0' ALRM
           trap 'gone=1; wake' HUP INT TERM URG USR1 USR2
           kill -URG "$$"
           while :; do
@@ -236,14 +244,18 @@ enum ServerCopy {
           trap - EXIT
         }
         trap '' PIPE
-        trap '[ "$stop" != 0 ] || halt; trap tell URG; tell' HUP INT TERM
+        end=KILL
+        trap end=PROF PROF
+        kill -PROF "$$"
+        trap - PROF
         trap halt USR1
         trap 'left=1 w= stop=2; halt' USR2
+        trap '' HUP INT TERM
         watch &
         w=$!
+        trap '[ "$stop" != 0 ] || halt; trap tell URG; tell' HUP INT TERM
         trap 'finish; exec rm -rf -- "$t"' EXIT
         [ -z "$left" ] || w=
-        [ "$stop" = 0 ] || tell
         \#(tool) cp "$o" -- "$s" "$t" >/dev/null 2>&3 3>&- &
         p=$!
         [ "$stop" = 0 ] || halt

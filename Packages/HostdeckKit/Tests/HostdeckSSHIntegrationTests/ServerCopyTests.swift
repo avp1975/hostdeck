@@ -99,16 +99,27 @@ final class ServerCopyTests {
 
     /// The server's processes that belong to a copy in `place`: those in the process group of one of
     /// its commands (a process stays in it when its parent is gone, as a left `sleep` would be) and
-    /// any with its paths or the encoded script in their arguments.
+    /// any with its paths or the encoded script in their arguments. One that has ended and was not
+    /// waited for yet does not count.
     private func processes(_ place: Place) async throws -> [String] {
         let shells = String(ServerCopy.command("s='" + place.base).dropFirst(40).prefix(120))
-        let output = try await sh(place.helper, "cat \(q(place.base))-tools/groups 2>/dev/null; echo; ps -eo pid,pgid,args")
+        let output = try await sh(place.helper, "cat \(q(place.base))-tools/groups; echo; ps -eo pid,pgid,stat,args")
         let groups = Set(output.split(separator: "\n", omittingEmptySubsequences: false).prefix { !$0.isEmpty })
+        try #require(!groups.isEmpty, "no command has noted its process group")
         return output.split(separator: "\n").map(String.init).filter { line in
-            let fields = line.split(separator: " ", maxSplits: 2)
-            guard fields.count == 3, !line.hasSuffix("<defunct>") else { return false }
+            let fields = line.split(separator: " ", maxSplits: 3)
+            guard fields.count == 4, !fields[2].hasPrefix("Z") else { return false }
             return groups.contains(fields[1]) || line.contains(place.base + "/") || line.contains(shells)
         }
+    }
+
+    /// Nothing of the copies in `place` runs any more, except a `sleep` of a watcher that has ended:
+    /// that goes within its second.
+    private func expectEnded(_ place: Place) async throws {
+        let left = try await processes(place)
+        #expect(left.allSatisfy { $0.hasSuffix("sleep 1") }, "\(left)")
+        try await Task.sleep(for: .milliseconds(left.isEmpty ? 0 : 1500))
+        #expect(try await processes(place).isEmpty)
     }
 
     @Test(arguments: Setup.allCases)
@@ -140,9 +151,9 @@ final class ServerCopyTests {
             #expect(try await copy("src/f", to: "broken", at: place) == .destinationTaken)
             #expect(try await names(place) == ["broken", "dst", "file", "outside", "src"])
             #expect(try await sh(place.helper, "ls -A \(q(place.base))/outside").isEmpty)
-            #expect(try await processes(place).isEmpty)
             // Eight copies; none waited for the watching loop's second.
             #expect(ContinuousClock.now - started < .seconds(6))
+            try await expectEnded(place)
         }
     }
 
@@ -207,7 +218,7 @@ final class ServerCopyTests {
             }
             #expect(try await names(place) == ["closed", "outside", "src", odd].sorted())
             #expect(try await sh(place.helper, "cd \(q(place.base))/outside; stat -c %a .; cat x") == "500\n3\n")
-            #expect(try await processes(place).isEmpty)
+            try await expectEnded(place)
         }
     }
 
