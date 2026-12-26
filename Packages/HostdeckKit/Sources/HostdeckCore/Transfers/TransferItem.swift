@@ -140,7 +140,12 @@ public final class TransferJob: Identifiable {
     public private(set) var finishedAt: Date?
     /// Files and folders that were not transferred, with the reason; `name` is the path inside
     /// the job (`site/css/a.css`).
-    public private(set) var failures: [(name: String, message: String)] = []
+    public var failures: [(name: String, message: String)] {
+        remains.isEmpty ? reported : reported + remains.map { ($0.name, $0.message) }
+    }
+    private var reported: [(name: String, message: String)] = []
+    /// What the job has left on the server and is still to be removed there.
+    private var remains: [(id: UUID, name: String, message: String)] = []
 
     /// Why a file had to be sent from its start again ("Started over: …"); the latest one.
     public private(set) var notice: String?
@@ -257,9 +262,18 @@ public final class TransferJob: Identifiable {
         publish()
     }
 
+    /// Says in `failures` that something of the job's item `name` is on the server, until `noteRemoved(id)`.
+    func noteRemains(_ id: UUID, _ name: String, _ message: String) {
+        remains.append((id, name, message))
+    }
+
+    func noteRemoved(_ id: UUID) {
+        if remains.contains(where: { $0.id == id }) { remains.removeAll { $0.id == id } }
+    }
+
     /// Copies the counters into the observed properties (only what changed).
     func publish() {
-        let snapshot = progress.snapshot(failuresFrom: failures.count)
+        let snapshot = progress.snapshot(failuresFrom: reported.count)
         let total = UInt64(max(snapshot.totalBytes, 0))
         let done = UInt64(max(snapshot.doneBytes, 0))
         if totalBytes != total { totalBytes = total }
@@ -271,7 +285,7 @@ public final class TransferJob: Identifiable {
         if isIndeterminate != snapshot.isIndeterminate { isIndeterminate = snapshot.isIndeterminate }
         if goesThroughMac != snapshot.goesThroughMac { goesThroughMac = snapshot.goesThroughMac }
         if notice != snapshot.notice { notice = snapshot.notice }
-        if !snapshot.newFailures.isEmpty { failures.append(contentsOf: snapshot.newFailures) }
+        if !snapshot.newFailures.isEmpty { reported.append(contentsOf: snapshot.newFailures) }
         updateSpeed(done)
     }
 

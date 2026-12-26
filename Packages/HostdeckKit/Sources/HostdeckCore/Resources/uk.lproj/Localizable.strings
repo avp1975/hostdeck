@@ -108,9 +108,12 @@
 "The replaced file “%@” was kept as “%@”." = "Замінений файл «%1$@» збережено як «%2$@».";
 "“%@” still has this name." = "«%@» досі має цю назву.";
 "No answer came from the server: the item may have its old or its new name." = "Сервер не відповів: об’єкт може мати стару або нову назву.";
-"The item may now be called “%@”. Hostdeck gives it its old name back as soon as it can, or another one if that is taken." = "Зараз об’єкт може мати назву «%@». Hostdeck поверне йому стару назву, щойно зможе, або дасть іншу, якщо стара зайнята.";
-"The item may now be called “%@”. Hostdeck gives it its new name as soon as it can." = "Зараз об’єкт може мати назву «%@». Hostdeck дасть йому нову назву, щойно зможе.";
+"The item may now be called “%@”. While this tab stays open, Hostdeck gives it its old name back as soon as it can, or another one if that is taken." = "Зараз об’єкт може мати назву «%@». Доки цю вкладку відкрито, Hostdeck поверне йому стару назву, щойно зможе, або дасть іншу, якщо стара зайнята.";
+"The item may now be called “%@”. While this tab stays open, Hostdeck gives it its new name as soon as it can." = "Зараз об’єкт може мати назву «%@». Доки цю вкладку відкрито, Hostdeck дасть йому нову назву, щойно зможе.";
 "“%@” may still be called “%@”: Hostdeck could not give it another name." = "«%1$@» може й досі мати назву «%2$@»: Hostdeck не зміг дати йому іншу.";
+"“%@” in the folder %@ may now be called “%@”." = "«%1$@» у папці %2$@ зараз може мати назву «%3$@».";
+"and %lld more" = "і ще %lld";
+"Hostdeck puts this right as soon as it can, but only while the tab stays open." = "Hostdeck виправить це, щойно зможе, але лише доки вкладку відкрито.";
 "“%@” could not get its old name back and is now called “%@”." = "«%1$@» не вдалося повернути стару назву, тепер це «%2$@».";
 "Renaming “%@”" = "Перейменування «%@»";
 "The file changed while it was copied: the copy may be incomplete." = "Файл змінився під час копіювання: копія може бути неповною.";

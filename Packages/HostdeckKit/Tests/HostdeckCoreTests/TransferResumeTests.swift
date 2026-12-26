@@ -1032,11 +1032,10 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         let job = await rig.interruptedUpload()
         job.cancel()
         #expect(await waitDone(job))
-        #expect(job.failures.isEmpty)
         let other = noise(1_305_000, seed: 4)
         rig.fs.setContent(other, at: "/dst/big.bin")
         rig.restore()
-        #expect(await waitUntil { !job.failures.isEmpty })
+        #expect(await waitUntil { rig.manager.leftovers.isEmpty })
         #expect(job.failures.map(\.message) == [partial])
         #expect(rig.uploaded == other)
         #expect(rig.fs.calls(.remove).isEmpty)
@@ -1431,11 +1430,37 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         let job = await rig.interruptedUpload()
         await rig.manager.cancelAll(waitingAtMost: .seconds(5))
         #expect(job.state == .cancelled)
-        #expect(job.failures.isEmpty)
+        // Said at once: the tab may be closed before the part can be removed.
+        #expect(job.errors.map(\.message) == [partial] && job.errors.map(\.name) == ["big.bin"])
         #expect(rig.uploaded == bigNoise.prefix(1_300_000))
+        #expect(rig.manager.hiddenItems.isEmpty)
         rig.restore()
-        #expect(await waitUntil { rig.uploaded == nil })
+        #expect(await waitUntil { rig.uploaded == nil && job.failures.isEmpty })
         #expect(rig.fs.calls(.remove) == ["remove /dst/big.bin"])
+    }
+
+    @Test func aPartIsStillStatedWhenItCannotBeRemoved() async {
+        // The connection goes again; then the server refuses; then the tab goes to another server.
+        for refuses in [true, false] {
+            let rig = Rig()
+            rig.manager.leftoverPause = .milliseconds(1)
+            let job = await rig.interruptedUpload()
+            job.cancel()
+            #expect(await waitDone(job))
+            rig.fs.setError(.stat, "/dst/big.bin", .connectionLost)
+            rig.restore()
+            #expect(await waitUntil { !rig.fs.calls(.stat).isEmpty })
+            await rig.manager.cancelAll(waitingAtMost: .seconds(5))
+            #expect(job.failures.map(\.message) == [partial])
+            rig.lose()
+            rig.fs.setError(.stat, "/dst/big.bin", refuses ? .other("no") : nil)
+            let jump = Server(name: "j", host: "jump.example", user: "u")
+            rig.restore(to: refuses ? nil : ServerRoute(to: Server(name: "s", host: "one.example", user: "u"), via: [jump]))
+            await rig.manager.cancelAll(waitingAtMost: .seconds(5))
+            #expect(rig.manager.leftovers.isEmpty)
+            #expect(job.failures.map(\.message) == [partial])
+            #expect(rig.uploaded == bigNoise.prefix(1_300_000))
+        }
     }
 
     @Test func aPartThatSomebodyElseWroteToStays() async {
@@ -1450,6 +1475,7 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         #expect(await waitUntil { rig.fs.calls(.stat).count == 1 })
         await rig.manager.cancelAll(waitingAtMost: .seconds(5))
         #expect(rig.uploaded == other)
+        #expect(job.failures.map(\.message) == [partial])
         #expect(rig.fs.calls(.remove).isEmpty)
     }
 
@@ -1467,6 +1493,8 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         await rig.manager.cancelAll(waitingAtMost: .seconds(5))
         #expect(again.state == .finished)
         #expect(again.failures.isEmpty)
+        // The part is not there any more.
+        #expect(job.failures.isEmpty)
         #expect(rig.uploaded == bigNoise)
     }
 

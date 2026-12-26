@@ -533,7 +533,7 @@ extension FileTransfer {
         }
 
         let part = UploadPart(name: display, confirmed: await state.writer?.confirmed() ?? 0, sent: state.sent,
-                              full: state.full, claim: claim)
+                              full: state.full, wasOpened: state.opened, claim: claim)
         // Another upload has had the file meanwhile: it is that one's now.
         guard uploadPaths.beginRemoval(claim) else {
             report()

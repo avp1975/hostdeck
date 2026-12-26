@@ -577,6 +577,22 @@ public final class Session: Identifiable {
     /// A rename of several items is running, or an item it has left under a temporary name is getting a proper one.
     public var isRenaming: Bool { !renames.isEmpty || transfers.isGivingNamesBack }
 
+    /// Items that closing the tab, or connecting it to another server, may leave under a temporary name.
+    public var hiddenItems: [HiddenItem] {
+        var items = transfers.hiddenItems
+        for item in renames.values.compactMap(\.closing.hidden) where !items.contains(item) { items.append(item) }
+        return items
+    }
+
+    /// Whether the tab may be connected now: the jump servers may have been changed so that it would go to another server
+    /// than before, out of reach of `hiddenItems`. Only the person can want that.
+    private func mayLeaveHiddenItems(_ manager: SessionManager, interactive: Bool) async -> Bool {
+        let items = hiddenItems
+        guard !items.isEmpty, let jumps = try? manager.jumpServers(server),
+              transfers.isAnotherServer(ServerRoute(to: server, via: jumps)) else { return true }
+        return interactive ? await manager.confirmLeaving(items) : false
+    }
+
     /// Tells the renames of several items to stop; the time that `closeEditors` waits for them begins now.
     public func stopRenames() {
         for rename in renames.values {
@@ -709,6 +725,14 @@ public final class Session: Identifiable {
     private func establish(attempt current: Int, previous: State, previousMessage: ServerMessage?,
                            interactive: Bool) async -> ConnectOutcome {
         guard let manager, !isClosed else { return .superseded }
+        let mayConnect = await mayLeaveHiddenItems(manager, interactive: interactive)
+        guard current == attempt, !isClosed else { return .superseded }
+        guard mayConnect else {
+            serverMessage = previousMessage
+            state = previous
+            endReconnectingNotice()
+            return .cancelled
+        }
         let opened = await manager.openConnection(
             server: server, memorySecrets: rememberedSecrets, rejected: rejectedSecrets, interactive: interactive,
             signInProgress: { [weak self] isAwaiting, message in

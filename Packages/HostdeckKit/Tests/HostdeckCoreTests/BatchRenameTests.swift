@@ -531,6 +531,91 @@ private enum Cyrillic {
         #expect(s.files() == ["1=1", "2=2", "3=3"])
     }
 
+    // MARK: Leaving an item under its temporary name
+
+    private func temporaryName(_ s: Stand) throws -> String {
+        try #require(s.fs.listing("/d")?.map(\.name).first { $0.hasPrefix(".hostdeck-") })
+    }
+
+    /// Closing the tab asks about it until it has its name back.
+    @Test func hiddenItemIsKnownUntilItHasItsNameBack() async throws {
+        let s = try await stand(["1", "2"])
+        #expect(s.manager.hiddenItems.isEmpty)
+        s.fs.loseAnswer(ofRenaming: "/d/1")
+        let result = await s.session.rename(s.plan([("1", "2"), ("2", "1")])) { _ in }
+        let temporary = try temporaryName(s)
+        #expect(text(result.failures) == ["1: The item may now be called \u{201C}\(temporary)\u{201D}. While this tab stays open, "
+            + "Hostdeck gives it its old name back as soon as it can, or another one if that is taken."])
+        #expect(s.session.hiddenItems == [HiddenItem(path: "/d/" + temporary, original: "/d/1")])
+        #expect(s.manager.hiddenItems == s.session.hiddenItems)
+        await s.reconnect()
+        #expect(await waitUntil { s.session.hiddenItems.isEmpty })
+        #expect(s.files() == ["1=1", "2=2"])
+    }
+
+    /// The server has stopped answering, and the tab does not know yet.
+    @Test func hiddenItemIsKnownWhileTheRenameRuns() async throws {
+        let s = try await stand(["1", "2"])
+        let session = s.session, plan = s.plan([("1", "2"), ("2", "1")])
+        s.fs.onCall = { fs, call in if call == "rename /d/2 -> /d/1" { fs.freeze() } }
+        let task = Task { await session.rename(plan) { _ in } }
+        #expect(await waitUntil { s.fs.stuckCalls == 1 })
+        #expect(session.hiddenItems == [HiddenItem(path: "/d/" + (try temporaryName(s)), original: "/d/1")])
+        s.fs.thaw()
+        s.fs.failStuck()
+        #expect(await task.value.connectionLost)
+        // The connection works again after all.
+        #expect(await waitUntil { session.hiddenItems.isEmpty })
+        #expect(s.files() == ["1=1", "2=2"])
+    }
+
+    /// A changed jump server leads somewhere else: only the person may leave the item behind.
+    @Test func anotherServerIsAskedAboutFirst() async throws {
+        let s = try await stand(["1", "2"])
+        s.fs.loseAnswer(ofRenaming: "/d/1")
+        _ = await s.session.rename(s.plan([("1", "2"), ("2", "1")])) { _ in }
+        s.factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { s.session.state == .disconnected })
+        s.fs.disconnected = false
+        let jump = keyServer("jump")
+        s.manager.jumpServers = { _ in [jump] }
+        let items = s.session.hiddenItems, connections = s.factory.connectCount
+        #expect(items.count == 1)
+        var asked: [[HiddenItem]] = [], answer = false
+        s.manager.confirmLeaving = { asked.append($0); return answer }
+
+        // Not by itself.
+        #expect(await s.session.runConnect(interactive: false) == .cancelled)
+        #expect(asked.isEmpty && s.session.state == .disconnected)
+        await s.session.reconnect()
+        #expect(asked == [items] && s.session.state == .disconnected && s.factory.connectCount == connections)
+        #expect(s.session.hiddenItems == items)
+
+        answer = true
+        await s.session.reconnect()
+        #expect(asked == [items, items] && s.session.state == .connected && s.session.hiddenItems.isEmpty)
+        #expect(s.session.transfers.jobs.flatMap(\.errors).count == 1)
+        // Nothing is left to ask about.
+        s.factory.lastConnection?.simulateDisconnect()
+        #expect(await waitUntil { s.session.state == .disconnected })
+        s.manager.jumpServers = { _ in [] }
+        await s.session.reconnect()
+        #expect(asked.count == 2 && s.session.state == .connected)
+    }
+
+    @Test func hiddenItemsAreNamed() {
+        func items(_ count: Int) -> [HiddenItem] {
+            (0..<count).map { HiddenItem(path: "/var/www/.hostdeck-\($0)", original: "/var/www/\($0).txt") }
+        }
+        let last = "Hostdeck puts this right as soon as it can, but only while the tab stays open."
+        func line(_ index: Int) -> String {
+            "\u{201C}\(index).txt\u{201D} in the folder /var/www may now be called \u{201C}.hostdeck-\(index)\u{201D}."
+        }
+        #expect(HiddenItem.warning([]) == nil)
+        #expect(HiddenItem.warning(items(1)) == [line(0), last].joined(separator: "\n"))
+        #expect(HiddenItem.warning(items(7)) == ((0..<5).map(line) + ["and 2 more", last]).joined(separator: "\n"))
+    }
+
     /// The server does not let the item have its old name: that is said, once.
     @Test func oldNameIsRefusedAfterReconnecting() async throws {
         let s = try await stand(["1", "2"])

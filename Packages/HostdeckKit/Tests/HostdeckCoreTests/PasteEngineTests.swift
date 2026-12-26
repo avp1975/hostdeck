@@ -984,6 +984,8 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
     /// Somebody else's file under the old name is no proof that the new one is there.
     @Test func setAsideFileIsKeptWhenSomethingElseTookItsName() async throws {
         let (fs, manager, job) = try await replaceWithALostAnswer(renamed: false)
+        // The person's own file: closing the tab now asks.
+        #expect(manager.hiddenItems.map(\.name) == ["a.txt"] && manager.hiddenItems.map(\.folder) == ["/dst"])
         fs.setContent(Data("else".utf8), at: "/dst/a.txt")
         fs.disconnected = false
         manager.connectionRestored()

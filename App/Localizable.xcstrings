@@ -1183,6 +1183,16 @@
         }
       }
     },
+    "Close Anyway" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усе одно закрити"
+          }
+        }
+      }
+    },
     "Close Connection" : {
       "localizations" : {
         "uk" : {
@@ -1229,6 +1239,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Під’єднатися"
+          }
+        }
+      }
+    },
+    "Connect Anyway" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усе одно під’єднатися"
           }
         }
       }
@@ -2451,6 +2471,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Неправильна назва"
+          }
+        }
+      }
+    },
+    "Items with a temporary name (%lld). Close the tab anyway?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Об’єкти з тимчасовою назвою (%lld). Усе одно закрити вкладку?"
+          }
+        }
+      }
+    },
+    "Items with a temporary name (%lld). Connect to another server anyway?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Об’єкти з тимчасовою назвою (%lld). Усе одно під’єднатися до іншого сервера?"
+          }
+        }
+      }
+    },
+    "Items with a temporary name (%lld). Quit anyway?" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Об’єкти з тимчасовою назвою (%lld). Усе одно вийти?"
           }
         }
       }
@@ -5493,6 +5543,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показати у Finder"
+          }
+        }
+      }
+    },
+    "Quit Anyway" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усе одно вийти"
           }
         }
       }

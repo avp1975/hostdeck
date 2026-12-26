@@ -76,6 +76,15 @@ struct PasteLeftover: Sendable {
         if case .renamed(let item) = kind { item } else { nil }
     }
 
+    /// The person's own item that this is, if it is one.
+    var hiddenItem: HiddenItem? {
+        switch kind {
+        case .renamed(let item): HiddenItem(path: path, original: item.original)
+        case .setAside(let original, _, _): HiddenItem(path: path, original: original)
+        case .unfinished, .replaced, .upload: nil
+        }
+    }
+
     /// Does nothing when it is gone already. Returns what the person must know, if anything.
     @concurrent
     func clear(on fs: RemoteFileSystem) async throws(RemoteError) -> String? {

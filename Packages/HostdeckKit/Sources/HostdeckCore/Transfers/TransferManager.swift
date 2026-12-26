@@ -179,8 +179,12 @@ public final class TransferManager {
         link.close()
     }
 
-    /// Takes over what an upload over connection number `connection` left on the server.
+    /// Takes over what an upload over connection number `connection` left on the server. The job says so until it is
+    /// removed.
     private func leave(_ leftover: PasteLeftover, _ connection: Int) {
+        if leftover.upload?.wasOpened == true {
+            leftover.job.noteRemains(leftover.id, leftover.name, FileTransfer.partialMessage(leftover.path))
+        }
         guard link.isSameServer(as: connection) else {
             if let part = leftover.upload { uploadPaths.forget(part.claim) }
             return
@@ -204,6 +208,12 @@ public final class TransferManager {
     var connectionNumber: Int { link.number }
     /// Such an item is being taken care of right now.
     var isGivingNamesBack: Bool { cleaning != nil && leftovers.contains { $0.misnamed != nil } }
+
+    /// The person's own items that may have a temporary name on the server for as long as this tab does nothing about it.
+    var hiddenItems: [HiddenItem] { leftovers.compactMap(\.hiddenItem) }
+
+    /// A connection to `route` would leave `hiddenItems` behind.
+    func isAnotherServer(_ route: ServerRoute) -> Bool { self.route.map { $0 != route } ?? false }
 
     private func report(_ leftover: PasteLeftover, _ text: String) {
         if leftover.misnamed != nil, !jobs.contains(where: { $0.id == leftover.job.id }) { jobs.append(leftover.job) }
@@ -231,15 +241,21 @@ public final class TransferManager {
             if attempt > 0 { try? await Task.sleep(for: leftoverPause) }
             var isCleared = false
             if let part = leftover.upload {
-                // Another server by now, or another upload has had the file.
-                guard leftovers.contains(where: { $0.id == leftover.id }), uploadPaths.beginRemoval(part.claim)
-                else { return true }
+                // Another server by now.
+                guard leftovers.contains(where: { $0.id == leftover.id }) else { return true }
+                // Another upload has had the file: it is that one's now.
+                guard uploadPaths.beginRemoval(part.claim) else {
+                    leftover.job.noteRemoved(leftover.id)
+                    return true
+                }
             }
             // Another server by now: that was reported.
             if leftover.misnamed != nil, !leftovers.contains(where: { $0.id == leftover.id }) { return true }
             defer { if let part = leftover.upload { uploadPaths.endRemoval(part.claim, again: !isCleared) } }
             do throws(RemoteError) {
-                if let text = try await leftover.clear(on: try await cleanupFileSystem()) { report(leftover, text) }
+                let text = try await leftover.clear(on: try await cleanupFileSystem())
+                leftover.job.noteRemoved(leftover.id)
+                if let text { report(leftover, text) }
                 isCleared = true
                 if leftover.misnamed != nil { onRenamedCleared?(RemotePath.parent(leftover.path)) }
                 return true
@@ -250,6 +266,7 @@ public final class TransferManager {
         if let part = leftover.upload {
             uploadPaths.forget(part.claim)
             // The server does not let go of it; the user should know what is there.
+            leftover.job.noteRemoved(leftover.id)
             leftover.job.report(leftover.name, FileTransfer.partialMessage(leftover.path))
             return true
         }

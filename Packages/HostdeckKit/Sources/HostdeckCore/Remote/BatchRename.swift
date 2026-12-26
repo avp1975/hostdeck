@@ -173,8 +173,8 @@ struct MisnamedItem: Sendable {
     var mayBeCalledMessage: String {
         let name = RemotePath.lastName(path)
         return prefersNew
-            ? loc("The item may now be called “\(name)”. Hostdeck gives it its new name as soon as it can.")
-            : loc("The item may now be called “\(name)”. Hostdeck gives it its old name back as soon as it can, or another one if that is taken.")
+            ? loc("The item may now be called “\(name)”. While this tab stays open, Hostdeck gives it its new name as soon as it can.")
+            : loc("The item may now be called “\(name)”. While this tab stays open, Hostdeck gives it its old name back as soon as it can, or another one if that is taken.")
     }
 
     var stillMisnamedMessage: String {
@@ -194,6 +194,13 @@ final class RenameClosing: Sendable {
     }
 
     private let times = Mutex<Times?>(nil)
+    private let hiddenItem = Mutex<HiddenItem?>(nil)
+
+    /// The item that may have a temporary name at this moment.
+    var hidden: HiddenItem? {
+        get { hiddenItem.withLock { $0 } }
+        set { hiddenItem.withLock { $0 = newValue } }
+    }
 
     /// Only the first call counts. Half of the time is for undoing, the rest for the item with the temporary name.
     func begin(limit: Duration) {
@@ -385,6 +392,9 @@ private final class RenameRun {
     private func renameCircle(_ circle: [Move]) async {
         let first = circle[0], rest = Array(circle.dropFirst().reversed())
         let temporary = RemotePath.lastName(PasteEngine.temporaryPath(nextTo: path(first.from)))
+        // Whatever still has the name at the end of this has been handed over by then (`leave`).
+        work.closing.hidden = HiddenItem(path: path(temporary), original: path(first.from))
+        defer { work.closing.hidden = nil }
         switch await step.rename(first.from, to: temporary) {
         case .done:
             break

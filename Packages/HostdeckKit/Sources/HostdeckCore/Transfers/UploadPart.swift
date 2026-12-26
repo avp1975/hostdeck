@@ -9,6 +9,8 @@ struct UploadPart: Sendable {
     let sent: SentRecord
     /// The size of the whole file; nil when it was never opened.
     let full: UInt64?
+    /// The server has opened the file, so the part is there for certain.
+    let wasOpened: Bool
     let claim: UploadPaths.Claim
 
     /// Removes the file at `path` when it is certainly this part of it. Returns what the person must know, if

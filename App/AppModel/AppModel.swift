@@ -168,6 +168,7 @@ final class AppModel {
         manager.jumpServers = { (server: Server) throws(RemoteError) -> [Server] in
             try JumpChain.resolve(server) { catalog?.tree.server($0) }
         }
+        manager.confirmLeaving = { TransferAbortConfirmation.connectElsewhere(hiddenItems: $0) }
 
         let filePasteboard = SystemFilePasteboard()
         self.filePasteboard = filePasteboard
@@ -531,10 +532,12 @@ final class AppModel {
         }
     }
 
-    /// No transfers running in the tab, or the user chose "Abort and Close".
+    /// No transfers running in the tab and no item left under a temporary name, or the user chose
+    /// "Abort and Close" ("Close Anyway").
     private func confirmAbortingTransfers(in session: Session) -> Bool {
-        let count = session.transfers.activeCount
-        return count == 0 || TransferAbortConfirmation.closeTab(activeTransfers: count, server: session.server.displayName)
+        let count = session.transfers.activeCount, hidden = session.hiddenItems
+        return count == 0 && hidden.isEmpty || TransferAbortConfirmation.closeTab(
+            activeTransfers: count, hiddenItems: hidden, server: session.server.displayName)
     }
 
     /// Closes a tab (its transfers clean up first, then the shell and connection close). The

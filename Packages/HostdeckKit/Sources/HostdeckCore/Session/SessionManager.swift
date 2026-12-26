@@ -73,6 +73,9 @@ public final class SessionManager {
     /// looked up at each connection attempt; set by the app from its catalog.
     @ObservationIgnored
     public var jumpServers: @MainActor (Server) throws(RemoteError) -> [Server] = { _ in [] }
+    /// Asks whether a tab may be connected to another server than before, where it can do nothing any more for these
+    /// items. Set by the UI.
+    @ObservationIgnored public var confirmLeaving: @MainActor ([HiddenItem]) async -> Bool = { _ in true }
     /// Whether a new shell gets the prompt hook that reports its folder (Settings → Terminal),
     /// asked each time a shell opens; set by the app from its settings.
     @ObservationIgnored public var trackTerminalFolder: @MainActor () -> Bool = { true }
@@ -194,6 +197,9 @@ public final class SessionManager {
 
     /// `Session.isRenaming` in any tab: quitting has to wait.
     public var isRenaming: Bool { sessions.contains(where: \.isRenaming) }
+
+    /// `Session.hiddenItems` of all tabs.
+    public var hiddenItems: [HiddenItem] { sessions.flatMap(\.hiddenItems) }
 
     /// Before the tabs are closed one after another (quitting): their waits run at the same time.
     public func stopRenames() {

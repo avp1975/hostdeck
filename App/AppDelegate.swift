@@ -54,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// every tab cancels its jobs and the app waits (bounded) for partial files to be removed
     /// before it quits. Tabs closed just before (still cleaning up) are waited for without a
     /// question, and so is a rename of several items, which stops and puts back what it has begun.
+    /// Items of the person's own that may have a temporary name on a server are named in the same
+    /// question, and asked about also when nothing is being transferred.
     ///
     /// First, every quick-look window with unsaved edits asks "Save changes to "name"?" (a
     /// sheet on it, one window after another), then every file open in another app whose saves
@@ -88,9 +90,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return .terminateCancel
         }
-        let count = model.activeTransferCount
-        if count > 0 {
-            guard TransferAbortConfirmation.quit(activeTransfers: count) else {
+        let count = model.activeTransferCount, hidden = model.manager.hiddenItems
+        if count > 0 || !hidden.isEmpty {
+            guard TransferAbortConfirmation.quit(activeTransfers: count, hiddenItems: hidden) else {
                 model.quitCalledOff()
                 return .terminateCancel
             }
@@ -112,27 +114,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// "Transfers in progress (N). Abort and …?" before quitting or closing a tab, as an app-modal
 /// `NSAlert` made safe like the delete confirmation: ↩ and Esc cancel, and the button that
 /// aborts the transfers has no key. true = abort.
+///
+/// `hiddenItems` are named in it; without transfers they are what it asks about: "Items with a
+/// temporary name (N). Quit anyway?".
 @MainActor
 enum TransferAbortConfirmation {
     /// Quitting: "Abort and Quit" / "Cancel".
-    static func quit(activeTransfers count: Int) -> Bool {
-        run(message: String(localized: "Transfers in progress (\(count)). Abort and quit?"), details: nil,
-            abort: String(localized: "Abort and Quit"), cancel: String(localized: "Cancel"))
+    static func quit(activeTransfers count: Int, hiddenItems: [HiddenItem]) -> Bool {
+        let warning = HiddenItem.warning(hiddenItems)
+        guard count > 0 else {
+            return run(message: String(localized: "Items with a temporary name (\(hiddenItems.count)). Quit anyway?"),
+                       details: warning, abort: String(localized: "Quit Anyway"))
+        }
+        return run(message: String(localized: "Transfers in progress (\(count)). Abort and quit?"), details: warning,
+                   abort: String(localized: "Abort and Quit"))
     }
 
     /// Closing a tab (✕, ⌘W, replacing it after a server edit): "Abort and Close" / "Cancel".
-    static func closeTab(activeTransfers count: Int, server: String) -> Bool {
-        run(message: String(localized: "Transfers in progress (\(count)). Abort and close the tab?"),
-            details: String(localized: "Transfers of the tab “\(server)” will be aborted."),
-            abort: String(localized: "Abort and Close"), cancel: String(localized: "Cancel"))
+    static func closeTab(activeTransfers count: Int, hiddenItems: [HiddenItem], server: String) -> Bool {
+        let warning = HiddenItem.warning(hiddenItems)
+        guard count > 0 else {
+            return run(message: String(localized: "Items with a temporary name (\(hiddenItems.count)). Close the tab anyway?"),
+                       details: warning, abort: String(localized: "Close Anyway"))
+        }
+        let aborted = String(localized: "Transfers of the tab “\(server)” will be aborted.")
+        return run(message: String(localized: "Transfers in progress (\(count)). Abort and close the tab?"),
+                   details: [aborted, warning].compactMap(\.self).joined(separator: "\n\n"),
+                   abort: String(localized: "Abort and Close"))
     }
 
-    private static func run(message: String, details: String?, abort: String, cancel: String) -> Bool {
+    /// Connecting a tab again whose jump servers now lead to another server.
+    static func connectElsewhere(hiddenItems: [HiddenItem]) -> Bool {
+        run(message: String(localized: "Items with a temporary name (\(hiddenItems.count)). Connect to another server anyway?"),
+            details: HiddenItem.warning(hiddenItems), abort: String(localized: "Connect Anyway"))
+    }
+
+    private static func run(message: String, details: String?, abort: String) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = message
         if let details { alert.informativeText = details }
-        let cancelButton = alert.addButton(withTitle: cancel)
+        let cancelButton = alert.addButton(withTitle: String(localized: "Cancel"))
         let abortButton = alert.addButton(withTitle: abort)
         abortButton.hasDestructiveAction = true
         cancelButton.keyEquivalent = "\r"
