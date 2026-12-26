@@ -629,6 +629,7 @@ final class FakeFileSystem: RemoteFileSystem {
         var delays: [String: Duration] = [:]
         var createsExclusively = true
         var listsExactDates = true
+        var incomplete: Set<String> = []
         var setsDates = true
         var onCall: (@Sendable (FakeFileSystem, String) -> Void)?
         var errors: [ExactText: RemoteError] = [:]
@@ -942,6 +943,13 @@ final class FakeFileSystem: RemoteFileSystem {
         guard let items = listing(path) else { throw .notFound(path: path) }
         return items
     }
+
+    func contents(of path: String) async throws(RemoteError) -> RemoteListing {
+        RemoteListing(items: try await list(path), isIncomplete: state.withLock { $0.incomplete.contains(path) })
+    }
+
+    /// From now on `contents(of:)` says that it does not have everything that is in `path`.
+    func makeIncomplete(_ path: String) { state.withLock { _ = $0.incomplete.insert(path) } }
 
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
         try await begin(.stat, path)

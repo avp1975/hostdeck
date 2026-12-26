@@ -203,3 +203,5 @@
 "The Mac takes this name and another one here for the same" = "Для Mac ця назва й ще одна тут однакові";
 "In the other folder the name is “%@”" = "В іншій папці назва «%@»";
 "A file on one side, a folder on the other" = "З одного боку файл, з іншого папка";
+"The server's list has lines that Hostdeck does not understand, so nothing is deleted here." = "У списку від сервера є рядки, які Hostdeck не розуміє, тому тут нічого не видаляється.";
+"The server does not say how large the file is." = "Сервер не повідомляє розмір файлу.";

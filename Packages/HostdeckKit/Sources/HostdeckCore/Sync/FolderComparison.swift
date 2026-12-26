@@ -4,6 +4,8 @@ import Synchronization
 /// Which of the two folders is the source.
 public enum SyncDirection: String, Sendable { case toServer, toMac }
 
+public enum SyncSide: Sendable { case mac, server }
+
 public struct SyncFile: Equatable, Sendable {
     public var size: UInt64
     public var modified: Date?
@@ -31,8 +33,8 @@ public struct SyncEntry: Identifiable, Sendable {
 
     /// `relative` as the destination spells what it has of it.
     let destination: [String]
-    /// The items as they were compared; nil where there is none. Of a link on the server `listed` is the link itself
-    /// and `behind` the file it leads to.
+    /// The items as they were compared; nil where there is none. When `listed` is a link, or the listing does not tell
+    /// the size, `behind` is what the server says of the file itself.
     let onMac: LocalItemAttributes?
     let listed: RemoteItem?, behind: RemoteItem?
 }
@@ -45,15 +47,19 @@ public struct FolderComparison: Sendable {
     public let entries: [SyncEntry]
     /// Files that are the same on both sides.
     public let unchanged: Int
-    /// What could not be read on either side. Nothing in it is an entry, so nothing in it is ever deleted.
-    public let unreadable: [(name: String, message: String)]
+    /// What could not be read, or not in full. Nothing in it is ever deleted.
+    public let unreadable: [(side: SyncSide, name: String, message: String)]
+    /// What the source has, but is never sent: links to folders, and what is not a file. Something of the same name at
+    /// the destination stays as it is.
+    public let leftOut: [(name: String, message: String)]
     /// The server gives no exact dates.
     public let comparesSizesOnly: Bool
     /// No file was found in the source: deleting would take everything.
     public let sourceIsEmpty: Bool
 
     /// Reads both folders and compares them. `listsSeveral`: the server lists many folders at once at no cost.
-    /// `progress` gets the number of folders read so far on both sides, in rising order.
+    /// `progress` gets the number of folders read so far on both sides, in rising order. It is called under a lock that
+    /// both sides need, so it must return at once.
     ///
     /// Throws when one of the two folders cannot be read at all, and when the connection is lost: a source that only
     /// seems to be empty would mean that everything at the destination is to be deleted.
@@ -85,29 +91,31 @@ public struct FolderComparison: Sendable {
                     return (false, .failure(error))
                 }
             }
-            var mac = FolderScan(), server = FolderScan()
+            var mac: FolderScan?, server: FolderScan?
             for await (isMac, scan) in group {
                 switch scan {
                 case let .success(scan): if isMac { mac = scan } else { server = scan }
                 case let .failure(error):
                     group.cancelAll()
-                    return Result<(mac: FolderScan, server: FolderScan), RemoteError>.failure(error)
+                    return Result<(mac: FolderScan?, server: FolderScan?), RemoteError>.failure(error)
                 }
             }
             return .success((mac, server))
         }
-        let (macScan, serverScan) = try scans.get()
-        if Task.isCancelled { throw .cancelled }
+        guard case let (macScan?, serverScan?) = try scans.get(), !Task.isCancelled else { throw .cancelled }
         // Only the listings have shown whether their dates are exact.
         let hasNoDates = serverScan.files.contains { _ in true } && !serverScan.files.contains { $0.modified != nil }
         let sizesOnly = !fs.listsExactDates || hasNoDates
         let (source, destination) = direction == .toServer ? (macScan, serverScan) : (serverScan, macScan)
         var comparer = FolderComparer(source: source, destination: destination, direction: direction, sizesOnly: sizesOnly,
                                       distinguishesCase: local.distinguishesCase(mac))
-        comparer.compare(source: 0, destination: 0, relative: [], at: [])
+        comparer.compare(source: 0, destination: 0, relative: [], at: [], deletes: true)
         return FolderComparison(
             direction: direction, entries: comparer.entries, unchanged: comparer.unchanged,
-            unreadable: (source.unreadable + destination.unreadable).sorted { TransferPlanner.finderOrder($0.name, $1.name) },
+            unreadable: (macScan.unreadable.map { (.mac, $0.name, $0.message) }
+                + serverScan.unreadable.map { (.server, $0.name, $0.message) })
+                .sorted { TransferPlanner.finderOrder($0.name, $1.name) },
+            leftOut: source.leftOut.sorted { TransferPlanner.finderOrder($0.name, $1.name) },
             comparesSizesOnly: sizesOnly, sourceIsEmpty: !source.files.contains { _ in true })
     }
 }
@@ -158,94 +166,132 @@ private struct FolderComparer {
     }
 
     /// The folders at these places of the two scans; nil: there is none on that side. `relative` and `at` are its path
-    /// as the source and the destination spell it.
-    mutating func compare(source here: Int?, destination there: Int?, relative: [String], at: [String]) {
+    /// as the source and the destination spell it. Without `deletes` nothing in it is deleted, however deep.
+    mutating func compare(source here: Int?, destination there: Int?, relative: [String], at: [String], deletes: Bool) {
+        let mine = here.map { source.folders[$0] }, theirs = there.map { destination.folders[$0] }
         // Without everything that is on one side, nothing can be said about the other one.
-        guard let mine = here.map({ source.folders[$0].items }) ?? [],
-              let theirs = there.map({ destination.folders[$0].items }) ?? [] else { return }
-        // All that the Mac would take for one name, whichever side it is on.
+        guard let sent = mine.map(\.items) ?? [], let present = theirs.map(\.items) ?? [] else { return }
+        // What seems to be on one side only may be what is missing in the listing of the other one.
+        let deletes = deletes && mine?.isIncomplete != true && theirs?.isIncomplete != true
+        let place = Place(relative: relative, at: at, deletes: deletes)
+        // Everything that some disk or server could take for one name, whichever side it is on.
+        for (mine, theirs) in Self.groups(sent, present, by: LocalPathRegistry.fold) {
+            if distinguishesCase {
+                compareExactly(mine, theirs, place)
+            } else if mine.count > 1 || theirs.count > 1 {
+                block(mine, theirs, place)
+            } else {
+                compare(mine.first, theirs.first, place)
+            }
+        }
+    }
+
+    private struct Place {
+        var relative: [String], at: [String]
+        var deletes: Bool
+    }
+
+    /// The items of both sides that have the same `key`, in Finder order.
+    private static func groups(_ mine: [Item], _ theirs: [Item],
+                               by key: (String) -> String) -> [(mine: [Item], theirs: [Item])] {
         var names: [String: (mine: [Item], theirs: [Item])] = [:]
         for item in mine { names[key(item.name), default: ([], [])].mine.append(item) }
         for item in theirs { names[key(item.name), default: ([], [])].theirs.append(item) }
-        let sorted = names.values.map { (name: ($0.mine.first ?? $0.theirs[0]).name, items: $0) }.sorted { a, b in
+        guard names.count > 1 else { return Array(names.values) }
+        return names.values.map { (name: ($0.mine.first ?? $0.theirs[0]).name, items: $0) }.sorted { a, b in
             switch a.name.localizedStandardCompare(b.name) {
             case .orderedAscending: true
             case .orderedDescending: false
             case .orderedSame: a.name.utf8.lexicographicallyPrecedes(b.name.utf8)
             }
-        }
-        for (_, items) in sorted {
-            if items.mine.count > 1 || items.theirs.count > 1 {
-                block(items.mine, items.theirs, relative, at)
-            } else if let mine = items.mine.first, let theirs = items.theirs.first {
-                compare(mine, theirs, relative + [mine.name], at + [theirs.name])
-            } else if let mine = items.mine.first {
-                add(mine, relative + [mine.name], at + [mine.name])
-            } else if let theirs = items.theirs.first {
-                delete(theirs, relative + [theirs.name], at + [theirs.name])
+        }.map(\.items)
+    }
+
+    /// Items whose names differ in letter case at most, on a disk of the Mac that keeps case apart. The server may not:
+    /// there `readme`, just sent, and `README`, which the source does not have, can be one file. So a name at the
+    /// destination that has no exact counterpart is not deleted when the source has it in another case.
+    private mutating func compareExactly(_ mine: [Item], _ theirs: [Item], _ place: Place) {
+        var added: [Item] = [], gone: [Item] = []
+        // `String` takes the spellings of a letter for one, as every disk of a Mac does.
+        for (here, there) in Self.groups(mine, theirs, by: { $0 }) {
+            if here.count > 1 || there.count > 1 {
+                block(here, there, place)
+            } else if there.isEmpty {
+                added += here
+            } else if here.isEmpty {
+                gone += there
+            } else {
+                compare(here.first, there.first, place)
             }
+        }
+        guard let known = mine.first, let other = gone.first else {
+            for item in added { compare(item, nil, place) }
+            for item in gone { compare(nil, item, place) }
+            return
+        }
+        for index in 0..<max(added.count, gone.count) {
+            let here = index < added.count ? added[index] : nil, there = index < gone.count ? gone[index] : nil
+            block(here, there, place, Self.renamed(here == nil ? known : other))
         }
     }
 
-    /// `String` takes the spellings of a letter for one, as every disk of a Mac does.
-    private func key(_ name: String) -> String { distinguishesCase ? name : LocalPathRegistry.fold(name) }
+    /// The reason to block an item that has the name of `other` except for letter case.
+    private static func renamed(_ other: Item) -> String { loc("In the other folder the name is “\(other.name)”") }
 
     /// Several items of a folder that would be one on the Mac. Those that are spelled alike are shown together.
-    private mutating func block(_ mine: [Item], _ theirs: [Item], _ relative: [String], _ at: [String]) {
-        let reason = SyncAction.blocked(loc("The Mac takes this name and another one here for the same"))
+    private mutating func block(_ mine: [Item], _ theirs: [Item], _ place: Place) {
+        let reason = loc("The Mac takes this name and another one here for the same")
         var rest = theirs
         for item in mine {
             let alike = rest.firstIndex { ExactText($0.name) == ExactText(item.name) }.map { rest.remove(at: $0) }
-            blocked.append(Difference(relative: relative + [item.name], destination: at + [item.name], source: item, there: alike,
-                                      action: reason))
+            block(item, alike, place, reason)
         }
-        for item in rest {
-            blocked.append(Difference(relative: relative + [item.name], destination: at + [item.name], there: item, action: reason))
-        }
+        for item in rest { block(nil, item, place, reason) }
     }
 
-    /// Only the source has it.
-    private mutating func add(_ item: Item, _ relative: [String], _ at: [String]) {
-        var difference = Difference(relative: relative, destination: at, source: item, action: .add)
-        switch item.kind {
-        case .file: changes.append(difference)
-        case let .folder(index):
+    /// Only files and folders become entries: the others are never sent or deleted, and `leftOut` and `unreadable` name
+    /// them.
+    private mutating func block(_ mine: Item?, _ theirs: Item?, _ place: Place, _ reason: String) {
+        let mine = mine?.isFileOrFolder == true ? mine : nil, theirs = theirs?.isFileOrFolder == true ? theirs : nil
+        guard let name = mine?.name ?? theirs?.name else { return }
+        blocked.append(Difference(relative: place.relative + [name], destination: place.at + [theirs?.name ?? name],
+                                  source: mine, there: theirs, action: .blocked(reason)))
+    }
+
+    private mutating func compare(_ mine: Item?, _ theirs: Item?, _ place: Place) {
+        guard let name = mine?.name ?? theirs?.name else { return }
+        let relative = place.relative + [name], at = place.at + [theirs?.name ?? name]
+        var difference = Difference(relative: relative, destination: at, source: mine, there: theirs, action: .replace)
+        switch (mine?.kind, theirs?.kind) {
+        case (.unreadable, _), (_, .unreadable), (.leftOut, _), (nil, .leftOut), (nil, nil): break
+        // Only the source has it.
+        case (.file, nil):
+            difference.action = .add
+            changes.append(difference)
+        case let (.folder(index), nil):
             if source.folders[index].isEmpty {
                 difference.isFolder = true
+                difference.action = .add
                 changes.append(difference)
             }
-            compare(source: index, destination: nil, relative: relative, at: at)
-        case let .leftOut(reason):
+            compare(source: index, destination: nil, relative: relative, at: at, deletes: place.deletes)
+        // Only the destination has it.
+        case (nil, .file):
+            guard place.deletes, theirs?.isLink == false else { return }
+            difference.action = .delete
+            deletions.append(difference)
+        case let (nil, .folder(index)):
+            compare(source: nil, destination: index, relative: relative, at: at, deletes: place.deletes)
+        // Both have it, perhaps in another letter case.
+        case _ where mine?.name != theirs?.name:
+            if let theirs { block(mine, theirs, place, Self.renamed(theirs)) }
+        case let (_, .leftOut(reason)):
             difference.action = .blocked(reason)
             blocked.append(difference)
-        case .unreadable: break
-        }
-    }
-
-    /// Only the destination has it.
-    private mutating func delete(_ item: Item, _ relative: [String], _ at: [String]) {
-        switch item.kind {
-        case .file where !item.isLink:
-            deletions.append(Difference(relative: relative, destination: at, there: item, action: .delete))
-        case let .folder(index): compare(source: nil, destination: index, relative: relative, at: at)
-        case .file, .leftOut, .unreadable: break
-        }
-    }
-
-    private mutating func compare(_ mine: Item, _ theirs: Item, _ relative: [String], _ at: [String]) {
-        var difference = Difference(relative: relative, destination: at, source: mine, there: theirs, action: .replace)
-        func isBlocked(_ reason: String) -> Difference {
-            var difference = difference
-            difference.action = .blocked(reason)
-            return difference
-        }
-        switch (mine.kind, theirs.kind) {
-        case (.unreadable, _), (_, .unreadable), (.leftOut, .leftOut): return
-        // Of the same name, except for letter case.
-        case _ where mine.name != theirs.name: blocked.append(isBlocked(loc("In the other folder the name is “\(theirs.name)”")))
-        case let (.leftOut(reason), _), let (_, .leftOut(reason)): blocked.append(isBlocked(reason))
-        case (.file, .folder), (.folder, .file): blocked.append(isBlocked(loc("A file on one side, a folder on the other")))
-        case let (.folder(here), .folder(there)): compare(source: here, destination: there, relative: relative, at: at)
+        case (.file, .folder), (.folder, .file):
+            block(mine, theirs, place, loc("A file on one side, a folder on the other"))
+        case let (.folder(here), .folder(there)):
+            compare(source: here, destination: there, relative: relative, at: at, deletes: place.deletes)
         case let (.file(here), .file(there)):
             switch action(here, there) {
             case nil: unchanged += 1

@@ -340,6 +340,10 @@ final class LinkedFolders: RemoteFolders {
         try await repeating { fs throws(RemoteError) in try await fs.list(path) }
     }
 
+    func contents(of path: String) async throws(RemoteError) -> RemoteListing {
+        try await repeating { fs throws(RemoteError) in try await fs.contents(of: path) }
+    }
+
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
         try await repeating { fs throws(RemoteError) in try await fs.stat(path) }
     }

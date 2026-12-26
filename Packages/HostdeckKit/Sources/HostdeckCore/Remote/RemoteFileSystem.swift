@@ -251,6 +251,18 @@ public protocol RemoteFileWriter: AnyObject, Sendable {
     func close() async throws(RemoteError)
 }
 
+/// What a server said is in a folder.
+public struct RemoteListing: Sendable {
+    public var items: [RemoteItem]
+    /// The answer had more in it than `items`: something in the folder is not known.
+    public var isIncomplete: Bool
+
+    public init(items: [RemoteItem], isIncomplete: Bool = false) {
+        self.items = items
+        self.isIncomplete = isIncomplete
+    }
+}
+
 /// The part of a file system that shows folders and makes them.
 public protocol RemoteFolders: AnyObject, Sendable {
     /// `openWrite(.createNew)` never writes over a file, even one that appears at that moment.
@@ -260,6 +272,9 @@ public protocol RemoteFolders: AnyObject, Sendable {
     /// file system says otherwise.
     var listsExactDates: Bool { get }
     func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
+    /// `list`, for those who conclude something from what is not there. A file system that can leave something out of a
+    /// listing says so here.
+    func contents(of path: String) async throws(RemoteError) -> RemoteListing
     /// The item at `path`. Of a link to a file, a file system may tell neither size nor date.
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem
     /// What a path leads to, through a link if it is one: size and date are those of the file there.
@@ -268,6 +283,7 @@ public protocol RemoteFolders: AnyObject, Sendable {
 }
 
 extension RemoteFolders {
+    public func contents(of path: String) async throws(RemoteError) -> RemoteListing { RemoteListing(items: try await list(path)) }
     public func file(behind path: String) async throws(RemoteError) -> RemoteItem { try await stat(path) }
 }
 

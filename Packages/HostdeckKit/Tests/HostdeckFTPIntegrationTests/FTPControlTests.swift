@@ -136,7 +136,7 @@ struct FTPControlTests {
         let listing = lines(try await readAll(channel))
         #expect(try await channel.finish().code == 226)
         await control.settleCodec(sample: listing)
-        let items = FTPListing.parseLIST(listing, folder: "/config/ftp/cp1251", codec: control.codec, now: Date())
+        let items = FTPListing.parseLIST(listing, folder: "/config/ftp/cp1251", codec: control.codec, now: Date()).items
         #expect(items.map(\.name) == ["\u{41E}\u{442}\u{447}\u{451}\u{442}.txt"])
         let size = try await control.command("SIZE", "/config/ftp/cp1251/\u{41E}\u{442}\u{447}\u{451}\u{442}.txt")
         #expect(size.code == 213)

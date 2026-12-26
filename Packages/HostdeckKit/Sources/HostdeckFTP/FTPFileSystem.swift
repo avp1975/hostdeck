@@ -49,11 +49,15 @@ final class FTPFileSystem: RemoteFileSystem {
     // MARK: Listing
 
     func list(_ path: String) async throws(RemoteError) -> [RemoteItem] {
+        try await contents(of: path).items
+    }
+
+    func contents(of path: String) async throws(RemoteError) -> RemoteListing {
         try Self.requireAbsolute(path)
         return try await withControl { control throws(RemoteError) in
-            var items: [RemoteItem]
+            var listing: RemoteListing
             do throws(RemoteError) {
-                items = try await listing(path, on: control)
+                listing = try await self.listing(path, on: control)
             } catch {
                 // Not there at all (`.notFound`), or there and refused (no read permission…): the server's words.
                 guard case .serverRefused = error else { throw error }
@@ -61,12 +65,12 @@ final class FTPFileSystem: RemoteFileSystem {
                 throw error
             }
             // Only links are looked into: entering a folder through one works, a link to a file (or nowhere) fails.
-            for index in items.indices {
-                guard case .symlink = items[index].kind else { continue }
-                let entered = Self.isPositive(try await control.command("CWD", items[index].path))
-                items[index].kind = .symlink(target: entered ? .directory : .file)
+            for index in listing.items.indices {
+                guard case .symlink = listing.items[index].kind else { continue }
+                let entered = Self.isPositive(try await control.command("CWD", listing.items[index].path))
+                listing.items[index].kind = .symlink(target: entered ? .directory : .file)
             }
-            return items
+            return listing
         }
     }
 
@@ -84,7 +88,7 @@ final class FTPFileSystem: RemoteFileSystem {
     ///
     /// A list whose data connection failed may lack its end, and nothing in it or in the server's `226` tells: it is
     /// asked for once more, and then the folder cannot be listed. The connection for the commands is not lost by that.
-    private func listing(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> [RemoteItem] {
+    private func listing(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> RemoteListing {
         var command: FTPListCommand
         if let remembered = await control.listCommand {
             command = remembered
@@ -119,13 +123,13 @@ final class FTPFileSystem: RemoteFileSystem {
             }
             if command != .mlsd { learned.withLock { $0.readWithLIST = true } }
             await control.settleCodec(sample: lines)
-            let items = switch command {
+            let listing = switch command {
             case .mlsd: FTPListing.parseMLSD(lines, folder: path, codec: control.codec)
             case .listAll, .list: FTPListing.parseLIST(lines, folder: path, codec: control.codec, now: Date())
             }
             // Not an empty folder: a listing format Hostdeck does not read.
-            if items.isEmpty, !lines.allSatisfy(FTPListing.namesNoEntry) { throw .other(Self.unparseableListing) }
-            return items
+            if listing.items.isEmpty, listing.isIncomplete { throw .other(Self.unparseableListing) }
+            return listing
         }
     }
 
@@ -233,7 +237,7 @@ final class FTPFileSystem: RemoteFileSystem {
         // Not a file, not a folder: something else (a FIFO), a broken link, or nothing.
         let siblings: [RemoteItem]
         do throws(RemoteError) {
-            siblings = try await listing(RemotePath.parent(path), on: control)
+            siblings = try await listing(RemotePath.parent(path), on: control).items
         } catch {
             guard case .serverRefused = error else { throw error }
             throw .notFound(path: path)
@@ -325,7 +329,7 @@ final class FTPFileSystem: RemoteFileSystem {
         guard Self.isSameName(RemotePath.parent(from), RemotePath.parent(to), control.codec) else { return false }
         let siblings: [RemoteItem]
         do throws(RemoteError) {
-            siblings = try await listing(RemotePath.parent(from), on: control)
+            siblings = try await listing(RemotePath.parent(from), on: control).items
         } catch {
             guard case .serverRefused = error else { throw error }
             return false
@@ -362,7 +366,7 @@ final class FTPFileSystem: RemoteFileSystem {
     /// Depth-first, bottom up; links (also to folders) are removed as links. The first error stops the walk and is
     /// thrown as it is (`Session` reports where it stopped, as for SFTP).
     private func deleteTree(_ path: String) async throws(RemoteError) {
-        let entries = try await withControl { control throws(RemoteError) in try await listing(path, on: control) }
+        let entries = try await withControl { control throws(RemoteError) in try await listing(path, on: control).items }
         for entry in entries {
             if entry.kind == .directory {
                 try await deleteTree(entry.path)
@@ -394,7 +398,7 @@ final class FTPFileSystem: RemoteFileSystem {
                 }
             }
             let name = Self.name(path)
-            guard let entry = try await listing(RemotePath.parent(path), on: control).first(where: Self.isNamed(name, control.codec)) else {
+            guard let entry = try await listing(RemotePath.parent(path), on: control).items.first(where: Self.isNamed(name, control.codec)) else {
                 throw .notFound(path: path)
             }
             if case .symlink = entry.kind { return true }

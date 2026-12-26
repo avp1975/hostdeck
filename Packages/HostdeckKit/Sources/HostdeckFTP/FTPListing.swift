@@ -1,7 +1,7 @@
 import Foundation
 import HostdeckCore
 
-/// Directory listing parsers. Lines that cannot be parsed are skipped.
+/// Directory listing parsers. Lines that cannot be parsed are left out, and the listing says so.
 enum FTPListing {
     private static let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
@@ -20,18 +20,31 @@ enum FTPListing {
         if text.allSatisfy(\.isWhitespace) { return true }
         let words = text.split(separator: " ")
         if words.count == 2, words[0] == "total", Int(words[1]) != nil { return true }
-        if text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
+        // Not a file whose name ends like that.
+        if text.first != "-", text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
         return text.contains("type=cdir;") || text.contains("type=pdir;")
     }
 
     // MARK: LIST
 
-    static func parseLIST(_ lines: [Data], folder: String, codec: FTPNameCodec, now: Date) -> [RemoteItem] {
-        lines.compactMap { raw in
-            let line = trimEOL(raw)
-            return parseUnix(line, folder: folder, codec: codec, now: now)
-                ?? parseWindows(line, folder: folder, codec: codec)
+    static func parseLIST(_ lines: [Data], folder: String, codec: FTPNameCodec, now: Date) -> RemoteListing {
+        parse(lines) { line in
+            parseUnix(line, folder: folder, codec: codec, now: now) ?? parseWindows(line, folder: folder, codec: codec)
         }
+    }
+
+    /// `entry` gives nil for a line it does not take. Unless such a line names no entry, there is something in the folder
+    /// that the listing does not have.
+    private static func parse(_ lines: [Data], _ entry: ([UInt8]) -> RemoteItem?) -> RemoteListing {
+        var listing = RemoteListing(items: [])
+        for line in lines {
+            if let item = entry(trimEOL(line)) {
+                listing.items.append(item)
+            } else if !namesNoEntry(line) {
+                listing.isIncomplete = true
+            }
+        }
+        return listing
     }
 
     private static func trimEOL(_ d: Data) -> [UInt8] {
@@ -188,8 +201,8 @@ enum FTPListing {
 
     // MARK: MLSD / MLST
 
-    static func parseMLSD(_ lines: [Data], folder: String, codec: FTPNameCodec) -> [RemoteItem] {
-        lines.compactMap { parseFacts(trimEOL($0), folder: folder, path: nil, codec: codec) }
+    static func parseMLSD(_ lines: [Data], folder: String, codec: FTPNameCodec) -> RemoteListing {
+        parse(lines) { parseFacts($0, folder: folder, path: nil, codec: codec) }
     }
 
     /// One fact line from an `MLST` reply (a leading space, as in the reply, is tolerated).

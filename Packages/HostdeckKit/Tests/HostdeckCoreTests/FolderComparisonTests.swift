@@ -35,6 +35,17 @@ private struct Pair {
         fs.setListing("\(Self.server)/\(path)", [])
     }
 
+    /// The listing does not tell the size; `size`, if any, is what the server says when it is asked about the file.
+    func onServerWithoutSize(_ path: String, _ size: UInt64?, isLink: Bool = false) {
+        if isLink { linkOnServer(path, 0, at: 1000) } else { onServer(path) }
+        fs.update("\(Self.server)/\(path)") { $0.size = nil }
+        let asked = "target \(Self.server)/\(path)", earlier = fs.onCall
+        fs.onCall = { fs, call in
+            earlier?(fs, call)
+            if call == asked { fs.update("\(Self.server)/\(path)") { $0.size = size; $0.kind = .file } }
+        }
+    }
+
     /// A link whose own size and date are not those of the file.
     func linkOnServer(_ path: String, _ size: Int, at time: Double) {
         fs.setContent(Data(count: size), at: "\(Self.server)/\(path)")
@@ -90,8 +101,8 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
     /// Source and destination, each with size and date.
     @Test(arguments: bothWays, [
         ((5, 1000), (6, 1000), "replace a"), ((5, 1000), (6, 900), "replace a"), ((5, 1000), (6, 1002), "replace a"),
-        ((5, 1000), (6, 1003), "newer a"), ((5, 1000), (5, 1000), nil), ((5, 1002), (5, 1000), nil),
-        ((5, 1003), (5, 1000), "replace a"), ((5, 1000), (5, 1002), nil), ((5, 1000), (5, 9000), nil),
+        ((5, 1000), (6, 1002.5), "newer a"), ((5, 1000), (6, 1003), "newer a"), ((5, 1000), (5, 1000), nil), ((5, 1002), (5, 1000), nil),
+        ((5, 1002.5), (5, 1000), "replace a"), ((5, 1003), (5, 1000), "replace a"), ((5, 1000), (5, 1002), nil), ((5, 1000), (5, 9000), nil),
     ] as [((Int, Double), (Int, Double), String?)])
     func sizeAndDate(_ direction: SyncDirection, _ files: ((Int, Double), (Int, Double), String?)) async throws {
         let pair = Pair(), (source, destination, expected) = files
@@ -299,20 +310,47 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
         pair.fs.setListing("/srv/both", names: ["inside"])
         pair.fs.setListing("/srv/loop", names: ["loop/"])
         let comparison = try await pair.compare(direction)
-        // Nothing in the real folder may be deleted for being behind a link on the other side.
-        #expect(describe(comparison) == (direction == .toServer ? ["blocked folder"] : ["blocked folder", "blocked loop"]))
-        #expect(reasons(comparison).allSatisfy { $0 == "Skipped: link to a folder" })
+        #expect(describe(comparison) == (direction == .toServer ? [] : ["blocked folder"]))
+        #expect(comparison.leftOut.map(\.name) == (direction == .toServer ? ["both", "folder"] : ["both", "loop"]))
+        #expect((reasons(comparison) + comparison.leftOut.map(\.message)).allSatisfy { $0 == "Skipped: link to a folder" })
         #expect(Set(pair.fs.calls(.list)) == ["list /srv", "list /srv/folder"])
     }
 
-    @Test func whatCannotBeSentIsShown() async throws {
+    /// A real file or folder at the destination that has the name of something in the source that is never sent.
+    @Test func nothingIsDeletedForWhatIsLeftOut() async throws {
         let pair = Pair()
-        pair.local.addSpecial("/mac/fifo")
+        pair.local.addDirectory("/elsewhere")
+        pair.local.addSpecial("/mac/sub/fifo")
         pair.local.addSymlink("/mac/broken", to: "/none")
-        pair.onServer("fifo")
+        pair.local.addSymlink("/mac/link", to: "/elsewhere")
+        pair.onServer("sub/fifo")
+        pair.onServer("broken/deep/x")
+        pair.onServer("link/deep/x")
+        pair.onServer("LINK")
+        pair.onServer("sub/old")
         let comparison = try await pair.compare()
-        #expect(describe(comparison) == ["blocked broken", "blocked fifo"])
-        #expect(reasons(comparison) == ["Skipped: not a regular file", "Skipped: not a regular file"])
+        #expect(describe(comparison) == ["blocked LINK", "delete sub/old"])
+        #expect(comparison.leftOut.map(\.name) == ["broken", "link", "sub/fifo"])
+        #expect(comparison.leftOut.map(\.message)
+            == ["Skipped: not a regular file", "Skipped: link to a folder", "Skipped: not a regular file"])
+    }
+
+    /// A file whose size nobody tells is not one of 0 bytes.
+    @Test(arguments: bothWays, [true, false]) func sizesThatTheListingLacks(_ direction: SyncDirection, _ isLink: Bool) async throws {
+        let pair = Pair()
+        for name in ["same", "differs", "unknown"] { pair.onMac(name, name == "unknown" ? 0 : 5) }
+        // A link is asked about once anyway, and says nothing else then.
+        if isLink { pair.linkOnServer("same", 5, at: 1000) } else { pair.onServerWithoutSize("same", 5) }
+        if isLink { pair.linkOnServer("differs", 6, at: 1000) } else { pair.onServerWithoutSize("differs", 6) }
+        pair.onServerWithoutSize("unknown", nil, isLink: isLink)
+        pair.onServerWithoutSize("alone", nil, isLink: isLink)
+        let comparison = try await pair.compare(direction)
+        #expect(describe(comparison) == ["replace differs"])
+        #expect(comparison.entries.first?.server?.size == 6)
+        #expect(comparison.unchanged == 1)
+        #expect(comparison.unreadable.map(\.name) == ["alone", "unknown"])
+        #expect(comparison.unreadable.allSatisfy { $0.side == .server && $0.message == "The server does not say how large the file is." })
+        #expect(pair.fs.calls(.target).count == 4)
     }
 
     /// The listing took it for a link to a file, but there is something else behind it, or nobody can tell.
@@ -378,10 +416,22 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
         #expect(comparison.unchanged == 1)
     }
 
-    /// One on each side: neither a new file beside the other one, nor a deleted one.
-    @Test(arguments: bothWays) func namesThatDifferInCase(_ direction: SyncDirection) async throws {
+    /// The server may take them for one name, whatever the Mac does: the file just sent would be deleted.
+    @Test func aNameOfTheSourceInAnotherCaseIsNotDeleted() async throws {
         let pair = Pair()
-        pair.local.distinguishesCase = false
+        for name in ["a.txt", "b1", "B1", "sub/c"] { pair.onMac(name) }
+        for name in ["A.txt", "a.txt", "b1", "SUB/c", "sub/c", "sub/D", "sub/d"] { pair.onServer(name) }
+        let comparison = try await pair.compare()
+        #expect(describe(comparison) == ["blocked A.txt", "blocked SUB", "add B1", "delete sub/d", "delete sub/D"])
+        #expect(reasons(comparison) == ["In the other folder the name is “a.txt”", "In the other folder the name is “sub”"])
+        #expect(comparison.entries.first?.mac == nil && comparison.entries.first?.server != nil)
+        #expect(comparison.unchanged == 3)
+    }
+
+    /// One on each side: neither a new file beside the other one, nor a deleted one.
+    @Test(arguments: bothWays, [true, false]) func namesThatDifferInCase(_ direction: SyncDirection, _ distinguishes: Bool) async throws {
+        let pair = Pair()
+        pair.local.distinguishesCase = distinguishes
         pair.onMac("readme")
         pair.onServer("README", 2)
         pair.onMac("Images/x")
@@ -411,11 +461,15 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
     /// Such a name would lead out of the folder.
     @Test(arguments: bothWays) func aServerNameWithASlash(_ direction: SyncDirection) async throws {
         let pair = Pair()
-        pair.onMac("a")
+        pair.onMac("a", at: 0)
+        if direction == .toMac { pair.onMac("x") }
         pair.fs.setListing("/srv", [RemoteItem(path: "/srv/../x", name: "../x", kind: .file, size: 1),
                                     RemoteItem(path: "/srv/../y", name: "../y", kind: .directory)] + [FakeFileSystem.file("/srv/a")])
         let comparison = try await pair.compare(direction)
-        #expect(describe(comparison) == (direction == .toServer ? [] : ["blocked ../x", "blocked ../y"]))
+        #expect(comparison.entries.isEmpty)
+        #expect(comparison.unchanged == 1)
+        // The one that is meant is not known, so that nothing may be taken for missing here.
+        #expect(comparison.unreadable.map(\.name) == ["srv"])
         #expect(pair.fs.calls == ["list /srv"])
     }
 
@@ -436,8 +490,53 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
         let comparison = try await pair.compare(direction)
         #expect(describe(comparison) == ["delete old/file"])
         #expect(comparison.unreadable.map(\.name) == ["deep/mac", "mac", "old/closed", "server"])
+        #expect(comparison.unreadable.map(\.side) == [.mac, .mac, direction == .toServer ? .server : .mac, .server])
         #expect(comparison.unreadable.first?.message == "closed")
         #expect(comparison.unreadable.last?.message.contains("/srv/server") == true)
+    }
+
+    /// The server named something that is not in the listing: it may be the very file that seems to be missing.
+    @Test(arguments: bothWays, ["", "sub"]) func nothingIsDeletedWhereAListingIsIncomplete(_ direction: SyncDirection, _ folder: String) async throws {
+        let pair = Pair(), prefix = folder.isEmpty ? "" : folder + "/"
+        pair.on(direction.source, "\(prefix)new")
+        pair.on(direction.source, "\(prefix)differs", 2)
+        pair.on(direction.source, "\(prefix)both/same")
+        pair.on(direction.destination, "\(prefix)differs", 1)
+        pair.on(direction.destination, "\(prefix)both/same")
+        for name in ["lost", "lostFolder/x", "both/old"] { pair.on(direction.destination, prefix + name) }
+        pair.on(direction.source, "other/a")
+        pair.on(direction.destination, "other/old")
+        pair.fs.makeIncomplete(folder.isEmpty ? "/srv" : "/srv/\(folder)")
+        let comparison = try await pair.compare(direction)
+        #expect(describe(comparison).filter { !$0.hasSuffix("other/a") && !$0.hasSuffix("other/old") }
+            == ["replace \(prefix)differs", "add \(prefix)new"])
+        #expect(describe(comparison).contains("delete other/old") == !folder.isEmpty)
+        #expect(comparison.unchanged == 1)
+        #expect(comparison.unreadable.count == 1)
+        #expect(comparison.unreadable.first?.side == .server)
+        #expect(comparison.unreadable.first?.name == (folder.isEmpty ? "srv" : folder))
+        #expect(comparison.unreadable.first?.message
+            == "The server's list has lines that Hostdeck does not understand, so nothing is deleted here.")
+    }
+
+    /// Below a folder that only the destination has.
+    @Test func anIncompleteListingFurtherDown() async throws {
+        let pair = Pair()
+        pair.onMac("a")
+        pair.onServer("old/x")
+        pair.onServer("old/deep/x")
+        pair.fs.makeIncomplete("/srv/old/deep")
+        let comparison = try await pair.compare()
+        #expect(describe(comparison) == ["add a", "delete old/x"])
+        #expect(comparison.unreadable.map(\.name) == ["old/deep"])
+    }
+
+    /// Nothing was understood, so it is not an empty folder either.
+    @Test func anIncompleteListingIsNotAnEmptyFolder() async throws {
+        let pair = Pair()
+        pair.folderOnServer("sub")
+        pair.fs.makeIncomplete("/srv/sub")
+        #expect(try await pair.compare(.toMac).entries.isEmpty)
     }
 
     /// Listed, but gone or closed at the look at it.
@@ -460,6 +559,34 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
         pair.local.setListError("/mac", nil)
         pair.fs.setError(.list, "/srv", .timeout)
         await #expect(throws: RemoteError.timeout) { _ = try await pair.compare(direction) }
+    }
+
+    @Test(arguments: bothWays) func aFolderThatIsNotThere(_ direction: SyncDirection) async throws {
+        let pair = Pair()
+        pair.onMac("a")
+        pair.onServer("a")
+        for (mac, server) in [("/none", "/srv"), ("/mac", "/none")] {
+            await #expect(throws: mac == "/none" ? RemoteError.other("/none not found.") : .notFound(path: "/none")) {
+                _ = try await FolderComparison.compare(mac: fileURL(mac), server: server, direction: direction, skip: SkipRules(""),
+                                                       local: pair.local, fs: pair.fs, listsSeveral: false)
+            }
+        }
+    }
+
+    /// The chosen folder itself is opened through a link, unlike the folders in it. On the real disk.
+    @Test(arguments: bothWays) func theChosenFolderMayBeALink(_ direction: SyncDirection) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "hostdeck-compare-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appending(path: "real/sub"), withIntermediateDirectories: true)
+        try Data("abc".utf8).write(to: root.appending(path: "real/sub/a"))
+        let link = root.appending(path: "link").path(percentEncoded: false)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "real")
+        let pair = Pair()
+        pair.onServer("b")
+        let comparison = try await FolderComparison.compare(
+            mac: fileURL(link), server: "/srv", direction: direction, skip: SkipRules(""), local: RealLocalFileSystem(), fs: pair.fs,
+            listsSeveral: true)
+        #expect(describe(comparison) == (direction == .toServer ? ["add sub/a", "delete b"] : ["add b", "delete sub/a"]))
     }
 
     @Test(arguments: [FakeFileSystem.Op.list, .target]) func aLostConnectionEndsIt(_ op: FakeFileSystem.Op) async throws {

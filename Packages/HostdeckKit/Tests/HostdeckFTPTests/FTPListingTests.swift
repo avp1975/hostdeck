@@ -26,7 +26,7 @@ struct FTPListingTests {
             "-rw-r--r-- 1 1000 1000 5 Dec 30 23:59 future.txt",
             "drwxr-xr-x 2 tester users 4096 Nov 20 10:15 .",
             "drwxr-xr-x 2 tester users 4096 Nov 20 10:15 ..",
-        ]), folder: "/", codec: utf8, now: now)
+        ]), folder: "/", codec: utf8, now: now).items
         #expect(items.count == 4)
         let f = items[0]
         #expect(f.name == "my file.txt")
@@ -45,12 +45,12 @@ struct FTPListingTests {
     }
 
     @Test func pathJoinedWithFolder() {
-        let items = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 1 Nov 20 10:15 a.txt"]), folder: "/srv/data", codec: utf8, now: now)
+        let items = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 1 Nov 20 10:15 a.txt"]), folder: "/srv/data", codec: utf8, now: now).items
         #expect(items.first?.path == "/srv/data/a.txt")
     }
 
     @Test func namesKeepInnerAndLeadingSpaces() {
-        let items = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 1 Nov 20 10:15  two  spaces"]), folder: "/", codec: utf8, now: now)
+        let items = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 1 Nov 20 10:15  two  spaces"]), folder: "/", codec: utf8, now: now).items
         #expect(items.first?.name == " two  spaces")
     }
 
@@ -58,7 +58,7 @@ struct FTPListingTests {
         let items = FTPListing.parseLIST(lines([
             "11-20-26  10:15AM       <DIR>          sub",
             "11-20-26  03:04PM                 1234 a b.txt",
-        ]), folder: "/", codec: utf8, now: now)
+        ]), folder: "/", codec: utf8, now: now).items
         #expect(items.count == 2)
         #expect(items[0].kind == .directory)
         #expect(items[0].name == "sub")
@@ -75,7 +75,7 @@ struct FTPListingTests {
             "type=file;size=12;modify=20261121093005;UNIX.mode=0644;UNIX.owner=tester; my file.txt",
             "type=dir;modify=20261121093005; sub",
             "type=OS.unix=symlink;modify=20261121093005; link",
-        ]), folder: "/d", codec: utf8)
+        ]), folder: "/d", codec: utf8).items
         #expect(items.count == 3)
         #expect(items[0].name == "my file.txt")
         #expect(items[0].path == "/d/my file.txt")
@@ -106,19 +106,42 @@ struct FTPListingTests {
     }
 
     @Test func unparseableLinesAreSkipped() {
-        let items = FTPListing.parseLIST(lines(["garbage", "-rw-r--r-- 1 u g 1 Nov 20 10:15 ok.txt"]), folder: "/", codec: utf8, now: now)
+        let items = FTPListing.parseLIST(lines(["garbage", "-rw-r--r-- 1 u g 1 Nov 20 10:15 ok.txt"]), folder: "/", codec: utf8, now: now).items
         #expect(items.map(\.name) == ["ok.txt"])
+    }
+
+    private static let odd = "-rw-r--r-- 1 ann domain users 5 Dec 20 10:12 lost.txt"
+
+    /// A line that is not understood may be a file; one that names no entry, or a header, is not.
+    @Test(arguments: [
+        ([odd], true), (["garbage"], true), ([odd + " ."], true), (["-rw-r--r-- 1 u g 5 Nov 31 10:15 bad.txt"], true),
+        ([], false), (["", "total 48", "drwxr-xr-x 2 u g 4096 Nov 20 10:15 .", "drwxr-xr-x 2 u g 4096 Nov 20 10:15 .."], false),
+    ])
+    func leftOutOfAList(_ more: [String], _ isIncomplete: Bool) {
+        let listing = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 1 Nov 20 10:15 ok.txt"] + more), folder: "/", codec: utf8, now: now)
+        #expect(listing.items.map(\.name) == ["ok.txt"])
+        #expect(listing.isIncomplete == isIncomplete)
+    }
+
+    @Test(arguments: [
+        (["type=file;size=1"], true), (["size=1; lost.txt"], true),
+        (["type=cdir; .", "type=pdir; ..", "type=cdir; /d", ""], false),
+    ])
+    func leftOutOfAnMLSD(_ more: [String], _ isIncomplete: Bool) {
+        let listing = FTPListing.parseMLSD(lines(["type=file;size=1; ok.txt"] + more), folder: "/", codec: utf8)
+        #expect(listing.items.map(\.name) == ["ok.txt"])
+        #expect(listing.isIncomplete == isIncomplete)
     }
 
     @Test func cp1251NamesDecoded() {
         let codec = FTPNameCodec.resolve(setting: .windows1251, sample: [])
         let line = Data("-rw-r--r-- 1 u g 1 Nov 20 10:15 ".utf8) + Data([0xCE, 0xF2, 0xF7, 0xB8, 0xF2])
-        let items = FTPListing.parseLIST([line], folder: "/", codec: codec, now: now)
+        let items = FTPListing.parseLIST([line], folder: "/", codec: codec, now: now).items
         #expect(items.first?.name == "\u{41E}\u{442}\u{447}\u{451}\u{442}")
     }
 
     @Test func groupLessUnixLine() {
-        let items = FTPListing.parseLIST(lines(["-rw-r--r-- 1 owner 1234 Nov 20 10:15 name"]), folder: "/", codec: utf8, now: now)
+        let items = FTPListing.parseLIST(lines(["-rw-r--r-- 1 owner 1234 Nov 20 10:15 name"]), folder: "/", codec: utf8, now: now).items
         #expect(items.count == 1)
         #expect(items[0].size == 1234)
         #expect(items[0].owner == "owner")
@@ -128,14 +151,14 @@ struct FTPListingTests {
 
     @Test func modeMarkersAccepted() {
         for m in ["+", "@", "."] {
-            let items = FTPListing.parseLIST(lines(["-rw-r--r--\(m) 1 u g 5 Nov 20 10:15 x.txt"]), folder: "/", codec: utf8, now: now)
+            let items = FTPListing.parseLIST(lines(["-rw-r--r--\(m) 1 u g 5 Nov 20 10:15 x.txt"]), folder: "/", codec: utf8, now: now).items
             #expect(items.first?.name == "x.txt")
             #expect(items.first?.permissions == Permissions(mode: 0o644))
         }
     }
 
     @Test func unixTimeWithSeconds() {
-        let items = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 5 Nov 20 10:15:42 x.txt"]), folder: "/", codec: utf8, now: now)
+        let items = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 5 Nov 20 10:15:42 x.txt"]), folder: "/", codec: utf8, now: now).items
         #expect(items.first?.modified == utc(2026, 11, 20, 10, 15, 42))
     }
 
@@ -144,12 +167,12 @@ struct FTPListingTests {
             "-rw-r--r-- 1 u g 5 Nov 31 10:15 bad.txt",
             "-rw-r--r-- 1 u g 5 Feb 29  2025 bad2.txt",
             "-rw-r--r-- 1 u g 5 Feb 29  2024 ok.txt",
-        ]), folder: "/", codec: utf8, now: now)
+        ]), folder: "/", codec: utf8, now: now).items
         #expect(items.map(\.name) == ["ok.txt"])
     }
 
     @Test func windows24HourTime() {
-        let items = FTPListing.parseLIST(lines(["11-20-26  15:04  1234 a.txt"]), folder: "/", codec: utf8, now: now)
+        let items = FTPListing.parseLIST(lines(["11-20-26  15:04  1234 a.txt"]), folder: "/", codec: utf8, now: now).items
         #expect(items.first?.modified == utc(2026, 11, 20, 15, 4))
         #expect(items.first?.size == 1234)
     }

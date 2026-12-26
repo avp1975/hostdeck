@@ -6,7 +6,7 @@ struct FolderScan: Sendable {
         case file(SyncFile)
         /// Its place in `folders`.
         case folder(Int)
-        /// Neither is ever sent: a link to a folder, or something that is not a file. With the reason.
+        /// Never sent: a link to a folder, or something that is not a file. With the reason.
         case leftOut(String)
         /// It is there, but nobody knows what it is.
         case unreadable
@@ -16,11 +16,19 @@ struct FolderScan: Sendable {
         var name: String
         var kind: Kind
         var onMac: LocalItemAttributes?
-        /// On the server: the item in the listing, and, when that is a link, the file it leads to.
+        /// On the server: the item in the listing, and, when that is a link or has no size, what the server says of the
+        /// file itself.
         var listed: RemoteItem?
         var behind: RemoteItem?
 
         var file: SyncFile? { if case let .file(file) = kind { file } else { nil } }
+
+        var isFileOrFolder: Bool {
+            switch kind {
+            case .file, .folder: true
+            case .leftOut, .unreadable: false
+            }
+        }
 
         var isLink: Bool {
             if case .symlink = onMac?.kind { return true }
@@ -35,6 +43,8 @@ struct FolderScan: Sendable {
         var items: [Item]?
         /// There is nothing in it, not even something skipped.
         var isEmpty = false
+        /// There is more in it than `items` and what is skipped, and nobody knows what.
+        var isIncomplete = false
     }
 
     /// The most folders of a server that are listed at the same time.
@@ -43,6 +53,21 @@ struct FolderScan: Sendable {
     /// The folder itself comes first.
     private(set) var folders = [Folder(relative: [])]
     private(set) var unreadable: [(name: String, message: String)] = []
+    /// The name of the folder itself.
+    private let name: String
+
+    private init(name: String) {
+        self.name = name
+    }
+
+    var leftOut: [(name: String, message: String)] {
+        folders.flatMap { folder in
+            (folder.items ?? []).compactMap { item in
+                guard case let .leftOut(reason) = item.kind else { return nil }
+                return ((folder.relative + [item.name]).joined(separator: "/"), reason)
+            }
+        }
+    }
 
     var files: some Sequence<SyncFile> {
         folders.lazy.flatMap { $0.items ?? [] }.compactMap(\.file)
@@ -64,18 +89,23 @@ struct FolderScan: Sendable {
         }
         folders[index].items = items
         folders[index].isEmpty = found.isEmpty
+        folders[index].isIncomplete = found.isIncomplete
+        if found.isIncomplete {
+            note(relative, loc("The server's list has lines that Hostdeck does not understand, so nothing is deleted here."))
+        }
         for (name, message) in found.unreadable { note(relative + [name], message) }
         return inner
     }
 
     private mutating func note(_ relative: [String], _ message: String) {
-        unreadable.append((relative.joined(separator: "/"), message))
+        unreadable.append((relative.isEmpty ? name : relative.joined(separator: "/"), message))
     }
 
     /// One folder; the places of the folders in it are not known yet.
     private struct Found: Sendable {
         var items: [Item] = []
         var isEmpty: Bool
+        var isIncomplete = false
         var unreadable: [(name: String, message: String)] = []
     }
 
@@ -83,7 +113,7 @@ struct FolderScan: Sendable {
 
     /// `onFolder` is called after each folder that was read. Throws when `root` itself cannot be.
     static func mac(_ root: URL, skip: SkipRules, local: LocalFileSystem, onFolder: () -> Void) throws(RemoteError) -> FolderScan {
-        var scan = FolderScan(), urls = [root], index = 0
+        var scan = FolderScan(name: root.lastPathComponent), urls = [root], index = 0
         while index < urls.count {
             if Task.isCancelled { throw .cancelled }
             let url = urls[index], names: [String]
@@ -130,7 +160,7 @@ struct FolderScan: Sendable {
     static func server(_ root: String, skip: SkipRules, fs: RemoteFolders, atOnce: Int,
                        onFolder: @Sendable () -> Void) async throws(RemoteError) -> FolderScan {
         let result = await withTaskGroup(of: (Int, Result<Found, RemoteError>).self) { group -> Result<FolderScan, RemoteError> in
-            var scan = FolderScan(), paths = [root], started = 0, running = 0
+            var scan = FolderScan(name: RemotePath.lastName(root)), paths = [root], started = 0, running = 0
             while true {
                 while started < paths.count, running < atOnce {
                     let (index, path) = (started, paths[started])
@@ -166,15 +196,21 @@ struct FolderScan: Sendable {
 
     private static func read(_ path: String, skip: SkipRules, fs: RemoteFolders) async throws(RemoteError) -> Found {
         if Task.isCancelled { throw .cancelled }
-        let listing = try await fs.list(path)
-        var found = Found(isEmpty: listing.isEmpty)
-        for listed in listing where !isSkipped(listed.name, skip) {
+        let listing = try await fs.contents(of: path)
+        var found = Found(isEmpty: listing.items.isEmpty && !listing.isIncomplete, isIncomplete: listing.isIncomplete)
+        for listed in listing.items where !isSkipped(listed.name, skip) {
+            // It would lead to another folder, also one outside of the two that are compared. What is meant is not known.
+            guard !DisplayedName.hasSlash(listed.name) else {
+                found.isIncomplete = true
+                continue
+            }
             var item = Item(name: listed.name, kind: .unreadable, listed: listed)
             do throws(RemoteError) {
-                if case .symlink(target: .file?) = listed.kind, !DisplayedName.hasSlash(listed.name) {
+                // The listing shows the size and the date of a link itself.
+                if listed.kind == .symlink(target: .file) || (listed.kind == .file && listed.size == nil) {
                     item.behind = try await fs.file(behind: listed.path)
                 }
-                item.kind = kind(of: listed, behind: item.behind)
+                item.kind = try kind(of: listed, behind: item.behind)
             } catch {
                 if error == .connectionLost || error == .cancelled { throw error }
                 found.unreadable.append((listed.name, error.userMessage))
@@ -184,16 +220,15 @@ struct FolderScan: Sendable {
         return found
     }
 
-    private static func kind(of listed: RemoteItem, behind: RemoteItem?) -> Kind {
-        // It would lead to another folder, also one outside of the two that are compared.
-        if DisplayedName.hasSlash(listed.name) { return .leftOut(loc("A name cannot contain /")) }
+    private static func kind(of listed: RemoteItem, behind: RemoteItem?) throws(RemoteError) -> Kind {
         let item = behind ?? listed
-        return switch item.kind {
-        // The listing shows the size and the date of a link itself, so only `behind` can be a file here.
-        case .file, .symlink(target: .file?): .file(SyncFile(size: item.size ?? 0, modified: item.modified))
-        case .directory where behind == nil: .folder(0)
-        case .directory, .symlink(target: .directory?): .leftOut(TransferPlanner.folderLinkSkipped)
-        case .symlink, .other: .leftOut(TransferPlanner.notRegularSkipped)
+        switch item.kind {
+        case .file, .symlink(target: .file?):
+            guard let size = item.size else { throw .other(loc("The server does not say how large the file is.")) }
+            return .file(SyncFile(size: size, modified: item.modified))
+        case .directory where behind == nil: return .folder(0)
+        case .directory, .symlink(target: .directory?): return .leftOut(TransferPlanner.folderLinkSkipped)
+        case .symlink, .other: return .leftOut(TransferPlanner.notRegularSkipped)
         }
     }
 }

@@ -1585,6 +1585,17 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         #expect(folders.connection == 2)
         #expect(!folders.listsExactDates)
     }
+
+    /// Of each listing by itself.
+    @Test func linkedFoldersPassOnWhatIsMissing() async throws {
+        let fs = FakeFileSystem()
+        for path in ["/d", "/e"] { fs.setListing(path, names: ["a"]) }
+        fs.makeIncomplete("/d")
+        let folders = try await LinkedFolders(TransferLink(isUp: true) { fs })
+        #expect(try await folders.contents(of: "/d").isIncomplete)
+        #expect(try await !folders.contents(of: "/e").isIncomplete)
+        #expect(try await folders.contents(of: "/e").items.map(\.name) == ["a"])
+    }
 }
 
 // MARK: - What downloads leave on this Mac

@@ -54,6 +54,10 @@ public final class SFTPFileSystem: RemoteFileSystem {
     }
 
     public func list(_ path: String) async throws(RemoteError) -> [RemoteItem] {
+        try await contents(of: path).items
+    }
+
+    public func contents(of path: String) async throws(RemoteError) -> RemoteListing {
         try Self.requireAbsolute(path)
         let entries = try await listing(path, action: .list)
         var items: [RemoteItem] = []
@@ -69,7 +73,7 @@ public final class SFTPFileSystem: RemoteFileSystem {
                 items[links[index]].kind = .symlink(target: target)
             }
         }
-        return items
+        return RemoteListing(items: items, isIncomplete: items.count < entries.count)
     }
 
     public func stat(_ path: String) async throws(RemoteError) -> RemoteItem {

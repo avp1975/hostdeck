@@ -709,6 +709,31 @@ struct FTPFileSystemScriptedTests {
         await data.stop()
     }
 
+    /// One line of the answer is not understood: the listing has the rest and says that something is missing.
+    @Test(arguments: [true, false], [true, false]) func aListingSaysWhatItLeavesOut(mlsd: Bool, odd: Bool) async throws {
+        let good = mlsd ? "type=file;size=1;modify=20261121100000; b.txt\r\n" : "-rw-r--r-- 1 u u 2 Nov 21 10:00 b.txt\r\n"
+        let lost = mlsd ? "size=5; lost.txt\r\n" : "-rw-r--r-- 1 ann domain users 5 Dec 20 10:12 lost.txt\r\n"
+        let data = try await ScriptedTCPServer.start(reply: good + (odd ? lost : ""))
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: mlsd ? "211-Features:\r\n EPSV\r\n MLSD\r\n211 End\r\n" : "211-Features:\r\n EPSV\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case "MLSD /x", "LIST -a": "150 Here it comes\r\n226 Done\r\n"
+                case "CWD /x": "250 OK\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        let listing = try await fs.contents(of: "/x")
+        #expect(listing.items.map(\.name) == ["b.txt"])
+        #expect(listing.isIncomplete == odd)
+        #expect(try await fs.list("/x") == listing.items)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
     /// The server has sent everything and says so, but the connection for the data is lost before all of it arrived.
     @Test(arguments: [false, true]) func aResetIsNotTheEndOfTheFile(reset: Bool) async throws {
         let data = try await ScriptedTCPServer.start(reply: "the first half", reset: reset)

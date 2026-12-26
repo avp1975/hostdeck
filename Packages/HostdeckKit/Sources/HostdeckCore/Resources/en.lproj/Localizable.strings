@@ -203,3 +203,5 @@
 "The Mac takes this name and another one here for the same" = "The Mac takes this name and another one here for the same";
 "In the other folder the name is “%@”" = "In the other folder the name is “%@”";
 "A file on one side, a folder on the other" = "A file on one side, a folder on the other";
+"The server's list has lines that Hostdeck does not understand, so nothing is deleted here." = "The server's list has lines that Hostdeck does not understand, so nothing is deleted here.";
+"The server does not say how large the file is." = "The server does not say how large the file is.";
