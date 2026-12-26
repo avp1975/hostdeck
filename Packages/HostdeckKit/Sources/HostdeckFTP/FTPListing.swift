@@ -20,8 +20,9 @@ enum FTPListing {
         if text.allSatisfy(\.isWhitespace) { return true }
         let words = text.split(separator: " ")
         if words.count == 2, words[0] == "total", Int(words[1]) != nil { return true }
-        // Not a file whose name ends like that.
-        if text.first != "-", text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
+        // Not a file whose name is, or ends, like that.
+        let isFile = text.first == "-" || text.contains("type=file;")
+        if !isFile, text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
         return text.contains("type=cdir;") || text.contains("type=pdir;")
     }
 

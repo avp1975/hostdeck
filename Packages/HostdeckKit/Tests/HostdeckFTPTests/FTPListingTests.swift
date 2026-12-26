@@ -124,7 +124,7 @@ struct FTPListingTests {
     }
 
     @Test(arguments: [
-        (["type=file;size=1"], true), (["size=1; lost.txt"], true),
+        (["type=file;size=1"], true), (["type=file;size=1; .."], true), (["type=dir; .."], false), (["size=1; lost.txt"], true),
         (["type=cdir; .", "type=pdir; ..", "type=cdir; /d", ""], false),
     ])
     func leftOutOfAnMLSD(_ more: [String], _ isIncomplete: Bool) {

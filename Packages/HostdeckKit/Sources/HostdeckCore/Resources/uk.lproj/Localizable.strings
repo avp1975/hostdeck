@@ -205,3 +205,4 @@
 "A file on one side, a folder on the other" = "З одного боку файл, з іншого папка";
 "The server's list has lines that Hostdeck does not understand, so nothing is deleted here." = "У списку від сервера є рядки, які Hostdeck не розуміє, тому тут нічого не видаляється.";
 "The server does not say how large the file is." = "Сервер не повідомляє розмір файлу.";
+"The server may hide files whose names begin with a dot, so they are not deleted here." = "Сервер може приховувати файли, назви яких починаються з крапки, тому тут вони не видаляються.";

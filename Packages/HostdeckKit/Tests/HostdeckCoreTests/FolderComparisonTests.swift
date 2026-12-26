@@ -519,6 +519,78 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
             == "The server's list has lines that Hostdeck does not understand, so nothing is deleted here.")
     }
 
+    private static let hidden = "The server may hide files whose names begin with a dot, so they are not deleted here."
+
+    @Test func dotNamesThatTheServerMayHideAreNotDeleted() async throws {
+        let pair = Pair()
+        pair.fs.hidesDotNames = true
+        for name in ["same", "sub/same"] { pair.onMac(name); pair.onServer(name) }
+        for name in [".htaccess", ".well-known/x", ".well-known/deep/y", "old", "sub/.env", "sub/old"] { pair.onMac(name) }
+        // A folder that the server certainly does not have, with all that is in it.
+        pair.onMac("gone/.env")
+        let comparison = try await pair.compare(.toMac)
+        #expect(describe(comparison) == ["delete gone/.env", "delete old", "delete sub/old"])
+        #expect(comparison.unchanged == 2)
+        #expect(comparison.unreadable.map(\.name) == ["srv", "sub"])
+        #expect(comparison.unreadable.allSatisfy { $0.side == .server && $0.message == Self.hidden })
+    }
+
+    /// The server shows such names, even if this one is skipped here.
+    @Test(arguments: [".gitignore", ".git"]) func aVisibleDotNameShowsThatNoneAreHidden(_ name: String) async throws {
+        let pair = Pair()
+        pair.fs.hidesDotNames = true
+        pair.onMac(name)
+        pair.onServer(name)
+        pair.onServer("a")
+        pair.onMac(".well-known/x")
+        pair.onMac(".htaccess")
+        let comparison = try await pair.compare(.toMac, skip: SkipRules.standard)
+        #expect(describe(comparison) == ["add a", "delete .htaccess", "delete .well-known/x"])
+        #expect(comparison.unreadable.isEmpty)
+    }
+
+    /// Links, skipped names and empty folders would have stayed anyway.
+    @Test func nothingIsSaidWhenNoDotNameWasKept() async throws {
+        let pair = Pair()
+        pair.fs.hidesDotNames = true
+        pair.onServer("a")
+        pair.onMac("old")
+        pair.onMac(".git/x")
+        pair.onMac(".DS_Store")
+        pair.local.addDirectory("/mac/.empty")
+        pair.local.addSymlink("/mac/.link", to: "/mac/old")
+        let comparison = try await pair.compare(.toMac, skip: SkipRules.standard)
+        #expect(describe(comparison) == ["add a", "delete old"])
+        #expect(comparison.unreadable.isEmpty)
+    }
+
+    /// An incomplete listing keeps everything already, and says so by itself.
+    @Test func aHiddenNameInAnIncompleteListing() async throws {
+        let pair = Pair()
+        pair.fs.hidesDotNames = true
+        pair.fs.makeIncomplete("/srv")
+        pair.onServer("a")
+        pair.onMac(".htaccess")
+        let comparison = try await pair.compare(.toMac)
+        #expect(describe(comparison) == ["add a"])
+        #expect(comparison.unreadable.count == 1)
+        #expect(comparison.unreadable.first?.message != Self.hidden)
+    }
+
+    @Test func hiddenNamesAtTheDestinationChangeNothing() async throws {
+        let pair = Pair()
+        pair.onMac(".htaccess")
+        pair.onMac("a")
+        pair.onServer("old")
+        pair.onServer("sub/.env")
+        for hides in [false, true] {
+            pair.fs.hidesDotNames = hides
+            let comparison = try await pair.compare()
+            #expect(describe(comparison) == ["add .htaccess", "add a", "delete old", "delete sub/.env"])
+            #expect(comparison.unreadable.isEmpty)
+        }
+    }
+
     /// Below a folder that only the destination has.
     @Test func anIncompleteListingFurtherDown() async throws {
         let pair = Pair()

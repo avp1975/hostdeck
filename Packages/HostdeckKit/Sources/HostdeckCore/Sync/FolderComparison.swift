@@ -109,11 +109,17 @@ public struct FolderComparison: Sendable {
         let (source, destination) = direction == .toServer ? (macScan, serverScan) : (serverScan, macScan)
         var comparer = FolderComparer(source: source, destination: destination, direction: direction, sizesOnly: sizesOnly,
                                       distinguishesCase: local.distinguishesCase(mac))
-        comparer.compare(source: 0, destination: 0, relative: [], at: [], deletes: true)
+        comparer.compare(source: 0, destination: 0, relative: [], at: [], deletes: .yes)
+        let kept = comparer.keptDotNames.map {
+            (name: source.title(source.folders[$0].relative),
+             message: loc("The server may hide files whose names begin with a dot, so they are not deleted here."))
+        }
+        let sourceSide = direction == .toServer ? SyncSide.mac : .server
         return FolderComparison(
             direction: direction, entries: comparer.entries, unchanged: comparer.unchanged,
             unreadable: (macScan.unreadable.map { (.mac, $0.name, $0.message) }
-                + serverScan.unreadable.map { (.server, $0.name, $0.message) })
+                + serverScan.unreadable.map { (.server, $0.name, $0.message) }
+                + kept.map { (sourceSide, $0.name, $0.message) })
                 .sorted { TransferPlanner.finderOrder($0.name, $1.name) },
             leftOut: source.leftOut.sorted { TransferPlanner.finderOrder($0.name, $1.name) },
             comparesSizesOnly: sizesOnly, sourceIsEmpty: !source.files.contains { _ in true })
@@ -142,6 +148,9 @@ private struct FolderComparer {
     let distinguishesCase: Bool
 
     private(set) var unchanged = 0
+    /// The folders of the source for which a file was kept because its name, or that of a folder it is in, begins with
+    /// a dot.
+    private(set) var keptDotNames: Set<Int> = []
     private var newer: [Difference] = []
     private var blocked: [Difference] = []
     private var changes: [Difference] = []
@@ -166,14 +175,15 @@ private struct FolderComparer {
     }
 
     /// The folders at these places of the two scans; nil: there is none on that side. `relative` and `at` are its path
-    /// as the source and the destination spell it. Without `deletes` nothing in it is deleted, however deep.
-    mutating func compare(source here: Int?, destination there: Int?, relative: [String], at: [String], deletes: Bool) {
+    /// as the source and the destination spell it. What `deletes` says holds for everything in it, however deep.
+    mutating func compare(source here: Int?, destination there: Int?, relative: [String], at: [String], deletes: Deletes) {
         let mine = here.map { source.folders[$0] }, theirs = there.map { destination.folders[$0] }
         // Without everything that is on one side, nothing can be said about the other one.
         guard let sent = mine.map(\.items) ?? [], let present = theirs.map(\.items) ?? [] else { return }
         // What seems to be on one side only may be what is missing in the listing of the other one.
-        let deletes = deletes && mine?.isIncomplete != true && theirs?.isIncomplete != true
-        let place = Place(relative: relative, at: at, deletes: deletes)
+        let isIncomplete = mine?.isIncomplete == true || theirs?.isIncomplete == true
+        let place = Place(relative: relative, at: at, deletes: isIncomplete ? .no : deletes,
+                          mayHideDotNames: mine?.mayHideDotNames == true ? here : nil)
         // Everything that some disk or server could take for one name, whichever side it is on.
         for (mine, theirs) in Self.groups(sent, present, by: LocalPathRegistry.fold) {
             if distinguishesCase {
@@ -188,7 +198,22 @@ private struct FolderComparer {
 
     private struct Place {
         var relative: [String], at: [String]
-        var deletes: Bool
+        var deletes: Deletes
+        /// The folder of the source, if it may have more names that begin with a dot.
+        var mayHideDotNames: Int?
+
+        /// For something of this name that only the destination has.
+        func deletes(_ name: String) -> Deletes {
+            guard case .yes = deletes, let mayHideDotNames, name.utf8.first == UInt8(ascii: ".") else { return deletes }
+            return .hidden(mayHideDotNames)
+        }
+    }
+
+    /// Whether files that only the destination has are deleted.
+    enum Deletes {
+        case yes, no
+        /// No: this folder of the source may have them after all.
+        case hidden(Int)
     }
 
     /// The items of both sides that have the same `key`, in Finder order.
@@ -277,11 +302,16 @@ private struct FolderComparer {
             compare(source: index, destination: nil, relative: relative, at: at, deletes: place.deletes)
         // Only the destination has it.
         case (nil, .file):
-            guard place.deletes, theirs?.isLink == false else { return }
-            difference.action = .delete
-            deletions.append(difference)
+            guard theirs?.isLink == false else { return }
+            switch place.deletes(name) {
+            case .yes:
+                difference.action = .delete
+                deletions.append(difference)
+            case .no: break
+            case let .hidden(folder): keptDotNames.insert(folder)
+            }
         case let (nil, .folder(index)):
-            compare(source: nil, destination: index, relative: relative, at: at, deletes: place.deletes)
+            compare(source: nil, destination: index, relative: relative, at: at, deletes: place.deletes(name))
         // Both have it, perhaps in another letter case.
         case _ where mine?.name != theirs?.name:
             if let theirs { block(mine, theirs, place, Self.renamed(theirs)) }

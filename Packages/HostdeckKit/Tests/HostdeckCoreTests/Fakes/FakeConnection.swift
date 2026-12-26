@@ -630,6 +630,7 @@ final class FakeFileSystem: RemoteFileSystem {
         var createsExclusively = true
         var listsExactDates = true
         var incomplete: Set<String> = []
+        var hidesDotNames = false
         var setsDates = true
         var onCall: (@Sendable (FakeFileSystem, String) -> Void)?
         var errors: [ExactText: RemoteError] = [:]
@@ -945,7 +946,17 @@ final class FakeFileSystem: RemoteFileSystem {
     }
 
     func contents(of path: String) async throws(RemoteError) -> RemoteListing {
-        RemoteListing(items: try await list(path), isIncomplete: state.withLock { $0.incomplete.contains(path) })
+        let items = try await list(path)
+        return state.withLock {
+            RemoteListing(items: items, isIncomplete: $0.incomplete.contains(path),
+                          mayHideDotNames: $0.hidesDotNames && !items.contains(where: \.isHidden))
+        }
+    }
+
+    /// The server may keep names that begin with a dot to itself, as over FTP.
+    var hidesDotNames: Bool {
+        get { state.withLock { $0.hidesDotNames } }
+        set { state.withLock { $0.hidesDotNames = newValue } }
     }
 
     /// From now on `contents(of:)` says that it does not have everything that is in `path`.

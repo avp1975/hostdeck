@@ -70,6 +70,8 @@ final class FTPFileSystem: RemoteFileSystem {
                 let entered = Self.isPositive(try await control.command("CWD", listing.items[index].path))
                 listing.items[index].kind = .symlink(target: entered ? .directory : .file)
             }
+            // Many servers are set up not to show them, whatever the command. One that is seen shows that this one is not.
+            listing.mayHideDotNames = !listing.items.contains(where: \.isHidden)
             return listing
         }
     }

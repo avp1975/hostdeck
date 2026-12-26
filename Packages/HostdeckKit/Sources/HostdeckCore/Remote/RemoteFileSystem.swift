@@ -256,10 +256,13 @@ public struct RemoteListing: Sendable {
     public var items: [RemoteItem]
     /// The answer had more in it than `items`: something in the folder is not known.
     public var isIncomplete: Bool
+    /// Names that begin with a dot may be missing in the answer, and nothing in it says so.
+    public var mayHideDotNames: Bool
 
-    public init(items: [RemoteItem], isIncomplete: Bool = false) {
+    public init(items: [RemoteItem], isIncomplete: Bool = false, mayHideDotNames: Bool = false) {
         self.items = items
         self.isIncomplete = isIncomplete
+        self.mayHideDotNames = mayHideDotNames
     }
 }
 

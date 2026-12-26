@@ -734,6 +734,36 @@ struct FTPFileSystemScriptedTests {
         await data.stop()
     }
 
+    /// Whatever the command, a server can be set up to keep such names to itself. One that is seen shows that it does not.
+    @Test(arguments: ["MLSD", "LIST -a", "LIST"], [nil, ".htaccess", "..."] as [String?])
+    func dotNamesThatAreNotSeen(_ command: String, _ name: String?) async throws {
+        let line = { (name: String, isFolder: Bool) in
+            command == "MLSD" ? "type=\(isFolder ? "dir" : "file");size=1; \(name)\r\n"
+                : "\(isFolder ? "d" : "-")rw-r--r-- 1 u u 2 Nov 21 10:00 \(name)\r\n"
+        }
+        let data = try await ScriptedTCPServer.start(
+            reply: line(".", true) + line("..", true) + line("b.txt", false) + (name.map { line($0, false) } ?? ""))
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: command == "MLSD" ? "211-Features:\r\n EPSV\r\n MLSD\r\n211 End\r\n"
+                : "211-Features:\r\n EPSV\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case _ where line == command || line == "\(command) /x": "150 Here it comes\r\n226 Done\r\n"
+                case "CWD /x": "250 OK\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        let listing = try await fs.contents(of: "/x")
+        #expect(listing.items.map(\.name) == ["b.txt"] + (name.map { [$0] } ?? []))
+        #expect(listing.mayHideDotNames == (name == nil))
+        #expect(!listing.isIncomplete)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
     /// The server has sent everything and says so, but the connection for the data is lost before all of it arrived.
     @Test(arguments: [false, true]) func aResetIsNotTheEndOfTheFile(reset: Bool) async throws {
         let data = try await ScriptedTCPServer.start(reply: "the first half", reset: reset)

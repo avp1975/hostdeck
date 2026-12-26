@@ -45,6 +45,8 @@ struct FolderScan: Sendable {
         var isEmpty = false
         /// There is more in it than `items` and what is skipped, and nobody knows what.
         var isIncomplete = false
+        /// Names that begin with a dot may be in it all the same.
+        var mayHideDotNames = false
     }
 
     /// The most folders of a server that are listed at the same time.
@@ -90,6 +92,7 @@ struct FolderScan: Sendable {
         folders[index].items = items
         folders[index].isEmpty = found.isEmpty
         folders[index].isIncomplete = found.isIncomplete
+        folders[index].mayHideDotNames = found.mayHideDotNames
         if found.isIncomplete {
             note(relative, loc("The server's list has lines that Hostdeck does not understand, so nothing is deleted here."))
         }
@@ -98,14 +101,18 @@ struct FolderScan: Sendable {
     }
 
     private mutating func note(_ relative: [String], _ message: String) {
-        unreadable.append((relative.isEmpty ? name : relative.joined(separator: "/"), message))
+        unreadable.append((title(relative), message))
     }
+
+    /// How a folder or file is named in messages.
+    func title(_ relative: [String]) -> String { relative.isEmpty ? name : relative.joined(separator: "/") }
 
     /// One folder; the places of the folders in it are not known yet.
     private struct Found: Sendable {
         var items: [Item] = []
         var isEmpty: Bool
         var isIncomplete = false
+        var mayHideDotNames = false
         var unreadable: [(name: String, message: String)] = []
     }
 
@@ -197,7 +204,8 @@ struct FolderScan: Sendable {
     private static func read(_ path: String, skip: SkipRules, fs: RemoteFolders) async throws(RemoteError) -> Found {
         if Task.isCancelled { throw .cancelled }
         let listing = try await fs.contents(of: path)
-        var found = Found(isEmpty: listing.items.isEmpty && !listing.isIncomplete, isIncomplete: listing.isIncomplete)
+        var found = Found(isEmpty: listing.items.isEmpty && !listing.isIncomplete, isIncomplete: listing.isIncomplete,
+                          mayHideDotNames: listing.mayHideDotNames)
         for listed in listing.items where !isSkipped(listed.name, skip) {
             // It would lead to another folder, also one outside of the two that are compared. What is meant is not known.
             guard !DisplayedName.hasSlash(listed.name) else {

@@ -205,3 +205,4 @@
 "A file on one side, a folder on the other" = "A file on one side, a folder on the other";
 "The server's list has lines that Hostdeck does not understand, so nothing is deleted here." = "The server's list has lines that Hostdeck does not understand, so nothing is deleted here.";
 "The server does not say how large the file is." = "The server does not say how large the file is.";
+"The server may hide files whose names begin with a dot, so they are not deleted here." = "The server may hide files whose names begin with a dot, so they are not deleted here.";
