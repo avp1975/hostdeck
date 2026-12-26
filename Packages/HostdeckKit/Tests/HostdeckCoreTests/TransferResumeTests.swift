@@ -867,7 +867,6 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         return rig.manager.upload([fileURL("/src/big.bin")], to: "/dst")
     }
 
-    /// A listing has the link's own size and date: what is behind it is looked at.
     /// The first question to open the file emptied it and got no answer; after that there is never a data connection.
     @Test(arguments: [false, true]) func aReplacedFileThatWasEmptiedIsReportedAsSuch(emptied: Bool) async {
         let rig = Rig()
@@ -888,6 +887,7 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         #expect(rig.uploaded?.isEmpty == emptied)
     }
 
+    /// A listing has the link's own size and date: what is behind it is looked at.
     @Test(arguments: [false, true]) func aReplacedLinkGoesOn(appends: Bool) async {
         let rig = Rig()
         rig.fs.onlyAppends = appends
