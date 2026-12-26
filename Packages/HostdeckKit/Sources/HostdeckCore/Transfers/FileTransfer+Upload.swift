@@ -18,6 +18,8 @@ extension FileTransfer {
         var asked = false
         /// It said yes, at least once.
         var opened = false
+        /// The file to be replaced had something in it and was last seen empty: the server has opened it without saying so.
+        var emptied = false
         /// The connection was cut off after `asked`.
         var interrupted = false
         /// The whole file was sent once more because its size was wrong at the end.
@@ -282,6 +284,7 @@ extension FileTransfer {
         if let confirmed { attempts.reach(confirmed) }
         guard let found = try await target(path, state, calls) else { return startAsNew(&state) }
         guard var size = partSize(found, state, confirmed: confirmed) else { throw .targetChanged }
+        noteEmptied(size, &state)
 
         var source = state.source.flatMap { isSourceUnchanged($0) ? $0 : nil }
         let goesOn = source.map { $0.size >= Self.smallestToGoOn } == true && !state.cannotGoOn
@@ -308,6 +311,7 @@ extension FileTransfer {
             // Only an open that comes late makes a file shorter.
             guard next > size || !state.opened || state.writer == nil else { throw .targetChanged }
             size = next
+            noteEmptied(size, &state)
         }
         guard attempts.settle(serverHas: size) else { throw .remote(attempts.reason) }
         if goesOn, calls.fs.onlyAppends, size > 0 {
@@ -339,6 +343,14 @@ extension FileTransfer {
             state.notice = Self.cannotGoOnNotice
         }
         return .over
+    }
+
+    private func noteEmptied(_ size: UInt64, _ state: inout UploadState) {
+        guard let replaced else { return }
+        // A listing has the size of a link itself, not of the file behind it.
+        let isLink = if case .symlink? = replaced.listed?.kind { true } else { false }
+        let before = isLink ? replaced.behind?.size : replaced.size
+        state.emptied = size == 0 && before ?? 0 > 0
     }
 
     private func startToGoOn(_ path: String, at position: UInt64, size: UInt64, _ calls: TransferCalls,
@@ -517,7 +529,7 @@ extension FileTransfer {
         func reportPartial() {
             guard case .remote(.dataConnectionFailed) = failure else { return progress.fail(display, Self.partialMessage(path)) }
             // The connection to the server is in order, so nothing else shows why the file was given up.
-            if state.opened { progress.fail(display, Self.partialMessage(path) + ". " + failure.message) } else { report() }
+            if state.opened || state.emptied { progress.fail(display, Self.partialMessage(path) + ". " + failure.message) } else { report() }
         }
         if case .targetChanged = failure {
             report()

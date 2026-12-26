@@ -868,6 +868,26 @@ private let cannotNotice = "Started over: the server cannot continue a file"
     }
 
     /// A listing has the link's own size and date: what is behind it is looked at.
+    /// The first question to open the file emptied it and got no answer; after that there is never a data connection.
+    @Test(arguments: [false, true]) func aReplacedFileThatWasEmptiedIsReportedAsSuch(emptied: Bool) async {
+        let rig = Rig()
+        rig.fs.onlyAppends = true
+        rig.fs.onCall = { fs, call in
+            guard call == "write /dst/big.bin" else { return }
+            fs.onCall = nil
+            if emptied { fs.setContent(Data(), at: "/dst/big.bin") }
+            fs.freeze()
+        }
+        let job = rig.upload(replacing: noise(5000, seed: 3))
+        await rig.drop()
+        rig.fs.setError(.write, "/dst/big.bin", .dataConnectionFailed(reply: "No connection"))
+        rig.restore()
+        #expect(await waitDone(job))
+        let refusal = RemoteError.dataConnectionFailed(reply: "No connection").userMessage
+        #expect(job.failures.map(\.message) == [emptied ? partial + ". " + refusal : refusal])
+        #expect(rig.uploaded?.isEmpty == emptied)
+    }
+
     @Test(arguments: [false, true]) func aReplacedLinkGoesOn(appends: Bool) async {
         let rig = Rig()
         rig.fs.onlyAppends = appends

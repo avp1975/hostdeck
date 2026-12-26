@@ -163,7 +163,10 @@ final class StoringFTPServer: Sendable {
             guard let index = s.cuts.firstIndex(where: { $0.path == path }) else { return nil }
             return s.cuts[index].isLasting ? s.cuts[index] : s.cuts.remove(at: index)
         }
-        if let cut, cut.isRefused { return say(cut.reply) }
+        if let cut, cut.isRefused {
+            if let change = cut.change { state.withLock { $0.files[path] = change($0.files[path] ?? Data()) } }
+            return say(cut.reply)
+        }
         guard waitToRead(listening) else { return }
         let data = accept(listening, nil, nil)
         say("150 Go")

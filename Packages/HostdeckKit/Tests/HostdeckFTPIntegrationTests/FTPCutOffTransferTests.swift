@@ -299,6 +299,21 @@ import Testing
         }
     }
 
+    /// Every time the server empties the file before it says that there is no data connection.
+    @Test func aReplacedFileThatWasEmptiedIsReportedAsSuch() async throws {
+        let cut = Cut(path: "/dst/f", reply: "425 Cannot open data connection", isRefused: true, isLasting: true, change: { _ in Data() })
+        try await with(["/dst/f": Data("old".utf8)], cuts: [cut]) { place in
+            let job = try await upload(place)
+            #expect(job.failures.map(\.message) == [Self.partly + Self.words])
+            #expect(place.server.files["/dst/f"] == Data())
+        }
+        // It had nothing in it before either.
+        try await with(["/dst/f": Data()], cuts: [cut]) { place in
+            let job = try await upload(place)
+            #expect(job.failures.map(\.message) == [Self.words])
+        }
+    }
+
     /// The connection to the server is lost while the file that was never opened is looked for.
     @Test func aFileThatWasNeverOpenedIsReportedAllTheSame() async throws {
         let cut = Cut(path: "/dst/f", reply: "425 Cannot open data connection", isRefused: true, isLasting: true)
