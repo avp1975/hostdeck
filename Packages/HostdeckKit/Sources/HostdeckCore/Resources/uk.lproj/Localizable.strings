@@ -200,3 +200,4 @@
 "These items keep their old names:" = "Ці об’єкти зберігають старі назви:";
 "The connection was lost." = "З’єднання втрачено.";
 "The renaming was stopped." = "Перейменування зупинено.";
+"Not saved: the server gave a name that a file on this Mac cannot have" = "Не збережено: сервер надав назву, яку файл на цьому Mac мати не може";

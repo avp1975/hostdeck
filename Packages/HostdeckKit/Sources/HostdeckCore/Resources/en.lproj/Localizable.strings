@@ -200,3 +200,4 @@
 "These items keep their old names:" = "These items keep their old names:";
 "The connection was lost." = "The connection was lost.";
 "The renaming was stopped." = "The renaming was stopped.";
+"Not saved: the server gave a name that a file on this Mac cannot have" = "Not saved: the server gave a name that a file on this Mac cannot have";

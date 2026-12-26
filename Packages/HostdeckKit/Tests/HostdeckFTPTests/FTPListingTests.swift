@@ -153,4 +153,44 @@ struct FTPListingTests {
         #expect(items.first?.modified == utc(2026, 11, 20, 15, 4))
         #expect(items.first?.size == 1234)
     }
+
+    // MARK: Names that are no names
+
+    /// A name with a slash is a path, which may lead out of the folder; the good entries stay.
+    @Test(arguments: ["../evil.txt", "../../evil", "a/b", "/etc/x", "/d/x", "..", ".", "", "x\0y", "\0", "/\u{301}x"])
+    func namesThatArePathsAreLeftOut(name: String) {
+        let unix = FTPListing.parseLIST(lines([
+            "-rw-r--r-- 1 u g 1 Nov 20 10:15 \(name)", "drwxr-xr-x 2 u g 1 Nov 20 10:15 \(name)",
+            "lrwxrwxrwx 1 u g 1 Nov 20 10:15 \(name) -> x", "-rw-r--r-- 1 u g 1 Nov 20 10:15 ok.txt",
+        ]), folder: "/d", codec: utf8, now: now)
+        #expect(unix.map(\.name) == ["ok.txt"])
+        let windows = FTPListing.parseLIST(lines([
+            "11-20-26  10:15AM       <DIR>          \(name)", "11-20-26  03:04PM                 1234 \(name)",
+            "11-20-26  03:04PM                 1234 ok.txt",
+        ]), folder: "/d", codec: utf8, now: now)
+        #expect(windows.map(\.name) == ["ok.txt"])
+        let facts = FTPListing.parseMLSD(lines([
+            "type=file;size=1; \(name)", "type=dir; \(name)", "type=OS.unix=symlink; \(name)", "type=file;size=1; ok.txt",
+        ]), folder: "/d", codec: utf8)
+        #expect(facts.map(\.name) == ["ok.txt"])
+    }
+
+    @Test(arguments: ["..a", "...", ".hidden", "a\\b", "a:b", "a\rb", "a -> b", "%2e%2e%2f"])
+    func oddNamesStay(name: String) {
+        let unix = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 1 Nov 20 10:15 \(name)"]), folder: "/d", codec: utf8, now: now)
+        #expect(unix.map(\.name) == [name])
+        #expect(unix.map(\.path) == ["/d/" + name])
+        let windows = FTPListing.parseLIST(lines(["11-20-26  03:04PM  1234 \(name)"]), folder: "/d", codec: utf8, now: now)
+        #expect(windows.map(\.name) == [name])
+        let facts = FTPListing.parseMLSD(lines(["type=file;size=1; \(name)"]), folder: "/d", codec: utf8)
+        #expect(facts.map(\.name) == [name])
+    }
+
+    /// The target of a link may be a path, and hold an arrow itself; the name holds no slash.
+    @Test(arguments: [("name", "/a/b"), ("name", "../a"), ("name", "/a -> b"), ("name", "a/b -> c"), ("x -> y", "z"), ("x -> y", "/z")])
+    func linksToPathsKeepTheirNames(name: String, target: String) {
+        let items = FTPListing.parseLIST(lines(["lrwxrwxrwx 1 u g 1 Nov 20 10:15 \(name) -> \(target)"]), folder: "/d", codec: utf8, now: now)
+        #expect(items.map(\.name) == [name])
+        #expect(items.first?.kind == .symlink(target: nil))
+    }
 }

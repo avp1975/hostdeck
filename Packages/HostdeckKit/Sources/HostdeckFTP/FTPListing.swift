@@ -1,7 +1,9 @@
 import Foundation
 import HostdeckCore
 
-/// Directory listing parsers. Lines that cannot be parsed are skipped.
+/// Directory listing parsers. Lines that cannot be parsed are skipped, and so are those whose name is no name of an
+/// entry (`RemotePath.isEntryName`): the folder is listed without a pattern, so a server has no reason to put a path in
+/// front of the names.
 enum FTPListing {
     private static let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
@@ -84,12 +86,14 @@ enum FTPListing {
         case "l":
             kind = .symlink(target: nil)
             let arrow = Array(" -> ".utf8)
-            if let r = lastRange(of: arrow, in: nameBytes) { nameBytes = Array(nameBytes[..<r]) }
+            // The target may be a path with an arrow in it; the name ends before the first slash.
+            let beforeSlash = Array(nameBytes.prefix { $0 != UInt8(ascii: "/") })
+            if let r = lastRange(of: arrow, in: beforeSlash) { nameBytes = Array(nameBytes[..<r]) }
         case "-": kind = .file
         default: kind = .other
         }
         let name = codec.decode(Data(nameBytes))
-        guard !name.isEmpty, name != ".", name != ".." else { return nil }
+        guard RemotePath.isEntryName(name) else { return nil }
         return RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified,
                           permissions: unixPermissions(perms), owner: owner, group: group)
     }
@@ -182,7 +186,7 @@ enum FTPListing {
             return nil
         }
         let name = codec.decode(Data(b[idx...]))
-        guard !name.isEmpty, name != ".", name != ".." else { return nil }
+        guard RemotePath.isEntryName(name) else { return nil }
         return RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified)
     }
 
@@ -214,7 +218,7 @@ enum FTPListing {
         if path != nil, let slash = rawName.utf8.lastIndex(of: 0x2F), rawName.utf8.count > 1 {
             rawName = String(rawName[rawName.utf8.index(after: slash)...])
         }
-        guard !rawName.isEmpty, rawName != ".", rawName != ".." else { return nil }
+        guard RemotePath.isEntryName(rawName) || (path != nil && rawName == "/") else { return nil }
         return item(facts: facts, name: rawName, path: path ?? RemotePath.join(folder, rawName))
     }
 

@@ -171,12 +171,13 @@ public final class SFTPFileSystem: RemoteFileSystem {
         }
     }
 
-    /// Directory entries without `.`/`..`. Counts towards the pool's recycling budget.
+    /// Directory entries without `.`/`..` and whatever else is no name (`RemotePath.isEntryName`).
+    /// Counts towards the pool's recycling budget.
     private func listing(_ path: String, action: RemoteAction) async throws(RemoteError) -> [SFTPPathComponent] {
         try await withClient(listing: true, action: action, path: path) { client in
             try await client.listDirectory(atPath: path)
                 .flatMap(\.components)
-                .filter { $0.filename != "." && $0.filename != ".." }
+                .filter { RemotePath.isEntryName($0.filename) }
         }
     }
 

@@ -35,6 +35,14 @@ public enum RemotePath {
         path.utf8.split(separator: slash).last.map { String(Substring($0)) } ?? "/"
     }
 
+    /// Whether an entry of a folder can have this name: not empty, not `.` or `..`, no `/` and no NUL in it. No file
+    /// system has other names, but a server may list what it likes. Such a "name" is a path (`../../x`), and joined to
+    /// a folder, on the Mac or on the server, it would lead out of it; a NUL ends a path early. Listings leave these
+    /// entries out.
+    public static func isEntryName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.utf8.contains { $0 == slash || $0 == 0 }
+    }
+
     public static func components(_ path: String) -> [(name: String, path: String)] {
         var result: [(name: String, path: String)] = [("/", "/")]
         var current = "/"

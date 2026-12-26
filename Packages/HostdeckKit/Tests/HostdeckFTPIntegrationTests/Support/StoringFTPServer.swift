@@ -49,11 +49,15 @@ final class StoringFTPServer: Sendable {
 
     private let state: Mutex<State>
     private let refusals: Refusals
+    /// The lines that `MLSD` gives for a folder, instead of those of its files.
+    private let listings: [String: [String]]
     private let listener: Int32
     let port: Int
 
-    init(files: [String: Data], folders: Set<String>, cuts: [Cut], refusals: Refusals = Refusals()) throws {
+    init(files: [String: Data], folders: Set<String>, cuts: [Cut], refusals: Refusals = Refusals(),
+         listings: [String: [String]] = [:]) throws {
         self.refusals = refusals
+        self.listings = listings
         (listener, port) = try Self.listen()
         state = Mutex(State(files: files, folders: folders, cuts: cuts))
         Thread.detachNewThread { [self] in
@@ -174,7 +178,7 @@ final class StoringFTPServer: Sendable {
         case "MLSD":
             let names = state.withLock { s in Array(s.files.keys) + s.folders }
                 .filter { ($0 as NSString).deletingLastPathComponent == path && $0 != "/" }
-            let lines = names.map { "\(facts($0) ?? "") \(($0 as NSString).lastPathComponent)\r\n" }
+            let lines = listings[path]?.map { $0 + "\r\n" } ?? names.map { "\(facts($0) ?? "") \(($0 as NSString).lastPathComponent)\r\n" }
             Self.sendAll(data, Data(lines.joined().utf8))
         case "RETR":
             let rest = (files[path] ?? Data()).dropFirst(offset)

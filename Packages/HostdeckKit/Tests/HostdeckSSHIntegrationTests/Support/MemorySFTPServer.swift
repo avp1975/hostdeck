@@ -5,14 +5,17 @@ import NIOPosix
 import NIOSSH
 import Synchronization
 
-/// An SFTP server in the test process. Every path is one regular file of `size` bytes; what is
-/// written is counted and dropped. Its READ and WRITE answers can be held back.
+/// An SFTP server in the test process. Every path is one regular file of `size` bytes, or one of the
+/// `folders`; what is written is counted and dropped. Its READ and WRITE answers can be held back.
 final class MemorySFTPServer: SFTPDelegate {
     struct Refused: Error {}
     enum Answers { case flowing, held, failing }
 
     static let byte: UInt8 = 0x5A
     let size: Int
+    /// What the folders list. Without any there is only the file, which cannot be removed.
+    private let folders: [String: [SFTPPathComponent]]
+    private let removals = Mutex<[String]>([])
     private let answers = Mutex(Answers.flowing)
     private let written = Mutex(0)
     private let offsets = Mutex<[[UInt64]]>([])
@@ -29,7 +32,13 @@ final class MemorySFTPServer: SFTPDelegate {
         var excess = 0
     }
 
-    init(size: Int) { self.size = size }
+    init(size: Int, folders: [String: [SFTPPathComponent]] = [:]) {
+        self.size = size
+        self.folders = folders
+    }
+
+    /// Paths of the files and folders that were removed, in order.
+    var removed: [String] { removals.withLock { $0 } }
 
     var bytesWritten: Int { written.withLock { $0 } }
     /// Where the WRITE requests go, in the order they came, for every opened file.
@@ -176,6 +185,17 @@ final class MemorySFTPServer: SFTPDelegate {
         func setFileAttributes(to attributes: SFTPFileAttributes) async throws {}
     }
 
+    private struct Folder: SFTPDirectoryHandle {
+        let entries: [SFTPPathComponent]
+        func listFiles(context: SSHContext) async throws -> [SFTPFileListing] { [SFTPFileListing(path: entries)] }
+    }
+
+    private func remove(_ path: String) -> SFTPStatusCode {
+        guard !folders.isEmpty else { return .permissionDenied }
+        removals.withLock { $0.append(path) }
+        return .ok
+    }
+
     private final class AcceptAnyone: NIOSSHServerUserAuthenticationDelegate {
         let supportedAuthenticationMethods = NIOSSHAvailableUserAuthenticationMethods.password
         func requestReceived(request: NIOSSHUserAuthenticationRequest,
@@ -196,13 +216,19 @@ final class MemorySFTPServer: SFTPDelegate {
     func fileAttributes(atPath path: String, context: SSHContext) async throws -> SFTPFileAttributes { attributes }
     func openFile(_ filePath: String, withAttributes: SFTPFileAttributes, flags: SFTPOpenFileFlags,
                   context: SSHContext) async throws -> SFTPFileHandle { File(server: self) }
-    func realPath(for canonicalUrl: String, context: SSHContext) async throws -> [SFTPPathComponent] { throw Refused() }
-    func openDirectory(atPath path: String, context: SSHContext) async throws -> SFTPDirectoryHandle { throw Refused() }
+    func realPath(for canonicalUrl: String, context: SSHContext) async throws -> [SFTPPathComponent] {
+        guard !folders.isEmpty else { throw Refused() }
+        return [SFTPPathComponent(filename: canonicalUrl, longname: canonicalUrl, attributes: .none)]
+    }
+    func openDirectory(atPath path: String, context: SSHContext) async throws -> SFTPDirectoryHandle {
+        guard let entries = folders[path] else { throw Refused() }
+        return Folder(entries: entries)
+    }
     func readSymlink(atPath path: String, context: SSHContext) async throws -> [SFTPPathComponent] { throw Refused() }
-    func removeFile(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
+    func removeFile(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode { remove(filePath) }
     func createDirectory(_ filePath: String, withAttributes: SFTPFileAttributes,
                          context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
-    func removeDirectory(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
+    func removeDirectory(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode { remove(filePath) }
     func setFileAttributes(to attributes: SFTPFileAttributes, atPath path: String,
                            context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
     func addSymlink(linkPath: String, targetPath: String,

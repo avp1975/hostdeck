@@ -160,6 +160,8 @@ public final class EditSession: Identifiable {
     public func start() async throws(RemoteError) -> URL {
         if let localURL { return localURL }
         guard let session, !stopped else { throw .cancelled }
+        // The copy gets this name. A path would put it over another file, and `stop()` would remove that file's folder.
+        guard RemotePath.isEntryName(item.name) else { throw .other(TransferPlanner.noFileName) }
         let fs = try await session.editingFileSystem()
         var target = item.path
         var current = try await fs.stat(target)

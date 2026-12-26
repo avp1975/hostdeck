@@ -38,6 +38,10 @@ enum TransferPlanner {
     static var folderLinkSkipped: String { loc("Skipped: link to a folder") }
     static var notRegularSkipped: String { loc("Skipped: not a regular file") }
 
+    /// For a name that is a path or cannot be a file's (`RemotePath.isEntryName`). An error, not a rule: something is
+    /// wrong with that server.
+    static var noFileName: String { loc("Not saved: the server gave a name that a file on this Mac cannot have") }
+
     /// A message of an item left out by rule, not by an error.
     static func isRuleSkip(_ message: String) -> Bool {
         message == folderLinkSkipped || message == notRegularSkipped
@@ -116,6 +120,8 @@ enum TransferPlanner {
     private static func addRemote(_ item: RemoteItem, relative: [String], fs: RemoteFolders,
                                   to plan: inout TransferPlan) async throws(RemoteError) {
         if Task.isCancelled { throw .cancelled }
+        // Listings leave such names out. Here they would become paths on the Mac, so they are looked at once more.
+        guard RemotePath.isEntryName(item.name) else { return plan.skip(relative, noFileName) }
         switch item.kind {
         case .file, .symlink(target: .file?):
             plan.add(.init(relative: relative, source: item.path, isFolder: false, size: item.size ?? 0,
