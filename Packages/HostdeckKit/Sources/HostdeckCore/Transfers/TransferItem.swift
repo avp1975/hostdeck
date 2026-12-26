@@ -355,7 +355,8 @@ final class TransferProgress: Sendable {
             Snapshot(totalBytes: s.totalBytes, doneBytes: s.doneBytes, fileCount: s.fileCount,
                      doneFiles: s.doneFiles, transferredFiles: s.transferredFiles, currentName: s.active.last?.name,
                      isIndeterminate: s.isIndeterminate, goesThroughMac: s.goesThroughMac,
-                     notice: s.notice, newFailures: Array(s.failures.dropFirst(index)), newSavedAside: Array(s.savedAside.dropFirst(asideIndex)))
+                     notice: s.notice, newFailures: Array(s.failures.dropFirst(index)),
+                     newSavedAside: Array(s.savedAside.dropFirst(asideIndex)))
         }
     }
 

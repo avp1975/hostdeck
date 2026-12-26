@@ -17,7 +17,8 @@ import Synchronization
 /// replacement is reported as «The file on the server was written partially: <path>»). Downloads write
 /// `<name>.hostdeck-download` next to the destination and rename it when complete (the temporary
 /// file is removed on error or cancel). A file on this Mac that has changed since the decision to
-/// replace it stays, and the download takes the next free name (`TransferJob.savedAside`). An error in one file does not stop the others.
+/// replace it stays, and the download takes the next free name (`TransferJob.savedAside`). An error in one
+/// file does not stop the others.
 ///
 /// When the connection is lost, uploads and downloads wait (`.waiting`) and go on over the tab's next one: files
 /// that are done stay done, a file that was under way goes on where it stopped (`FileTransfer`). A job ends as
