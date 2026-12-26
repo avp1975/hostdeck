@@ -368,17 +368,51 @@ private let composed = "/a/caf\u{E9}", decomposed = "/a/cafe\u{301}"
     @Test(arguments: ["/src/a", "/src", "/src/site"])
     func renamingOrDeletingACutItemEndsTheCut(_ changed: String) {
         clipboard.put([item("/src/a"), item("/src/site/x")], of: server, cut: true)
-        clipboard.itemsChanged(["/other", changed], on: server)
+        clipboard.itemsDeleted(["/other", changed], on: server)
         #expect(cut.isEmpty && pasteboard.data == nil)
+        clipboard.put([item("/src/a"), item("/src/site/x")], of: server, cut: true)
+        clipboard.itemsRenamed(["/other", changed], on: server)
+        #expect(cut.isEmpty && pasteboard.data == nil)
+    }
+
+    /// A paste would look for the copied items by their paths.
+    @Test(arguments: ["/src/a", "/src", "/src/site"])
+    func renamingACopiedItemEndsTheCopy(_ changed: String) {
+        clipboard.put([item("/src/a"), item("/src/site/x")], of: server, cut: false)
+        clipboard.itemsRenamed(["/src/b", "/src/ab", "/src/site/y", "/srv"], on: server)
+        clipboard.itemsRenamed([changed], on: keyServer("other"))
+        #expect(pasteboard.data != nil)
+        clipboard.itemsRenamed(["/other", changed], on: server)
+        #expect(pasteboard.data == nil)
+    }
+
+    /// What a rename of several items tells, before it begins.
+    @Test(arguments: [false, true]) func aRenameOfSeveralEndsWhatItConcerns(isCut: Bool) {
+        func isEnded(_ held: [String], by pairs: [(String, String)]) -> Bool {
+            clipboard.put(held.map { item("/src/" + $0) }, of: server, cut: isCut)
+            let items = pairs.map { item("/src/" + $0.0) }
+            let plan = RenamePlan(items: items, newNames: pairs.map(\.1), folder: items)
+            clipboard.itemsRenamed(plan.changedPaths, on: server)
+            return pasteboard.data == nil
+        }
+        let chain = [("1", "2"), ("2", "3")], circle = [("1", "2"), ("2", "1")]
+        for held in ["1", "2"] { #expect(isEnded([held], by: chain) && isEnded([held], by: circle)) }
+        // A name that is only given: whatever had it is gone by now.
+        #expect(isEnded(["3"], by: chain))
+        #expect(isEnded(["x", "1"], by: chain))
+        #expect(!isEnded(["4", "12"], by: chain))
+        // Not renamed, though selected with the others.
+        #expect(!isEnded(["4"], by: chain + [("4", "4")]))
     }
 
     @Test func otherChangesKeepTheCut() {
         clipboard.put([item("/src/a"), item(composed), item("/src/site", .directory)], of: server, cut: true)
-        clipboard.itemsChanged(["/src/ab", "/sr", decomposed, "/src/site/x"], on: server)
-        clipboard.itemsChanged(["/src/a"], on: keyServer("other"))
+        clipboard.itemsDeleted(["/src/ab", "/sr", decomposed, "/src/site/x"], on: server)
+        clipboard.itemsRenamed(["/src/ab", "/sr", decomposed, "/src/site/x"], on: server)
+        clipboard.itemsDeleted(["/src/a"], on: keyServer("other"))
         #expect(cut.count == 3)
         clipboard.put([item("/src/a")], of: server, cut: false)
-        clipboard.itemsChanged(["/src/a"], on: server)
+        clipboard.itemsDeleted(["/src/a"], on: server)
         #expect(pasteboard.data != nil)
     }
 

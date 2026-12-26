@@ -366,7 +366,9 @@ final class FileBrowserController {
             RenameDraft.Place(
                 isOpen: model?.manager.session(session.id) != nil, isConnected: session.state == .connected,
                 path: session.path, items: session.items, listing: session.listingGeneration)
-        } run: { [weak self] plan, progress in
+        } run: { [weak self, weak model] plan, progress in
+            // At once: from the first item on, a path may lead to another one.
+            model?.clipboard.itemsRenamed(plan.changedPaths, on: session.server)
             let result = await session.rename(plan, progress: progress)
             self?.itemsRenamed(result, of: items, in: folder)
             return result
@@ -376,14 +378,10 @@ final class FileBrowserController {
 
     /// `items`, of which `result` tells what became, stay selected under the names they have now.
     private func itemsRenamed(_ result: RenameResult, of items: [RemoteItem], in folder: String) {
-        // An item whose name is not certain may have been renamed, too.
-        let changed = result.renamed.map(\.from) + (result.failedKeepNames ? [] : result.failures.map(\.name))
-        model?.clipboard.itemsChanged(changed.map { RemotePath.join(folder, $0) }, on: session.server)
         // Without a connection the list still has the old names.
         guard !result.renamed.isEmpty, !result.connectionLost, ExactText(session.path) == ExactText(folder) else { return }
         for (_, name) in result.renamed { session.clearFilter(ifItHides: name) }
-        let newNames = Dictionary(result.renamed.map { (ExactText($0.from), $0.to) }) { first, _ in first }
-        let ids = Set(items.map { ExactText(RemotePath.join(folder, newNames[ExactText($0.name)] ?? $0.name)) })
+        let ids = result.paths(of: items, in: folder)
         setSelection(session.visibleItems.filter { ids.contains($0.id) }, shownAs: FileListToken(self))
     }
 
@@ -404,7 +402,7 @@ final class FileBrowserController {
         Task {
             do throws(RemoteError) {
                 try await session.rename(item, to: name)
-                model?.clipboard.itemsChanged([item.path], on: session.server)
+                model?.clipboard.itemsRenamed([item.path, RemotePath.join(folder, name)], on: session.server)
                 let id = ExactText(RemotePath.join(folder, name))
                 if session.path == folder, let renamed = session.items.first(where: { $0.id == id }) {
                     // Text typed into the filter while the server was answering stays.
@@ -439,7 +437,7 @@ final class FileBrowserController {
             return
         }
         // At once: a deletion that stops halfway has taken some of them.
-        model?.clipboard.itemsChanged(request.items.map(\.path), on: session.server)
+        model?.clipboard.itemsDeleted(request.items.map(\.path), on: session.server)
         Task {
             do throws(RemoteError) {
                 try await session.delete(request.items)

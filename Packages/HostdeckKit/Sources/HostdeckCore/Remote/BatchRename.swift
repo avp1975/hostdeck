@@ -98,6 +98,12 @@ public struct RenamePlan: Sendable {
         changedCount = changing.count
         problemCount = rows.count { $0.problem != nil }
     }
+
+    /// Every path that may stop leading to its item, or lead to another one: those of the items that change, and those
+    /// they are to get.
+    public var changedPaths: [String] {
+        rows.filter(\.changes).flatMap { [$0.item.path, RemotePath.join(RemotePath.parent($0.item.path), $0.newName)] }
+    }
 }
 
 /// What a rename of several items has done. An item in neither list was not renamed: it was not reached before a cancel
@@ -109,6 +115,13 @@ public struct RenameResult: Sendable {
     public internal(set) var connectionLost = false
     /// Each item in `failures` still has its old name for certain.
     public internal(set) var failedKeepNames = true
+
+    /// The paths of `items`, which are in `folder`, under the names they have now as far as that is known. An item that
+    /// may have either name counts with its old one.
+    public func paths(of items: [RemoteItem], in folder: String) -> Set<ExactText> {
+        let newNames = Dictionary(renamed.map { (ExactText($0.from), $0.to) }) { first, _ in first }
+        return Set(items.map { ExactText(RemotePath.join(folder, newNames[ExactText($0.name)] ?? $0.name)) })
+    }
 }
 
 /// Gives the items of one folder their new names, never one that something else has.

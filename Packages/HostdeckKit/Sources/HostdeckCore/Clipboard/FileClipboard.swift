@@ -83,17 +83,28 @@ public final class FileClipboard {
         return true
     }
 
-    /// The items at `paths` of `server` have been renamed or deleted: when one of them, or something in
-    /// one, is cut, the cut ends, as it could not be pasted whole.
-    public func itemsChanged(_ paths: [String], on server: Server) {
+    /// The items at `paths` of `server` have been deleted: when one of them, or something in one, is cut, the
+    /// cut ends, as it could not be pasted whole.
+    public func itemsDeleted(_ paths: [String], on server: Server) {
         refresh()
-        guard cut(on: server) != nil else { return }
+        guard let clip = cut(on: server), holds(clip, paths) else { return }
+        empty()
+    }
+
+    /// The items at `paths` of `server` have been renamed, or are about to be, or get one of these paths. What is
+    /// cut or copied at one of them, or in one, ends: the path may lead to another item by the time of the paste.
+    public func itemsRenamed(_ paths: [String], on server: Server) {
+        refresh()
+        guard let clip, clip.isFrom(server), holds(clip, paths) else { return }
+        empty()
+    }
+
+    /// One of the items is at one of `paths`, or in a folder there.
+    private func holds(_ clip: FileClip, _ paths: [String]) -> Bool {
         let changed = Set(paths.map(ExactText.init))
-        // An item is in a changed folder when one of the folders above it is changed.
-        let isHit = self.paths.contains { path in
-            RemotePath.components(path.text).contains { changed.contains(ExactText($0.path)) }
+        return clip.items.contains { item in
+            RemotePath.components(item.path).contains { changed.contains(ExactText($0.path)) }
         }
-        if isHit { empty() }
     }
 
     private func empty() {

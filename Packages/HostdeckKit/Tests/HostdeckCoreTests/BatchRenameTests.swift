@@ -531,6 +531,31 @@ private enum Cyrillic {
         #expect(s.files() == ["1=1", "2=2", "3=3"])
     }
 
+    // MARK: What is selected afterwards
+
+    /// The names that the items `1`, `2`, `3` and `x` count with after `pairs` were renamed; `x` is not renamed.
+    private func selected(_ s: Stand, _ pairs: [(String, String)]) async -> [String] {
+        let items = ["1", "2", "3", "x"].map { FakeFileSystem.file("/d/" + $0) }
+        let result = await s.session.rename(s.plan(pairs)) { _ in }
+        return result.paths(of: items, in: "/d").map(\.text).sorted()
+    }
+
+    @Test func itemsAreFoundUnderTheirNewNames() async throws {
+        let names = ["1", "2", "3", "x"], chain = [("1", "2"), ("2", "3"), ("3", "4")], circle = [("1", "2"), ("2", "3"), ("3", "1")]
+        #expect(await selected(try stand(names), chain) == ["/d/2", "/d/3", "/d/4", "/d/x"])
+        #expect(await selected(try stand(names), circle) == ["/d/1", "/d/2", "/d/3", "/d/x"])
+
+        // Only the last one could be renamed.
+        let refusing = try await stand(names)
+        refusing.fs.setError(.rename, "/d/2", .other("no"))
+        #expect(await selected(refusing, chain) == ["/d/1", "/d/2", "/d/4", "/d/x"])
+
+        // Nobody knows about 2, so it counts with its old name; 1 keeps its own.
+        let silent = try await stand(names)
+        silent.fs.loseAnswer(ofRenaming: "/d/2")
+        #expect(await selected(silent, chain) == ["/d/1", "/d/2", "/d/4", "/d/x"])
+    }
+
     // MARK: Leaving an item under its temporary name
 
     private func temporaryName(_ s: Stand) throws -> String {
