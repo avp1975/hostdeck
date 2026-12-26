@@ -9,7 +9,9 @@ private func closedError(_ path: String) -> RemoteError {
 // MARK: - Reader
 
 /// `RETR` on a leased connection, held until `close()`. The end of the data counts as the end of the file only
-/// with the server's `226`; if the data connection fails instead, only when all bytes of a known size have come, too.
+/// with the server's `226`, and not when fewer bytes have come than the server gave as the size: a firewall or proxy
+/// may have ended the data early, which looks like a proper end. More bytes are fine, as a file may grow. If the data
+/// connection fails, all bytes of a known size must have come, too.
 /// Cancelling a read, a stall or a drop closes the connection (it is not lent again, so
 /// no `ABOR`); `close()` before the end aborts the transfer (`ABOR`) and keeps the connection.
 actor FTPFileReader: RemoteFileReader {
@@ -65,6 +67,7 @@ actor FTPFileReader: RemoteFileReader {
             received += UInt64(data.count)
             if data.isEmpty {
                 _ = try await channel.finish()
+                if let expected, received < expected { throw .dataConnectionFailed(reply: nil) }
                 atEnd = true
                 await release(broken: false)
             }

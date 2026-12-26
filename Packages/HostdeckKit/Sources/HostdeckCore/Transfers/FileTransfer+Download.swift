@@ -120,7 +120,7 @@ extension FileTransfer {
             return startOver(Self.cannotGoOnNotice)
         }
         guard Self.isSame(now, original) else {
-            attempts.forgetContent()
+            forgetContent(&attempts)
             return startOver(Self.remoteChangedNotice)
         }
         guard let there = try? local.attributes(temporary), there.kind == .file, there.size == written else {
@@ -156,11 +156,17 @@ extension FileTransfer {
         }
         guard again == before, reader.size == original.size else {
             await close(reader, calls)
-            attempts.forgetContent()
+            forgetContent(&attempts)
             return startOver(Self.remoteChangedNotice)
         }
         state.written = written
         return .goOn(reader)
+    }
+
+    /// The server's file is another one, so all its bytes are new; but not when the last attempt found the file shorter
+    /// than its size: one that keeps shrinking would be begun for ever.
+    private func forgetContent(_ attempts: inout TransferAttempts) {
+        if attempts.reason != .dataConnectionFailed(reply: nil) { attempts.forgetContent() }
     }
 
     /// Not the server's refusal to go on, but the end of this attempt or of the file.

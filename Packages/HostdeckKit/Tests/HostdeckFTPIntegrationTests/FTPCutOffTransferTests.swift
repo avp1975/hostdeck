@@ -76,6 +76,7 @@ import Testing
         (Cut(path: "/src/a", after: half, reply: "426 Transfer aborted"), "Transfer aborted"),
         (Cut(path: "/src/a", after: half, ending: .close, reply: "426 Transfer aborted"), "Transfer aborted"),
         (Cut(path: "/src/a", after: half, reply: "226 Done"), "cut off"),
+        (Cut(path: "/src/a", after: half, ending: .close, reply: "226 Done"), "cut off"),
         (Cut(path: "/src/a", reply: "425 Try later", isRefused: true), "Try later"),
     ])
     func aPasteGoesOnWithTheNextFile(cut: Cut, words: String) async throws {
@@ -132,6 +133,99 @@ import Testing
             #expect(try names(place.mac) == ["f"])
             // Not from its start again.
             #expect(place.server.count("RETR") == 2 && place.server.count("REST") == 1)
+        }
+    }
+
+    // MARK: A shortened file with a proper end
+
+    /// Something on the way ends the data early, and the server knows nothing of that.
+    @Test(arguments: [3000, 2_500_000]) func aShortenedDownloadIsNotDone(size: Int) async throws {
+        let content = Self.content.prefix(size), cut = Cut(path: "/src/f", after: size / 3, ending: .close, reply: "226 Done")
+        try await with(["/src/f": content], cuts: [cut]) { place in
+            let job = try await download(place)
+            #expect(job.state == .finished && job.failures.isEmpty, "\(job.failures)")
+            #expect(try Data(contentsOf: place.mac.appending(path: "f")) == content)
+            #expect(place.server.count("RETR") == 2)
+        }
+        var lasting = cut
+        lasting.isLasting = true
+        lasting.after = min(size / 3, 40_000)  // less than what is compared before going on
+        try await with(["/src/f": content], cuts: [lasting]) { place in
+            let job = try await download(place)
+            #expect(job.failures.map(\.name) == ["f"])
+            #expect(job.transferredFiles == 0)
+            #expect(try names(place.mac).isEmpty)
+            #expect(place.server.count("RETR") <= 5)
+        }
+    }
+
+    /// The editor and Quick Look read so.
+    @Test(arguments: [0, 500]) func aReaderFailsAtAnEarlyEnd(offset: UInt64) async throws {
+        let cut = Cut(path: "/src/f", after: 1000, ending: .close, reply: "226 Done")
+        try await with(["/src/f": Self.content.prefix(3000)], cuts: [cut]) { place in
+            for isCut in [true, false] {
+                let reader = try await place.fs.openRead("/src/f", from: offset)
+                var data = Data(), failure: RemoteError?
+                do throws(RemoteError) {
+                    while true {
+                        let piece = try await reader.read(maxLength: 700)
+                        if piece.isEmpty { break }
+                        data.append(piece)
+                    }
+                } catch {
+                    failure = error
+                }
+                await reader.close()
+                #expect(failure == (isCut ? .dataConnectionFailed(reply: nil) : nil))
+                #expect(data.count == (isCut ? 1000 : 3000 - Int(offset)))
+            }
+        }
+    }
+
+    /// The server gives no size, 0 (a file of the system) or one that the file has outgrown.
+    @Test(arguments: [nil, 0, 1000]) func aWholeFileOfAnotherSizeIsDone(said: Int?) async throws {
+        let content = Self.content.prefix(3000)
+        try await with(["/src/f": content], cuts: [], refusals: .init(sizes: ["/src/f": said])) { place in
+            let job = place.manager.download([RemoteItem(path: "/src/f", name: "f", kind: .file)], to: place.mac)
+            await job.waitUntilDone()
+            #expect(job.state == .finished && job.failures.isEmpty, "\(job.failures)")
+            let stored = try Data(contentsOf: place.mac.appending(path: "f"))
+            #expect(stored == content)
+            #expect(place.server.count("RETR") == 1)
+        }
+    }
+
+    /// Whether the rest is missing or never was there cannot be told, so the file fails, and soon.
+    @Test(arguments: [3000, 2_500_000]) func aFileShorterThanItsSizeFails(said: Int) async throws {
+        try await with(["/src/f": Self.content.prefix(said / 2)], cuts: [], refusals: .init(sizes: ["/src/f": said])) { place in
+            let job = try await download(place)
+            #expect(job.failures.map(\.name) == ["f"])
+            #expect(try names(place.mac).isEmpty)
+            #expect(place.server.count("RETR") <= 5)
+        }
+    }
+
+    /// A log file is emptied while it is read.
+    @Test func aFileThatShrinksIsReadAgain() async throws {
+        let new = Self.content.suffix(1_200_000)
+        let cut = Cut(path: "/src/f", after: 1_500_000, ending: .close, reply: "226 Done", change: { _ in Data(new) })
+        try await with(["/src/f": Self.content], cuts: [cut]) { place in
+            let job = try await download(place)
+            #expect(job.state == .finished && job.failures.isEmpty, "\(job.failures)")
+            #expect(try Data(contentsOf: place.mac.appending(path: "f")) == new)
+            #expect(job.notice == "Started over: the file on the server changed")
+        }
+    }
+
+    /// And again every time.
+    @Test func aFileThatAlwaysShrinksIsGivenUp() async throws {
+        let cut = Cut(path: "/src/f", after: 1_500_000, ending: .close, reply: "226 Done", isLasting: true,
+                      change: { Self.content.prefix($0.count == 2_000_000 ? 2_100_000 : 2_000_000) })
+        try await with(["/src/f": Self.content], cuts: [cut]) { place in
+            let job = try await download(place)
+            #expect(job.failures.map(\.name) == ["f"])
+            #expect(try names(place.mac).isEmpty)
+            #expect(place.server.count("RETR") <= 5)
         }
     }
 

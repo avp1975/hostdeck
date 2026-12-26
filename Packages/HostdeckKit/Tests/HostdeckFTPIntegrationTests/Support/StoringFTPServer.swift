@@ -25,6 +25,8 @@ final class StoringFTPServer: Sendable {
         var isRefused = false
         /// Every transfer of the file fails so, not just one.
         var isLasting = false
+        /// What becomes of the file right after.
+        var change: (@Sendable (Data) -> Data)?
     }
 
     /// What else the server does not do.
@@ -33,6 +35,8 @@ final class StoringFTPServer: Sendable {
         var reading = false
         /// After so many `STOR` it ends every connection at the next command.
         var commandsAfterStores: Int?
+        /// Files whose size it gives wrong; nil: not at all.
+        var sizes: [String: Int?] = [:]
     }
 
     private struct State {
@@ -98,7 +102,7 @@ final class StoringFTPServer: Sendable {
                     let isThere = isFolder(argument)
                     if isThere { current = argument }
                     say(isThere ? "250 OK" : "550 No such folder")
-                case "SIZE": say(files[argument].map { "213 \($0.count)" } ?? "550 No such file")
+                case "SIZE": say(size(argument).map { "213 \($0)" } ?? "550 No such file")
                 case "MLST": say(facts(argument).map { "250-Here\r\n \($0) \(argument)\r\n250 End" } ?? "550 Not there")
                 case "REST":
                     offset = Int(argument) ?? 0
@@ -142,7 +146,13 @@ final class StoringFTPServer: Sendable {
 
     private func facts(_ path: String) -> String? {
         if isFolder(path) { return "type=dir;" }
-        return files[path].map { "type=file;size=\($0.count);" }
+        guard files[path] != nil else { return nil }
+        return "type=file;" + (size(path).map { "size=\($0);" } ?? "")
+    }
+
+    private func size(_ path: String) -> Int? {
+        if let said = refusals.sizes[path] { return said }
+        return files[path]?.count
     }
 
     // MARK: Data
@@ -179,6 +189,7 @@ final class StoringFTPServer: Sendable {
             setsockopt(data, SOL_SOCKET, SO_LINGER, &option, socklen_t(MemoryLayout<linger>.size))
         }
         close(data)
+        if let change = cut?.change { state.withLock { $0.files[path] = change($0.files[path] ?? Data()) } }
         say(cut?.reply ?? "226 Done")
     }
 
