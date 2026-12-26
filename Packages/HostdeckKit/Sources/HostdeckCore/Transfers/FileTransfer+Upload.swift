@@ -274,6 +274,35 @@ extension FileTransfer {
 
     /// Looks at what is on the server and on the Mac and decides where to go on. `.targetChanged` when the file on
     /// the server is not known to be what this upload left there: then nothing is written.
+    ///
+    /// The first line that fits counts. "Goes on" means that the Mac file is unchanged and at least `smallestToGoOn`
+    /// long, and that the server has not refused to continue it.
+    ///
+    ///     On the server                                         Result
+    ///     ----------------------------------------------------  ------------------------------------------------
+    ///     Nothing                                               `.first`, as a new file
+    ///     No file, more than was sent, less than was confirmed  `.targetChanged`
+    ///     Confirmed up to an offset above 0; goes on (not a
+    ///     server that only appends: it confirms nothing)
+    ///         the end is that of the Mac file                   `.goOn` at that offset, or `.complete`
+    ///         it is not                                         `.targetChanged`
+    ///
+    ///     From here on the size has to be the same twice, `sizeCheck` apart
+    ///     The size changes as it could not by this upload,
+    ///     or never stops changing                               `.targetChanged`
+    ///     No new byte, and no attempt is left                   the error of the last interruption
+    ///     The server only appends; not empty; goes on
+    ///         the end is that of the Mac file                   `.goOn` at the size, or `.complete`
+    ///         it is not                                         `.targetChanged`
+    ///     A file to be replaced, never opened, not empty        `.first` if it is still the one that was to be
+    ///                                                           replaced, or gone; else `.targetChanged`
+    ///     Empty                                                 `.over`
+    ///     What was sent: compared with the Mac file, or, if
+    ///     that has changed, with the record of what was sent    `.over`
+    ///     Anything else                                         `.targetChanged`
+    ///
+    /// A file that the server does not let be read counts as the same. If the Mac file changes during a comparison, all
+    /// of this begins again.
     private func startAfterInterruption(
         _ path: String, _ calls: TransferCalls, _ state: inout UploadState, _ attempts: inout TransferAttempts,
         _ holdsSlot: inout Bool
