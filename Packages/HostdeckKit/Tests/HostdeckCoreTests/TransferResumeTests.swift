@@ -1656,8 +1656,10 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         let first = await rig.interruptedDownload()
         rig.restore()
         let second = rig.manager.download([rig.fs.item(at: "/srv/big.bin")!], to: fileURL("/dl"))
-        await rig.finish(first)
+        // Both have to be done before the open files are counted.
+        #expect(await waitDone(first))
         await rig.finish(second)
+        await rig.finish(first)
         #expect(rig.downloaded == bigNoise && first.savedAside.isEmpty && second.savedAside.isEmpty)
         #expect(!rig.local.exists("/dl/big 2.bin"))
     }

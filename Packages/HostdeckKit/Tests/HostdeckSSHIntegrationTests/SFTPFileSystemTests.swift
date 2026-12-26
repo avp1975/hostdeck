@@ -170,7 +170,7 @@ final class SFTPFileSystemTests {
             try await sh(connection, "cd \(base) && mkdir dir && ln -s nowhere link")
             let refused = try await rename([("dir", "link")])
             #expect(refused.renamed.isEmpty)
-            #expect(refused.failures.map(\.message) == ["\(base)/link already exists."])
+            #expect(refused.failures.map(\.message) == ["link already exists."])
             #expect(try await fs.stat(RemotePath.join(base, "link")).kind == .symlink(target: nil))
         }
     }

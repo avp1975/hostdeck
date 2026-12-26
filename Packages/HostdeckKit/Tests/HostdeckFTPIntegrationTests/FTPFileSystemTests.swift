@@ -428,7 +428,7 @@ struct FTPFileSystemTests {
             #expect(cycle.renamed.count == 3 && cycle.failures.isEmpty)
             #expect(try await contents() == [".x=.x", "2=3", "3=1", "4=2"])
             let refused = try await rename([("2", ".x")])
-            #expect(refused.renamed.isEmpty && refused.failures.map(\.message) == ["\(dir)/.x already exists."])
+            #expect(refused.renamed.isEmpty && refused.failures.map(\.message) == [".x already exists."])
             #expect(try await contents() == [".x=.x", "2=3", "3=1", "4=2"])
         }
     }
@@ -609,7 +609,7 @@ struct FTPFileSystemScriptedTests {
         let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { line in
             switch line {
             case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
-            case _ where line.hasPrefix("SIZE "): "213 28\r\n"
+            case _ where line.hasPrefix("SIZE "): reset ? "213 28\r\n" : "213 14\r\n"
             case _ where line.hasPrefix("RETR "): "150 Here it comes\r\n226 Done\r\n"
             default: "500 ?\r\n"
             }
@@ -1085,7 +1085,7 @@ struct FTPFileSystemScriptedTests {
     }
 
     @Test func plainOpensSendNoOffset() async throws {
-        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let data = try await ScriptedTCPServer.start(reply: "0123456789")
         let scripted = try await offsetServer(data) { _ in nil }
         let (fs, pool) = try await fileSystem(scripted)
         _ = try await readAll(fs, "/f")
@@ -1112,7 +1112,7 @@ struct FTPFileSystemScriptedTests {
     /// Without `350` the server would send the file from its start: it is not asked to.
     @Test(arguments: ["502 No REST here", "200 Fine"])
     func refusedRESTSendsNoRETR(reply: String) async throws {
-        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let data = try await ScriptedTCPServer.start(reply: "0123456789")
         let scripted = try await offsetServer(data) { $0.hasPrefix("REST") ? reply + "\r\n" : nil }
         let (fs, pool) = try await fileSystem(scripted)
         await #expect(throws: RemoteError.serverRefused(action: .read, path: "/f", reply: String(reply.dropFirst(4)))) {
@@ -1120,7 +1120,7 @@ struct FTPFileSystemScriptedTests {
         }
         #expect(await pool.leasedCount == 0)
         #expect(commands(scripted) == ["SIZE /f", "MDTM /f", "EPSV", "REST 5"])
-        #expect(try await readAll(fs, "/f") == Data("56789".utf8))
+        #expect(try await readAll(fs, "/f") == Data("0123456789".utf8))
         #expect(scripted.received.filter { $0.hasPrefix("USER") }.count == 1)  // the same connection
         await pool.close()
         await scripted.stop()
@@ -1146,7 +1146,7 @@ struct FTPFileSystemScriptedTests {
 
     /// A server may keep the position it accepted for the next transfer: that one goes over another connection.
     @Test func refusedRETRAfterRESTRetiresTheConnection() async throws {
-        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let data = try await ScriptedTCPServer.start(reply: "0123456789")
         let refuses = Mutex(true)
         let scripted = try await offsetServer(data) { line in
             guard line.hasPrefix("RETR") else { return nil }
@@ -1161,7 +1161,7 @@ struct FTPFileSystemScriptedTests {
         }
         #expect(await pool.leasedCount == 0)
         #expect(commands(scripted) == ["SIZE /f", "MDTM /f", "EPSV", "REST 5", "RETR /f"])
-        #expect(try await readAll(fs, "/f") == Data("56789".utf8))
+        #expect(try await readAll(fs, "/f") == Data("0123456789".utf8))
         #expect(scripted.received.filter { $0.hasPrefix("USER") }.count == 2)
         await pool.close()
         await scripted.stop()
@@ -1169,14 +1169,14 @@ struct FTPFileSystemScriptedTests {
     }
 
     @Test func refusedAPPE() async throws {
-        let data = try await ScriptedTCPServer.start(reply: "56789")
+        let data = try await ScriptedTCPServer.start(reply: "0123456789")
         let scripted = try await offsetServer(data) { $0.hasPrefix("APPE") ? "550 No appending\r\n" : nil }
         let (fs, pool) = try await fileSystem(scripted)
         await #expect(throws: RemoteError.serverRefused(action: .write, path: "/f", reply: "No appending")) {
             _ = try await fs.openWrite("/f", continuingAt: 10)
         }
         #expect(await pool.leasedCount == 0)
-        #expect(try await readAll(fs, "/f") == Data("56789".utf8))
+        #expect(try await readAll(fs, "/f") == Data("0123456789".utf8))
         #expect(scripted.received.filter { $0.hasPrefix("USER") }.count == 1)
         await pool.close()
         await scripted.stop()
