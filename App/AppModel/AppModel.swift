@@ -554,7 +554,7 @@ final class AppModel {
         return task
     }
 
-    /// ⌘W is off while a sheet the user opened (editor, folder name, go to folder, permissions,
+    /// ⌘W is off while a sheet the user opened (editor, folder name, go to folder, permissions, rename,
     /// snippet questions) or the delete confirmation is up. A host-key/password prompt does not block
     /// it: closing the tab is how such a prompt is withdrawn.
     var canCloseShown: Bool { sheet == nil && !isConfirmingDelete }

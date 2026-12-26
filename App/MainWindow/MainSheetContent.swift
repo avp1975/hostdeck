@@ -25,6 +25,10 @@ struct MainSheetContent: View {
             FolderNameSheet(request: request)
         case .local(.permissions(let request)):
             PermissionsSheet(request: request)
+        case .local(.batchRename(let request)):
+            BatchRenameSheet(form: request.form) {
+                if model.sheet?.id == request.id { model.sheet = nil }
+            }
         case .local(.goToFolder(let request)):
             GoToFolderSheet(request: request)
         case .local(.snippetQuestions(let request)):

@@ -902,7 +902,7 @@ extension FileTableView {
             menu.addItem(action(String(localized: "Copy"), key: "c", enabled: browser.canCutOrCopy) { browser.copy() })
             menu.addItem(pasteItem())
             menu.addItem(.separator())
-            menu.addItem(action(String(localized: "Rename"), enabled: browser.canRename) { browser.beginRename() })
+            menu.addItem(action(browser.renameTitle, enabled: browser.canRenameSelection) { browser.renameSelection() })
             menu.addItem(action(String(localized: "Permissions…"), key: "i", enabled: browser.canShowPermissions) { browser.showPermissions() })
             menu.addItem(action(String(localized: "Copy Path"), key: "c", modifiers: [.command, .option], enabled: browser.canCopyPath) {
                 browser.copyPath()

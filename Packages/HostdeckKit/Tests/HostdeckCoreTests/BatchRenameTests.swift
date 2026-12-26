@@ -319,6 +319,7 @@ private enum Cyrillic {
         let result = await s.session.rename(s.plan([("1", "2"), ("2", "3"), ("3", "4"), ("4", "5")])) { last = $0 }
         #expect(text(result.renamed) == ["4>5"])
         #expect(text(result.failures) == ["1: " + still("2"), "2: " + still("3"), "3: no"])
+        #expect(result.failedKeepNames)
         #expect(s.files() == ["1=1", "2=2", "3=3", "5=4"] && last == 4)
     }
 
@@ -330,6 +331,7 @@ private enum Cyrillic {
         let result = await s.session.rename(s.plan([("1", "2"), ("2", "3"), ("a", "b"), ("b", "a")])) { _ in }
         #expect(text(result.renamed) == ["1>2", "a>b"])
         #expect(text(result.failures) == ["2: /d/2 not found.", "b: /d/b not found."])
+        #expect(!result.failedKeepNames)
         #expect(s.files() == ["2=1", "b=a"])
     }
 
@@ -350,7 +352,7 @@ private enum Cyrillic {
             from + ": " + (from == failing ? "no" : still(to))
         })
         #expect(s.files() == ["1=1", "2=2", "3=3", "y=x"])
-        #expect(last == 4 && s.session.transfers.leftovers.isEmpty)
+        #expect(last == 4 && s.session.transfers.leftovers.isEmpty && result.failedKeepNames)
     }
 
     /// Its old name was taken in the meantime: the item gets a name of its own that can be seen.
@@ -411,7 +413,7 @@ private enum Cyrillic {
         let result = await s.session.rename(s.plan([("1", "2"), ("2", "3"), ("3", "4")])) { _ in }
         #expect(result.connectionLost)
         #expect(text(result.renamed) == ["3>4"])
-        #expect(text(result.failures) == ["2: " + unknown])  // in fact it went through
+        #expect(text(result.failures) == ["2: " + unknown] && !result.failedKeepNames)  // in fact it went through
         #expect(s.files() == ["1=1", "3=2", "4=3"])
         #expect(s.session.transfers.leftovers.isEmpty)
     }

@@ -17,7 +17,9 @@ Website: [hostdeck.didyk.pp.ua](https://hostdeck.didyk.pp.ua/) (English and Ukra
 - Import of hosts from `~/.ssh/config`.
 - A filter for the files of the current folder (⌘F): part of a name, or a mask with `*` and `?`. Selecting, downloading and deleting then touch only the files you see.
 - File browser with a transfers queue; up to 10 files of one connection transfer at once. Over SFTP up to 32 small files run together, and big files use the whole line also to a distant server.
+- Transfers go on after a lost connection: they wait, and once the tab is connected again a big file continues where it stopped, if it is still the same file. Files under 1 MB start over. This works while the tab is open and Hostdeck is running.
 - Cut, Copy and Paste (⌘X, ⌘C, ⌘V) for files on the server, also between tabs of one server, and from Finder to upload. The server makes the copy itself where it can; otherwise the data goes through your Mac.
+- Rename several files at once: replace text, add text or number them, with every new name shown before you rename. An existing file is never replaced.
 - Built-in text editor and Quick Look preview.
 - "Open With" to edit a remote file in an external app; changes are uploaded when you save. An edit that did not reach the server is kept and offered again at the next launch.
 - FTPS certificate trust: you decide whether to trust a self-signed or mismatched certificate.

@@ -118,7 +118,14 @@ final class FileBrowserController {
             && !(model?.isPresentingSheet ?? true)
     }
 
+    /// In place.
     var canRename: Bool { canOperate && single != nil }
+    /// "Rename" one item in place, or several in a sheet.
+    var canRenameSelection: Bool { canOperate && !selectedItems.isEmpty }
+    var renameTitle: String {
+        let count = selectedItems.count
+        return count > 1 ? String(localized: "Rename \(count) Items…") : String(localized: "Rename")
+    }
     var canDelete: Bool { canOperate && !selectedItems.isEmpty }
     /// Needs one selected item that is not a symbolic link: a link's listed mode is its own
     /// (lstat, usually 0777), while SFTP SETSTAT follows the link and would change the target,
@@ -346,9 +353,38 @@ final class FileBrowserController {
         if selectIfShown(created) { pendingEdit = id }
     }
 
-    func beginRename() {
-        guard canRename, let item = single else { return }
-        pendingEdit = item.id
+    /// "Rename" for one item, "Rename 5 Items…" for several.
+    func renameSelection() {
+        guard canRenameSelection else { return }
+        let items = selectedItems
+        if items.count == 1 { pendingEdit = items[0].id } else { showBatchRename(items) }
+    }
+
+    private func showBatchRename(_ items: [RemoteItem]) {
+        let session = session, folder = session.path
+        let form = BatchRenameForm(items: items) { [weak model] in
+            RenameDraft.Place(
+                isOpen: model?.manager.session(session.id) != nil, isConnected: session.state == .connected,
+                path: session.path, items: session.items, listing: session.listingGeneration)
+        } run: { [weak self] plan, progress in
+            let result = await session.rename(plan, progress: progress)
+            self?.itemsRenamed(result, of: items, in: folder)
+            return result
+        }
+        model?.sheet = .batchRename(BatchRenameRequest(form: form))
+    }
+
+    /// `items`, of which `result` tells what became, stay selected under the names they have now.
+    private func itemsRenamed(_ result: RenameResult, of items: [RemoteItem], in folder: String) {
+        // An item whose name is not certain may have been renamed, too.
+        let changed = result.renamed.map(\.from) + (result.failedKeepNames ? [] : result.failures.map(\.name))
+        model?.clipboard.itemsChanged(changed.map { RemotePath.join(folder, $0) }, on: session.server)
+        // Without a connection the list still has the old names.
+        guard !result.renamed.isEmpty, !result.connectionLost, ExactText(session.path) == ExactText(folder) else { return }
+        for (_, name) in result.renamed { session.clearFilter(ifItHides: name) }
+        let newNames = Dictionary(result.renamed.map { (ExactText($0.from), $0.to) }) { first, _ in first }
+        let ids = Set(items.map { ExactText(RemotePath.join(folder, newNames[ExactText($0.name)] ?? $0.name)) })
+        setSelection(session.visibleItems.filter { ids.contains($0.id) }, shownAs: FileListToken(self))
     }
 
     /// The inline field closed with `typed`. Returns whether a rename was started; if not, the

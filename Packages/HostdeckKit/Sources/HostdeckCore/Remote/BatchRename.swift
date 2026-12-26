@@ -75,9 +75,14 @@ public struct RenamePlan: Sendable {
     init(items: [RemoteItem], newNames: [String], folder: [RemoteItem]) {
         let changing = zip(items, newNames).filter { ExactText($0.name) != ExactText($1) }
         let leaving = Set(changing.map(\.0.id))
-        let staying = Set(folder.lazy.filter { !leaving.contains($0.id) }.map { ExactText($0.name) })
         var uses: [ExactText: Int] = [:]
         for (_, newName) in changing { uses[ExactText(newName), default: 0] += 1 }
+        // The new names that something else has. This runs for every letter typed, also in a folder of thousands.
+        var staying: Set<ExactText> = []
+        for item in folder {
+            let name = ExactText(item.name)
+            if uses[name] != nil, !leaving.contains(item.id) { staying.insert(name) }
+        }
 
         func problem(_ name: String) -> Problem? {
             if name.isEmpty { return .empty }
@@ -102,6 +107,8 @@ public struct RenameResult: Sendable {
     /// By their old names. The message says so when it is not certain that an item still has that name.
     public internal(set) var failures: [(name: String, message: String)] = []
     public internal(set) var connectionLost = false
+    /// Each item in `failures` still has its old name for certain.
+    public internal(set) var failedKeepNames = true
 }
 
 /// Gives the items of one folder their new names, never one that something else has.
@@ -318,7 +325,7 @@ private final class RenameRun {
             return result
         }
         for move in moves where !others.contains(ExactText(move.from)) {
-            await fail(move, RemoteError.notFound(path: path(move.from)).userMessage)
+            await fail(move, RemoteError.notFound(path: path(move.from)).userMessage, keepsName: false)
         }
         moves.removeAll { !others.contains(ExactText($0.from)) }
         others.subtract(moves.map { ExactText($0.from) })
@@ -364,9 +371,9 @@ private final class RenameRun {
             kept.insert(ExactText(move.from))
             await fail(move, error.userMessage)
         case .gone(let error):
-            await fail(move, error.userMessage)
+            await fail(move, error.userMessage, keepsName: false)
         case .unknown:
-            await fail(move, BatchRename.unknownMessage)
+            await fail(move, BatchRename.unknownMessage, keepsName: false)
         case .lost(let asked):
             await lost(during: asked ? move : nil)
         }
@@ -388,7 +395,7 @@ private final class RenameRun {
             await fail(first, error.userMessage)
             return await failForNames(rest)
         case .gone(let error):
-            await fail(first, error.userMessage)
+            await fail(first, error.userMessage, keepsName: false)
             for move in rest where !isOver { await rename(move) }
             return
         case .unknown:
@@ -414,9 +421,9 @@ private final class RenameRun {
                 await failForNames(rest[(index + 1)...])
                 return await putBack(done, first, temporary, reason: BatchRename.stillHasNameMessage(first.to))
             case .gone(let error):
-                await fail(move, error.userMessage)
+                await fail(move, error.userMessage, keepsName: false)
             case .unknown:
-                await fail(move, BatchRename.unknownMessage)
+                await fail(move, BatchRename.unknownMessage, keepsName: false)
             case .lost(let asked):
                 keep(done)
                 await lost(during: asked ? move : nil)
@@ -435,7 +442,7 @@ private final class RenameRun {
             await putBack(done, first, temporary, reason: error.userMessage)
         case .gone(let error):
             keep(done)
-            await fail(first, error.userMessage)
+            await fail(first, error.userMessage, keepsName: false)
         case .unknown:
             keep(done)
             await leave(misnamed(first, temporary, after: done))
@@ -460,11 +467,13 @@ private final class RenameRun {
             case .unknown:
                 done.removeLast()
                 result.failures.append((move.from, BatchRename.unknownMessage))
+                result.failedKeepNames = false
                 break steps
             case .lost(let asked):
                 if asked {
                     done.removeLast()
                     result.failures.append((move.from, BatchRename.unknownMessage))
+                    result.failedKeepNames = false
                 }
                 await lost(during: nil)
                 break steps
@@ -498,9 +507,10 @@ private final class RenameRun {
             keep([first])
             await finish()
         case .success(.free(let name)):
-            await fail(first, [reason, item.freeNameMessage(name)].compactMap(\.self).joined(separator: " "))
+            await fail(first, [reason, item.freeNameMessage(name)].compactMap(\.self).joined(separator: " "),
+                       keepsName: false)
         case .success(.nothing):
-            await fail(first, BatchRename.unknownMessage)
+            await fail(first, BatchRename.unknownMessage, keepsName: false)
         case .failure(let error):
             if error == .connectionLost { await lost(during: nil) }
             await leave(item)
@@ -520,8 +530,9 @@ private final class RenameRun {
         await work.progress(finished)
     }
 
-    private func fail(_ move: Move, _ message: String) async {
+    private func fail(_ move: Move, _ message: String, keepsName: Bool = true) async {
         result.failures.append((move.from, message))
+        if !keepsName { result.failedKeepNames = false }
         await finish()
     }
 
@@ -534,7 +545,7 @@ private final class RenameRun {
     private func lost(during move: Move?) async {
         isOver = true
         result.connectionLost = true
-        if let move { await fail(move, BatchRename.unknownMessage) }
+        if let move { await fail(move, BatchRename.unknownMessage, keepsName: false) }
     }
 
     /// `first` of a circle, under its name `temporary`, when the items `done` have their new names.
@@ -548,6 +559,7 @@ private final class RenameRun {
     private func leave(_ item: MisnamedItem) async {
         await work.leave(item)
         result.failures.append((RemotePath.lastName(item.original), item.mayBeCalledMessage))
+        result.failedKeepNames = false
         await finish()
     }
 }

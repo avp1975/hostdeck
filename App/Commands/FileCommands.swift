@@ -131,8 +131,8 @@ struct FileCommands: Commands {
 
         CommandGroup(after: .saveItem) {
             Divider()
-            Button("Rename") { browser?.beginRename() }
-                .disabled(!(browser?.canRename ?? false))
+            Button(shown?.renameTitle ?? String(localized: "Rename")) { browser?.renameSelection() }
+                .disabled(!(browser?.canRenameSelection ?? false))
             Button("Permissions…") { browser?.showPermissions() }
                 .keyboardShortcut(shortcut(.permissions))
                 .disabled(!(browser?.canShowPermissions ?? false))

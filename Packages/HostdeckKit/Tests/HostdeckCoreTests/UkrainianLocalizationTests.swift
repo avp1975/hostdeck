@@ -51,6 +51,20 @@ struct UkrainianLocalizationTests {
         }
     }
 
+    /// "4 of 5 names change": the verb goes with the first number, the noun with the second.
+    @Test func ukrainianRenameTexts() throws {
+        let changesOne = "\u{0417}\u{043C}\u{0456}\u{043D}\u{0438}\u{0442}\u{044C}\u{0441}\u{044F}", changesFew = "\u{0417}\u{043C}\u{0456}\u{043D}\u{044F}\u{0442}\u{044C}\u{0441}\u{044F}", of = "\u{0437}"
+        let nameOne = "\u{043D}\u{0430}\u{0437}\u{0432}\u{0438}", nameMany = "\u{043D}\u{0430}\u{0437}\u{0432}"
+        #expect(try ukrainian("\(4) of \(5) names change") == "\(changesFew) 4 \(of) 5 \(nameMany)")
+        #expect(try ukrainian("\(1) of \(21) names change") == "\(changesOne) 1 \(of) 21 \(nameOne)")
+        #expect(try ukrainian("\(48) of \(500) names change") == "\(changesOne) 48 \(of) 500 \(nameMany)")
+        let renamed = "\u{041F}\u{0435}\u{0440}\u{0435}\u{0439}\u{043C}\u{0435}\u{043D}\u{043E}\u{0432}\u{0430}\u{043D}\u{043E}", objects = "\u{043E}\u{0431}\u{2019}\u{0454}\u{043A}\u{0442}\u{0456}\u{0432}"
+        #expect(try ukrainian("Renamed \(46) of \(48) items") == "\(renamed) 46 \(of) 48 \(objects)")
+        for count in [1, 2, 5] {
+            #expect(try ukrainian("\(count) names cannot be used").hasPrefix("\(count) "))
+        }
+    }
+
     @Test func ukrainianCoreText() throws {
         let english = RemoteError.tlsRequired.userMessage
         let text = try ukrainian("The server requires encryption — choose FTPS.")

@@ -98,5 +98,112 @@
 			<string>%lld items</string>
 		</dict>
 	</dict>
+	<key>%lld of %lld names change</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$#@changed@ of %2$#@names@</string>
+		<key>changed</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld</string>
+			<key>other</key>
+			<string>%lld</string>
+		</dict>
+		<key>names</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld name changes</string>
+			<key>other</key>
+			<string>%lld names change</string>
+		</dict>
+	</dict>
+	<key>%lld items are no longer in the folder</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld item is no longer in the folder</string>
+			<key>other</key>
+			<string>%lld items are no longer in the folder</string>
+		</dict>
+	</dict>
+	<key>%lld names cannot be used</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@names@</string>
+		<key>names</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld name cannot be used</string>
+			<key>other</key>
+			<string>%lld names cannot be used</string>
+		</dict>
+	</dict>
+	<key>Renamed %lld of %lld items</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Renamed %1$lld of %2$#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld item</string>
+			<key>other</key>
+			<string>%lld items</string>
+		</dict>
+	</dict>
+	<key>%lld items keep their old names.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld item keeps its old name.</string>
+			<key>other</key>
+			<string>%lld items keep their old names.</string>
+		</dict>
+	</dict>
+	<key>%lld more items keep their old names.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld more item keeps its old name.</string>
+			<key>other</key>
+			<string>%lld more items keep their old names.</string>
+		</dict>
+	</dict>
 </dict>
 </plist>
