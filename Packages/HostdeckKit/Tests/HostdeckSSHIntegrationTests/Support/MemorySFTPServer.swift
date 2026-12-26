@@ -15,6 +15,7 @@ final class MemorySFTPServer: SFTPDelegate {
     let size: Int
     private let answers = Mutex(Answers.flowing)
     private let written = Mutex(0)
+    private let opened = Mutex<[String]>([])
     private let offsets = Mutex<[[UInt64]]>([])
     private let requests = Mutex(Requests())
     private let listener = Mutex<Channel?>(nil)
@@ -32,6 +33,8 @@ final class MemorySFTPServer: SFTPDelegate {
 
     init(size: Int) { self.size = size }
 
+    /// The files that were asked for, by path.
+    var openedPaths: [String] { opened.withLock { $0 } }
     var bytesWritten: Int { written.withLock { $0 } }
     /// Where the WRITE requests go, in the order they came, for every opened file.
     var writeOffsets: [[UInt64]] { offsets.withLock { $0 } }
@@ -200,7 +203,10 @@ final class MemorySFTPServer: SFTPDelegate {
 
     func fileAttributes(atPath path: String, context: SSHContext) async throws -> SFTPFileAttributes { attributes }
     func openFile(_ filePath: String, withAttributes: SFTPFileAttributes, flags: SFTPOpenFileFlags,
-                  context: SSHContext) async throws -> SFTPFileHandle { File(server: self) }
+                  context: SSHContext) async throws -> SFTPFileHandle {
+        opened.withLock { $0.append(filePath) }
+        return File(server: self)
+    }
     func realPath(for canonicalUrl: String, context: SSHContext) async throws -> [SFTPPathComponent] { throw Refused() }
     func openDirectory(atPath path: String, context: SSHContext) async throws -> SFTPDirectoryHandle { throw Refused() }
     func readSymlink(atPath path: String, context: SSHContext) async throws -> [SFTPPathComponent] { throw Refused() }

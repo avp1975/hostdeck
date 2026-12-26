@@ -37,6 +37,8 @@ enum FTPLeasePriority: Sendable {
 /// One connection lent out by `FTPConnectionPool`. Release it once; a repeated release is ignored.
 struct FTPLease: Sendable {
     let control: any FTPControlling
+    /// No connection was idle: one had to be opened or to come free first.
+    fileprivate(set) var hadToWait = false
     fileprivate let id: Int
     fileprivate let pool: FTPConnectionPool
 
@@ -114,10 +116,15 @@ actor FTPConnectionPool {
     var waitingCount: Int { waiters.count }
 
     func lease(priority: FTPLeasePriority = .normal) async throws(RemoteError) -> FTPLease {
+        var hasWaited = false
         while true {
-            if let lease = try await leaseNow() { return lease }
+            if var lease = try await leaseNow() {
+                if hasWaited { lease.hadToWait = true }
+                return lease
+            }
+            hasWaited = true
             switch await wait(priority) {
-            case let .connection(entry): return makeLease(entry)
+            case let .connection(entry): return makeLease(entry, hadToWait: true)
             case .retry: continue
             case let .failed(error): throw error
             }
@@ -162,7 +169,7 @@ actor FTPConnectionPool {
                 return makeLease(entry)
             }
             guard openCount < limit else { return nil }
-            if let entry = try await openOne() { return makeLease(entry) }
+            if let entry = try await openOne() { return makeLease(entry, hadToWait: true) }
         }
     }
 
@@ -200,11 +207,11 @@ actor FTPConnectionPool {
         }
     }
 
-    private func makeLease(_ entry: Entry) -> FTPLease {
+    private func makeLease(_ entry: Entry, hadToWait: Bool = false) -> FTPLease {
         let leaseID = nextID
         nextID += 1
         leaseIDs[leaseID] = entry.id
-        return FTPLease(control: entry.control, id: leaseID, pool: self)
+        return FTPLease(control: entry.control, hadToWait: hadToWait, id: leaseID, pool: self)
     }
 
     /// `leaseTwo` looks again.

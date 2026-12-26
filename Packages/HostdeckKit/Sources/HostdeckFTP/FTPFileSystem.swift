@@ -490,7 +490,7 @@ final class FTPFileSystem: RemoteFileSystem {
 
     func holding<T: Sendable>(
         _ body: @escaping @Sendable (any RemoteHold) async throws(RemoteError) -> T) async throws(RemoteError) -> T {
-        try await withControl { control throws(RemoteError) in try await body(FTPHeldConnection(self, control)) }
+        try await withLease { lease throws(RemoteError) in try await body(FTPHeldConnection(self, lease)) }
     }
 
     /// `SITE CHMOD`; a server without it (`500`/`502`/`504`) says so in words.
@@ -588,7 +588,7 @@ final class FTPFileSystem: RemoteFileSystem {
                            lease: FTPLease, after check: ((any RemoteLooks) async throws(RemoteError) -> Void)? = nil
     ) async throws(RemoteError) -> RemoteFileWriter {
         do throws(RemoteError) {
-            if let check { try await check(FTPHeldConnection(self, lease.control)) }
+            if let check { try await check(FTPHeldConnection(self, lease)) }
             var creates = false
             do throws(RemoteError) {
                 let existing = try await stat(path, on: lease.control)
@@ -662,9 +662,13 @@ final class FTPFileSystem: RemoteFileSystem {
     private func withControl<T: Sendable>(
         _ body: (any FTPControlling) async throws(RemoteError) -> T
     ) async throws(RemoteError) -> T {
+        try await withLease { lease throws(RemoteError) in try await body(lease.control) }
+    }
+
+    private func withLease<T: Sendable>(_ body: (FTPLease) async throws(RemoteError) -> T) async throws(RemoteError) -> T {
         let lease = try await pool.lease(priority: priority)
         do throws(RemoteError) {
-            let value = try await body(lease.control)
+            let value = try await body(lease)
             await lease.release(broken: false)
             return value
         } catch {
@@ -709,10 +713,12 @@ final class FTPFileSystem: RemoteFileSystem {
 private final class FTPHeldConnection: RemoteHold {
     private let fs: FTPFileSystem
     private let control: any FTPControlling
+    let hadToWait: Bool
 
-    init(_ fs: FTPFileSystem, _ control: any FTPControlling) {
+    init(_ fs: FTPFileSystem, _ lease: FTPLease) {
         self.fs = fs
-        self.control = control
+        control = lease.control
+        hadToWait = lease.hadToWait
     }
 
     func contents(of path: String) async throws(RemoteError) -> RemoteListing {

@@ -79,6 +79,19 @@ struct SFTPClientPoolTests {
         #expect(opener.client(2)?.isClosed == false)
     }
 
+    @Test func aLeaseTellsWhetherItHadToWait() async throws {
+        let opener = FakeOpener()
+        let pool = makePool(opener, recycleAfter: 2)
+        func waits() async throws -> Bool { try await pool.withLease(listing: true) { $0.hadToWait } }
+        #expect(try await waits())
+        #expect(try await !waits())
+        // Worn out, then dead.
+        #expect(try await waits())
+        opener.client(2)?.kill()
+        #expect(try await waits())
+        #expect(try await !waits())
+    }
+
     @Test func retiredClientClosesAfterLastOfSeveralLeases() async throws {
         let opener = FakeOpener()
         let pool = makePool(opener, recycleAfter: 2)

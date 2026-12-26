@@ -32,6 +32,8 @@ actor SFTPClientPool<Client: SFTPPoolClient> {
         let generation: Int
         let id: Int
         let client: Client
+        /// The client had to be opened first.
+        let hadToWait: Bool
         let pool: SFTPClientPool
 
         /// Returns the lease. Pass the error that ended the work, if any: a channel-closed error
@@ -77,6 +79,7 @@ actor SFTPClientPool<Client: SFTPPoolClient> {
     /// `listing` counts the lease against the listing budget.
     func lease(listing: Bool = false) async throws -> Lease {
         var fresh: Int?  // a client opened for this call is used even if already inactive (no loop)
+        var hadToWait = false
         while true {
             if let active = current {
                 if active.listings >= recycleAfter {
@@ -93,8 +96,9 @@ actor SFTPClientPool<Client: SFTPPoolClient> {
                 nextLease += 1
                 current?.leases.insert(id)
                 if listing { current?.listings += 1 }
-                return Lease(generation: active.id, id: id, client: active.client, pool: self)
+                return Lease(generation: active.id, id: id, client: active.client, hadToWait: hadToWait, pool: self)
             }
+            hadToWait = true
             let task: Task<Client, Error>
             if let opening {
                 task = opening
@@ -141,9 +145,16 @@ actor SFTPClientPool<Client: SFTPPoolClient> {
         listing: Bool = false,
         _ body: @Sendable (Client) async throws -> T
     ) async throws -> T {
+        try await withLease(listing: listing) { try await body($0.client) }
+    }
+
+    nonisolated func withLease<T: Sendable>(
+        listing: Bool = false,
+        _ body: @Sendable (Lease) async throws -> T
+    ) async throws -> T {
         let lease = try await lease(listing: listing)
         do {
-            let result = try await body(lease.client)
+            let result = try await body(lease)
             await release(lease)
             return result
         } catch {

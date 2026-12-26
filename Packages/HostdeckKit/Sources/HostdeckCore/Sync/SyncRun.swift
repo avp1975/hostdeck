@@ -27,7 +27,7 @@ struct SyncTransfer: Sendable {
     /// Right before the server is asked to open the file: throws `.alreadyExists` when what is there is not what was
     /// compared. `held`: the connection that the file is opened over.
     func look(_ held: any RemoteLooks, _ number: Int) async throws(RemoteError) {
-        guard try await run.mayBeWritten(entry, SyncRun.Connection(fs: held, number: number, isHeld: true),
+        guard try await run.mayBeWritten(entry, run.held(held, number),
                                          hasSimilar: hasSimilar) else {
             throw .alreadyExists(path: run.path(entry.destination))
         }
@@ -51,9 +51,9 @@ struct SyncTransfer: Sendable {
 /// is not the one that was compared is neither written over nor deleted.
 ///
 /// A folder is listed again when the last look at it is older than `freshness`, came over an earlier connection, or when
-/// another upload of the app has begun or ended there since. The look that counts is taken with the connection in hand that
-/// the change is made over, because waiting for one may take any time. A path counts only while each folder in it is a
-/// real one: a link that has taken its place leads somewhere else.
+/// another upload of the app has begun or ended there since. When the connection that a change is made over had to be
+/// waited for, however shortly, only looks count that were taken with it in hand. A path counts only while each folder in it
+/// is a real one: a link that has taken its place leads somewhere else.
 final class SyncRun: Sendable {
     static var changedMessage: String { loc("Changed after the comparison, so it was left as it is.") }
     static var maybeElsewhereMessage: String { loc("It may still be in the other folder, so it was not deleted.") }
@@ -68,6 +68,8 @@ final class SyncRun: Sendable {
         /// It is held for a change that follows, so nobody else's call may be waited for: that call may need this very
         /// connection.
         var isHeld = false
+        /// Only looks after this one count.
+        var after = 0
     }
 
     enum Deletion: Sendable { case deleted, changed, maybeElsewhere }
@@ -115,7 +117,9 @@ final class SyncRun: Sendable {
 
     private struct State {
         /// Listings of the server's folders, by path, from the moment they are asked for.
-        var looks: [ExactText: (at: ContinuousClock.Instant, connection: Int, uploads: Int, answer: Answer)] = [:]
+        var looks: [ExactText: (at: ContinuousClock.Instant, connection: Int, uploads: Int, serial: Int, answer: Answer)] = [:]
+        /// That of the last look.
+        var serial = 0
         /// Folders of the server that this job has made.
         var made: [ExactText: ContinuousClock.Instant] = [:]
         /// Folders that the server, when it is the source, does not have.
@@ -160,6 +164,11 @@ final class SyncRun: Sendable {
 
     private func url(_ relative: [String]) -> URL {
         relative.reduce(mac) { $0.appending(component: $1, directoryHint: .notDirectory) }
+    }
+
+    /// A connection that is held for a change, right after it was obtained.
+    fileprivate func held(_ fs: any RemoteLooks, _ number: Int) -> Connection {
+        Connection(fs: fs, number: number, isHeld: true, after: fs.hadToWait ? state.withLock { $0.serial } : 0)
     }
 
     private func isFresh(_ at: ContinuousClock.Instant) -> Bool { at.duration(to: link.timing.now()) <= Self.freshness }
@@ -236,7 +245,8 @@ final class SyncRun: Sendable {
         empty.resolve(.success(Look(RemoteListing(items: []), at: now, connection: connection.number)))
         state.withLock { s in
             s.made[ExactText(path)] = now
-            s.looks[ExactText(path)] = isNew ? (now, connection.number, count, empty) : nil
+            s.serial += 1
+            s.looks[ExactText(path)] = isNew ? (now, connection.number, count, s.serial, empty) : nil
         }
     }
 
@@ -328,14 +338,15 @@ final class SyncRun: Sendable {
         while true {
             let key = ExactText(path), now = link.timing.now(), count = uploads.changes(in: path)
             let (answer, isMine) = state.withLock { s -> (Answer, Bool) in
-                if !anew, let known = s.looks[key], known.connection == connection.number, known.uploads == count,
+                if !anew, let known = s.looks[key], known.connection == connection.number, known.serial > connection.after, known.uploads == count,
                    known.at.duration(to: now) <= Self.freshness, !connection.isHeld || known.answer.current != nil {
                     return (known.answer, false)
                 }
                 // Those of large trees would add up.
                 if s.looks.count >= 256 { s.looks = s.looks.filter { $0.value.at.duration(to: now) <= Self.freshness } }
                 let new = Answer()
-                s.looks[key] = (now, connection.number, count, new)
+                s.serial += 1
+                s.looks[key] = (now, connection.number, count, s.serial, new)
                 return (new, true)
             }
             guard !isMine else { return try await ask(path, connection, at: now, answer) }
@@ -473,7 +484,7 @@ final class SyncRun: Sendable {
             return try await link.repeating(since: since) { [self] fs, number async throws(RemoteError) in
                 try await prepare(entry, Connection(fs: fs, number: number))
                 return try await fs.holding { [self] held throws(RemoteError) in
-                    try await deleteOnServer(entry, held, Connection(fs: held, number: number, isHeld: true), asked)
+                    try await deleteOnServer(entry, held, self.held(held, number), asked)
                 }
             }
         case .toMac:
@@ -555,7 +566,7 @@ final class SyncRun: Sendable {
             case .toServer:
                 try await link.repeating(since: since) { [self] fs, number async throws(RemoteError) in
                     try await fs.holding { [self] held throws(RemoteError) in
-                        let connection = Connection(fs: held, number: number, isHeld: true)
+                        let connection = self.held(held, number)
                         guard let look = try await folder(destination, connection, anew: true), look.listing.items.isEmpty,
                               !look.listing.isIncomplete, !sourceOnMacMayHave(relative) else { return }
                         if Task.isCancelled { throw .cancelled }

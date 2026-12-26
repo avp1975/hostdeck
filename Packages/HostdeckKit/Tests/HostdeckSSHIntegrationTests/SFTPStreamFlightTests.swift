@@ -32,6 +32,28 @@ final class SFTPStreamFlightTests {
         if let failure { throw failure }
     }
 
+    /// The look comes before the server is asked to open the file, with a session in hand; what it forbids does not happen.
+    @Test func aLookBeforeTheFileIsOpened() async throws {
+        try await withServer(warm: false) { (server: MemorySFTPServer, _: SSHConnection, fs: SFTPFileSystem) async throws in
+            let changed = RemoteError.alreadyExists(path: "/f")
+            for mode in [WriteMode.createNew, .overwrite] {
+                await #expect(throws: changed) {
+                    _ = try await fs.openWrite("/f", mode: mode, permissions: nil) { _ throws(RemoteError) in throw changed }
+                }
+            }
+            #expect(server.openedPaths.isEmpty)
+            for (index, mode) in [WriteMode.createNew, .overwrite].enumerated() {
+                let writer = try await fs.openWrite("/f\(index)", mode: mode, permissions: nil) { held throws(RemoteError) in
+                    #expect(server.openedPaths.count == index)
+                    #expect(!held.hadToWait)
+                }
+                try await writer.close()
+            }
+            #expect(server.openedPaths == ["/f0", "/f1"])
+            #expect(await fs.pool.leasesOut == 0)
+        }
+    }
+
     @Test func datesTheServerCannotSet() async throws {
         try await withServer(warm: false) { (server: MemorySFTPServer, _: SSHConnection, fs: SFTPFileSystem) async throws in
             let date = Date(timeIntervalSince1970: 1_700_000_001)

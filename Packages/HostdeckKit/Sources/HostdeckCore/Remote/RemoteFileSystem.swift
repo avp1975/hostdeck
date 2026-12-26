@@ -271,6 +271,8 @@ public struct RemoteListing: Sendable {
 
 /// What can be looked at on a server.
 public protocol RemoteLooks: AnyObject, Sendable {
+    /// Of a connection that is held: it was not there at once, so what was seen before may be out of date.
+    var hadToWait: Bool { get }
     /// What is in a folder, for those who conclude something from what is not there. A file system that can leave something
     /// out of a listing says so here.
     func contents(of path: String) async throws(RemoteError) -> RemoteListing
@@ -278,6 +280,10 @@ public protocol RemoteLooks: AnyObject, Sendable {
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem
     /// What a path leads to, through a link if it is one: size and date are those of the file there.
     func file(behind path: String) async throws(RemoteError) -> RemoteItem
+}
+
+extension RemoteLooks {
+    public var hadToWait: Bool { false }
 }
 
 /// What `RemoteFileSystem.holding` lends: each call is made at once, without waiting for a connection.

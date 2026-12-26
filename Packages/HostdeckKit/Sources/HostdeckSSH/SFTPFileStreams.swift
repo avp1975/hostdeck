@@ -420,7 +420,7 @@ extension SFTPFileSystem {
         }
         do {
             // With the lease in hand: getting one may take a new SFTP session.
-            if let precondition { try await precondition(self) }
+            if let precondition { try await precondition(SFTPHeldClient(self, lease)) }
             var stat: SFTPFileAttributes?
             if check != .none {
                 do {

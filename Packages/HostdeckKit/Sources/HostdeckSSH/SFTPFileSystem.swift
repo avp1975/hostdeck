@@ -123,7 +123,9 @@ public final class SFTPFileSystem: RemoteFileSystem {
     /// A request that needs a new SFTP session waits for that. The one of the held lease stays open.
     public func holding<T: Sendable>(
         _ body: @escaping @Sendable (any RemoteHold) async throws(RemoteError) -> T) async throws(RemoteError) -> T {
-        try await withClient(action: .list, path: "/") { client in try await body(SFTPHeldClient(self, client)) }
+        do { return try await pool.withLease { try await body(SFTPHeldClient(self, $0)) } } catch {
+            throw Self.map(error, action: .list, path: "/", user: user)
+        }
     }
 
     /// `SSH_FXP_STAT` follows links.
@@ -409,13 +411,15 @@ public final class SFTPFileSystem: RemoteFileSystem {
 
 /// The file system with one client that somebody has leased. Changes go to that client at once; a look may need a new one
 /// first, which is over before the change is asked for.
-private final class SFTPHeldClient: RemoteHold {
+final class SFTPHeldClient: RemoteHold {
     private let fs: SFTPFileSystem
     private let client: SFTPClient
+    let hadToWait: Bool
 
-    init(_ fs: SFTPFileSystem, _ client: SFTPClient) {
+    init(_ fs: SFTPFileSystem, _ lease: SFTPLease) {
         self.fs = fs
-        self.client = client
+        client = lease.client
+        hadToWait = lease.hadToWait
     }
 
     func contents(of path: String) async throws(RemoteError) -> RemoteListing { try await fs.contents(of: path) }

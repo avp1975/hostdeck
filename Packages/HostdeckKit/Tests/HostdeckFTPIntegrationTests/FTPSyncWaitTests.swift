@@ -67,8 +67,8 @@ extension FTPConnectionPool {
             return true
         }
 
-        /// The last look at the folder gets too old.
-        func passTime() { later.withLock { $0 += .seconds(11) } }
+        /// After more than ten seconds any look is too old.
+        func passTime(_ seconds: Int = 11) { later.withLock { $0 += .seconds(seconds) } }
 
         /// When the server gets `command`, every connection is asked for by somebody who goes first: whoever needs one
         /// after that command has to wait until `give()`.
@@ -118,7 +118,7 @@ extension FTPConnectionPool {
 
     private func messages(_ job: TransferJob) -> [String] { job.failures.map { "\($0.name): \($0.message)" } }
 
-    @Test(arguments: [1, 2]) func aReplacedFileWaits(limit: Int) async throws {
+    @Test(arguments: [1, 2], [1, 11]) func aReplacedFileWaits(limit: Int, seconds: Int) async throws {
         try await with(limit) { place in
             let names = ["a", "b", "c"].prefix(limit + 1)
             for name in names {
@@ -131,7 +131,7 @@ extension FTPConnectionPool {
             #expect(await place.until { await place.pool.isBusy(limit) && place.server.count("STOR") == limit })
             let waiting = try #require(names.first { !place.server.received.contains("STOR /srv/\($0)") })
             place.server.put("/srv/\(waiting)", "theirs", at: Date(timeIntervalSince1970: 3000))
-            place.passTime()
+            place.passTime(seconds)
             for name in names { place.server.release("/srv/\(name)") }
             #expect(await place.until { !job.isActive })
             #expect(messages(job) == ["\(waiting): \(changed)"])
@@ -140,7 +140,7 @@ extension FTPConnectionPool {
         }
     }
 
-    @Test(arguments: [1, 2]) func aNewFileWaits(limit: Int) async throws {
+    @Test(arguments: [1, 2], [1, 11]) func aNewFileWaits(limit: Int, seconds: Int) async throws {
         try await with(limit) { place in
             let names = ["a", "b", "c"].prefix(limit + 1)
             for name in names {
@@ -151,7 +151,7 @@ extension FTPConnectionPool {
             #expect(await place.until { await place.pool.isBusy(limit) && place.server.count("STOR") == limit })
             let waiting = try #require(names.first { !place.server.received.contains("STOR /srv/\($0)") })
             place.server.put("/srv/\(waiting)", "theirs", at: Date(timeIntervalSince1970: 3000))
-            place.passTime()
+            place.passTime(seconds)
             for name in names { place.server.release("/srv/\(name)") }
             #expect(await place.until { !job.isActive })
             #expect(messages(job) == ["\(waiting): \(changed)"])
@@ -186,7 +186,7 @@ extension FTPConnectionPool {
         }
     }
 
-    @Test(arguments: [1, 2]) func aDeletionWaits(limit: Int) async throws {
+    @Test(arguments: [1, 2], [1, 11]) func aDeletionWaits(limit: Int, seconds: Int) async throws {
         try await with(limit) { place in
             try place.onMac("keep", "k", at: 1000)
             for (name, text) in [("keep", "k"), ("x", "old"), ("y", "old")] {
@@ -199,12 +199,25 @@ extension FTPConnectionPool {
             #expect(await place.until { await place.pool.isBusy(limit) && taken.count == limit })
             #expect(place.server.text("/srv/x") == nil)
             place.server.put("/srv/y", "theirs", at: Date(timeIntervalSince1970: 3000))
-            place.passTime()
+            place.passTime(seconds)
             await taken.give()
             #expect(await place.until { !job.isActive })
             #expect(messages(job) == ["y: \(changed)"])
             #expect(place.server.text("/srv/y") == "theirs")
             #expect(job.deletedFiles == 1)
+        }
+    }
+
+    /// The connection is there at once each time, so one look at the folder does for all of its files.
+    @Test func nothingWaits() async throws {
+        try await with(1) { place in
+            try place.onMac("keep", "k", at: 1000)
+            for name in ["keep", "x", "y", "z"] { place.server.put("/srv/\(name)", "k", at: Date(timeIntervalSince1970: 1000)) }
+            let comparison = try await place.compare(), looks = place.server.count("MLSD")
+            let job = place.start(comparison)
+            #expect(await place.until { !job.isActive })
+            #expect(job.deletedFiles == 3)
+            #expect(place.server.count("MLSD") == looks + 1)
         }
     }
 
