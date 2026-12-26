@@ -161,6 +161,24 @@ public final class SFTPFileSystem: RemoteFileSystem {
         }
     }
 
+    /// The protocol sets both dates of a file at once, so the date of the last access becomes the same. It has 32 bits
+    /// without a sign for each: other dates cannot be set.
+    public func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
+        try Self.requireAbsolute(path)
+        guard let seconds = UInt32(exactly: date.timeIntervalSince1970.rounded(.down)) else { return false }
+        let whole = Date(timeIntervalSince1970: TimeInterval(seconds))
+        var attributes = SFTPFileAttributes()
+        attributes.accessModificationTime = .init(accessTime: whole, modificationTime: whole)
+        return try await withClient(action: .write, path: path) { [attributes] client in
+            do {
+                try await client.setAttributes(at: path, to: attributes)
+                return true
+            } catch let status as SFTPMessage.Status where status.errorCode == .unsupportedOperation {
+                return false
+            }
+        }
+    }
+
     // MARK: Helpers
 
     /// Every path must be absolute: a relative one would be resolved against the SFTP session's

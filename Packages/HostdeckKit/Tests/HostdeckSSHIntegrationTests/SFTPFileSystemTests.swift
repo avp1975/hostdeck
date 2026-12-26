@@ -233,6 +233,28 @@ final class SFTPFileSystemTests {
         }
     }
 
+    @Test func setsTheDateOfAFile() async throws {
+        try await withScratch { connection, fs, base in
+            let path = base + "/it's a \u{444}\u{430}\u{439}\u{43B}.txt"
+            let writer = try await fs.openWrite(path, mode: .createNew, permissions: Permissions(mode: 0o640))
+            try await writer.write(Data("content".utf8))
+            try await writer.close()
+            // The last one does not fit into 31 bits.
+            for seconds in [1_700_000_001.0, 0, 4_000_000_000] {
+                #expect(try await fs.setModified(path, Date(timeIntervalSince1970: seconds + 0.9)))
+                let listed = try #require(try await fs.list(base).first)
+                #expect(listed.modified == Date(timeIntervalSince1970: seconds))
+                #expect(listed.size == 7)
+                #expect(listed.permissions == Permissions(mode: 0o640))
+            }
+            let reader = try await fs.openRead(path)
+            #expect(try await reader.read(maxLength: 100) == Data("content".utf8))
+            await reader.close()
+            #expect(fs.listsExactDates)
+            await #expect(throws: RemoteError.notFound(path: base + "/none")) { _ = try await fs.setModified(base + "/none", Date()) }
+        }
+    }
+
     @Test func deleteTreeDoesNotFollowSymlinkOutside() async throws {
         try await withScratch { connection, fs, base in
             let q = RemotePath.shellQuote
@@ -283,6 +305,7 @@ final class SFTPFileSystemTests {
             await expectRefused { try await fs.delete(RemoteItem(path: name, name: name, kind: .directory)) }
             await expectRefused { try await fs.delete(RemoteItem(path: "\(name)/inner/f", name: "f", kind: .file)) }
             await expectRefused { try await fs.chmod(name, Permissions(mode: 0o700)) }
+            await expectRefused { _ = try await fs.setModified(name, Date()) }
             await expectRefused { try await fs.mkdir("\(name)/new") }
             await expectRefused { try await fs.rename("\(name)/inner", to: "\(absolute)/moved") }
 

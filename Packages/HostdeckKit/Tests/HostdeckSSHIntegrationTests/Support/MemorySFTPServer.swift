@@ -18,6 +18,7 @@ final class MemorySFTPServer: SFTPDelegate {
     private let offsets = Mutex<[[UInt64]]>([])
     private let requests = Mutex(Requests())
     private let listener = Mutex<Channel?>(nil)
+    private let setstat = Mutex((dates: [Date](), answer: SFTPStatusCode.permissionDenied))
     private let refusals = Mutex((writes: Set<UInt64>(), close: false))
 
     /// READ and WRITE requests that arrived, over all channels.
@@ -47,6 +48,10 @@ final class MemorySFTPServer: SFTPDelegate {
     func refuse(writesAt offsets: Set<UInt64>) { refusals.withLock { $0.writes = offsets } }
     /// CLOSE requests are answered with a failure.
     func refuseClose() { refusals.withLock { $0.close = true } }
+
+    /// The dates that SETSTAT requests came with, and the answer to them.
+    var datesSet: [Date] { setstat.withLock { $0.dates } }
+    func answerSetstat(_ status: SFTPStatusCode) { setstat.withLock { $0.answer = status } }
 
     /// Starts listening and returns the port.
     func start() async throws -> Int {
@@ -204,7 +209,12 @@ final class MemorySFTPServer: SFTPDelegate {
                          context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
     func removeDirectory(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
     func setFileAttributes(to attributes: SFTPFileAttributes, atPath path: String,
-                           context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
+                           context: SSHContext) async throws -> SFTPStatusCode {
+        setstat.withLock {
+            if let date = attributes.accessModificationTime?.modificationTime { $0.dates.append(date) }
+            return $0.answer
+        }
+    }
     func addSymlink(linkPath: String, targetPath: String,
                     context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
     func rename(oldPath: String, newPath: String, flags: UInt32,

@@ -600,7 +600,7 @@ struct PathMap<Value>: ExpressibleByDictionaryLiteral {
 }
 
 final class FakeFileSystem: RemoteFileSystem {
-    enum Op: String, Sendable { case home, list, stat, target, realpath, mkdir, rename, delete, chmod, read, write, remove, rmdir }
+    enum Op: String, Sendable { case home, list, stat, target, realpath, mkdir, rename, delete, chmod, date, read, write, remove, rmdir }
 
     private struct State {
         var home = "/home/tester"
@@ -628,6 +628,8 @@ final class FakeFileSystem: RemoteFileSystem {
         var realpaths: PathMap<String> = [:]
         var delays: [String: Duration] = [:]
         var createsExclusively = true
+        var listsExactDates = true
+        var setsDates = true
         var onCall: (@Sendable (FakeFileSystem, String) -> Void)?
         var errors: [ExactText: RemoteError] = [:]
         var onceErrors: [String: RemoteError] = [:]
@@ -797,6 +799,18 @@ final class FakeFileSystem: RemoteFileSystem {
     var statDate: Date? {
         get { state.withLock { $0.statDate } }
         set { state.withLock { $0.statDate = newValue } }
+    }
+
+    /// false: the dates in the listings are those of `ls -l`.
+    var listsExactDates: Bool {
+        get { state.withLock { $0.listsExactDates } }
+        set { state.withLock { $0.listsExactDates = newValue } }
+    }
+
+    /// false: the server has no way to set a date.
+    var setsDates: Bool {
+        get { state.withLock { $0.setsDates } }
+        set { state.withLock { $0.setsDates = newValue } }
     }
 
     /// Opening a file at an offset other than 0 is refused.
@@ -1056,6 +1070,25 @@ final class FakeFileSystem: RemoteFileSystem {
             let parent = RemotePath.parent(path)
             guard let i = s.listings[parent]?.firstIndex(where: { s.same($0.path, path) }) else { return }
             s.listings[parent]?[i].permissions = p
+        }
+    }
+
+    /// Of a link, the date of the file it leads to.
+    func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
+        try await begin(.date, path)
+        return try state.withLock { s throws(RemoteError) in
+            guard s.setsDates else { return false }
+            let parent = RemotePath.parent(path), same = s.same
+            guard let i = s.listings[parent]?.firstIndex(where: { same($0.path, path) }), let item = s.listings[parent]?[i] else {
+                throw .notFound(path: path)
+            }
+            let whole = Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
+            if case .symlink = item.kind {
+                s.targetDates[item.path] = whole
+            } else {
+                s.listings[parent]?[i].modified = whole
+            }
+            return true
         }
     }
 

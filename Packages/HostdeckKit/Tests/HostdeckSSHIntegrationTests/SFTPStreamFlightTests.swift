@@ -32,6 +32,26 @@ final class SFTPStreamFlightTests {
         if let failure { throw failure }
     }
 
+    @Test func datesTheServerCannotSet() async throws {
+        try await withServer(warm: false) { (server: MemorySFTPServer, _: SSHConnection, fs: SFTPFileSystem) async throws in
+            let date = Date(timeIntervalSince1970: 1_700_000_001)
+            server.answerSetstat(.ok)
+            #expect(try await fs.setModified("/f", date.addingTimeInterval(0.9)))
+            #expect(server.datesSet == [date])
+            // The protocol has 32 bits for a date, without a sign.
+            for seconds in [-0.5, 4_294_967_296, .infinity, .nan] {
+                #expect(try await !fs.setModified("/f", Date(timeIntervalSince1970: seconds)))
+            }
+            #expect(server.datesSet == [date])
+            server.answerSetstat(.unsupportedOperation)
+            #expect(try await !fs.setModified("/f", date))
+            server.answerSetstat(.permissionDenied)
+            await #expect(throws: RemoteError.permissionDenied(action: .write, path: "/f", user: "u")) {
+                _ = try await fs.setModified("/f", date)
+            }
+        }
+    }
+
     private func eventually(_ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
         while await !condition() {

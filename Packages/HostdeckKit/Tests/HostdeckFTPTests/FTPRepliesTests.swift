@@ -73,4 +73,25 @@ struct FTPRepliesTests {
         #expect(FTPTime.parseMDTM("garbage") == nil)
         #expect(FTPTime.parseMDTM("2026112109") == nil)
     }
+
+    @Test func mfmtIsAFeature() {
+        #expect(FTPFeatures(feat: FTPReply(code: 211, lines: ["Features:", " MDTM", " MFMT", "End"])).mfmt)
+        #expect(!FTPFeatures(feat: FTPReply(code: 211, lines: ["Features:", " MDTM", " MFF modify;", "End"])).mfmt)
+    }
+
+    @Test func mfmtDates() throws {
+        let whole = utc(2026, 12, 26, 10, 12, 0)
+        let text = try #require(FTPTime.formatMFMT(whole.addingTimeInterval(0.9)))
+        #expect(text == "20261226101200")
+        #expect(FTPTime.parseMDTM(text) == whole)
+        #expect(FTPTime.formatMFMT(utc(2026, 1, 2, 3, 4, 5)) == "20260102030405")
+        // Down, also before 1970.
+        #expect(FTPTime.formatMFMT(Date(timeIntervalSince1970: -0.5)) == "19691231235959")
+        #expect(FTPTime.formatMFMT(utc(9999, 12, 31, 23, 59, 59)) == "99991231235959")
+        // A year has four digits.
+        #expect(FTPTime.formatMFMT(utc(10000, 1, 1)) == nil)
+        #expect(FTPTime.formatMFMT(.distantPast.addingTimeInterval(-400 * 86400)) == nil)
+        #expect(FTPTime.formatMFMT(Date(timeIntervalSince1970: .infinity)) == nil)
+        #expect(FTPTime.formatMFMT(Date(timeIntervalSince1970: .nan)) == nil)
+    }
 }

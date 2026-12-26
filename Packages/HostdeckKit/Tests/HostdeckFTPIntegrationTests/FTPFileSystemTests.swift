@@ -189,6 +189,31 @@ struct FTPFileSystemTests {
         }
     }
 
+    /// vsftpd has no `MFMT`, and no `MLSD` to list exact dates with.
+    @Test(arguments: StandServer.allCases)
+    func setsTheDateOfAFile(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            let path = "\(dir)/it's a \u{444}\u{430}\u{439}\u{43B}.txt"
+            let data = randomData(100_001)
+            try await writeAll(fs, path, data)
+            let before = try await fs.stat(path)
+            let date = Date(timeIntervalSince1970: 1_700_000_001)
+            let isSet = try await fs.setModified(path, date.addingTimeInterval(0.9))
+            #expect(isSet == (server == .pureFTPd))
+
+            let listed = try #require(try await fs.list(dir).first)
+            #expect(listed.size == UInt64(data.count))
+            #expect(fs.listsExactDates == (server == .pureFTPd))
+            if isSet { #expect(listed.modified == date) }
+            #expect(try await fs.stat(path).modified == (isSet ? date : before.modified))
+            let same = try await readAll(fs, path) == data
+            #expect(same)
+            if isSet {
+                await #expect(throws: RemoteError.self) { _ = try await fs.setModified("\(dir)/none", date) }
+            }
+        }
+    }
+
     /// An upload cut in the middle and continued from the size the server has.
     @Test(arguments: StandServer.allCases)
     func continuesACutUpload(server: StandServer) async throws {
@@ -601,6 +626,84 @@ struct FTPFileSystemScriptedTests {
         #expect(scripted.received.contains("SITE CHMOD 0644 /home/u/a.txt"))
         await pool.close()
         await scripted.stop()
+    }
+
+    private static let withMFMT = "211-Features:\r\n EPSV\r\n MFMT\r\n211 End\r\n"
+    /// 2026-12-26 10:12:00.9 UTC.
+    private static let date = Date(timeIntervalSince1970: 1_798_279_920.9)
+
+    @Test func setsADate() async throws {
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script(feat: Self.withMFMT) { line in
+            switch line {
+            case "MFMT 20261226101200 /a b.txt": "213 Modify=20261226101200; /a b.txt\r\n"
+            case _ where line.hasPrefix("MFMT "): "550 No such file\r\n"
+            default: "500 ?\r\n"
+            }
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        #expect(try await fs.setModified("/a b.txt", Self.date))
+        // One file's refusal: the command stays in use.
+        await #expect(throws: RemoteError.serverRefused(action: .write, path: "/none", reply: "No such file")) {
+            _ = try await fs.setModified("/none", Self.date)
+        }
+        #expect(try await fs.setModified("/a b.txt", Self.date))
+        #expect(scripted.received.filter { $0.hasPrefix("MFMT") }
+            == ["MFMT 20261226101200 /a b.txt", "MFMT 20261226101200 /none", "MFMT 20261226101200 /a b.txt"])
+        await #expect(throws: RemoteError.self) { _ = try await fs.setModified("a b.txt", Self.date) }
+        // A date the command has no way to say.
+        #expect(try await !fs.setModified("/a b.txt", Date(timeIntervalSince1970: 1e12)))
+        #expect(scripted.received.filter { $0.hasPrefix("MFMT") }.count == 3)
+        await pool.close()
+        await scripted.stop()
+    }
+
+    @Test func aServerWithoutMFMTIsNotAsked() async throws {
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script { _ in "213 OK\r\n" })
+        let (fs, pool) = try await fileSystem(scripted)
+        let before = scripted.received
+        #expect(try await !fs.setModified("/a.txt", Self.date))
+        #expect(scripted.received == before)
+        await pool.close()
+        await scripted.stop()
+    }
+
+    /// `FEAT` names `MFMT`, but the server does not know it: asked once, whatever connection comes next.
+    @Test(arguments: [500, 502]) func mfmtUnknownAfterAll(code: Int) async throws {
+        let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script(feat: Self.withMFMT) { _ in
+            "\(code) Unknown command\r\n"
+        })
+        let (fs, pool) = try await fileSystem(scripted)
+        #expect(try await !fs.setModified("/a.txt", Self.date))
+        let first = try await pool.lease()
+        #expect(try await !fs.setModified("/b.txt", Self.date))
+        await first.release(broken: false)
+        #expect(scripted.received.filter { $0.hasPrefix("MFMT") } == ["MFMT 20261226101200 /a.txt"])
+        await pool.close()
+        await scripted.stop()
+    }
+
+    /// `MLSD` gives dates in UTC to the second, `LIST` does not. This server names `MLSD` in `FEAT` either way.
+    @Test(arguments: [true, false]) func datesOfAListing(mlsd: Bool) async throws {
+        let data = try await ScriptedTCPServer.start(reply: mlsd
+            ? "type=file;size=1;modify=20261121100000; b.txt\r\n" : "-rw-r--r-- 1 u u 2 Nov 21 10:00 a.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLSD\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case "MLSD /x" where mlsd: "150 Here it comes\r\n226 Done\r\n"
+                case "LIST -a" where !mlsd: "150 Here it comes\r\n226 Done\r\n"
+                case "CWD /x": "250 OK\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        #expect(fs.listsExactDates)
+        #expect(try await fs.list("/x").count == 1)
+        #expect(fs.listsExactDates == mlsd)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
     }
 
     /// The server has sent everything and says so, but the connection for the data is lost before all of it arrived.

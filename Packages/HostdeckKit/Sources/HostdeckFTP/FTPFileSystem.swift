@@ -1,5 +1,6 @@
 import Foundation
 import HostdeckCore
+import Synchronization
 
 /// How a connection lists folders. A command the server refused is not tried again on that connection
 /// (`FTPControl.listCommand`).
@@ -31,6 +32,8 @@ final class FTPFileSystem: RemoteFileSystem {
     /// How this file system's operations wait for a connection of the pool.
     let priority: FTPLeasePriority
     private let homePath: String
+    /// What this file system has learned about the server, over whichever connection.
+    private let learned = Mutex((readWithLIST: false, doesNotKnowMFMT: false))
 
     init(pool: FTPConnectionPool, user: String, home: String, priority: FTPLeasePriority = .normal) {
         self.pool = pool
@@ -114,6 +117,7 @@ final class FTPFileSystem: RemoteFileSystem {
                 wasCutOff = true
                 continue
             }
+            if command != .mlsd { learned.withLock { $0.readWithLIST = true } }
             await control.settleCodec(sample: lines)
             let items = switch command {
             case .mlsd: FTPListing.parseMLSD(lines, folder: path, codec: control.codec)
@@ -196,6 +200,8 @@ final class FTPFileSystem: RemoteFileSystem {
 
     /// `.createNew` is a `stat` before `STOR`.
     var createsExclusively: Bool { false }
+    /// `LIST` leaves out the seconds, or the time of day, and does not say in which time zone the rest is.
+    var listsExactDates: Bool { learned.withLock { !$0.readWithLIST } }
     /// `rename` looks for the new name with the same `stat` that anybody else would use.
     var renameRefusesTaken: Bool { true }
     /// `APPE`; how much of an upload has arrived is only known from the size.
@@ -422,6 +428,23 @@ final class FTPFileSystem: RemoteFileSystem {
     static func siteChmod(_ path: String, _ p: Permissions,
                           on control: any FTPControlling) async throws(RemoteError) -> FTPReply {
         try await control.command("SITE", "CHMOD \(p.octalString) \(path)")
+    }
+
+    /// `MFMT`, when `FEAT` names it. A server that does not know it all the same is not asked again.
+    func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
+        try Self.requireAbsolute(path)
+        guard let time = FTPTime.formatMFMT(date), !learned.withLock({ $0.doesNotKnowMFMT }) else { return false }
+        return try await withControl { control throws(RemoteError) in
+            guard await control.features.mfmt else { return false }
+            let reply = try await control.command("MFMT", "\(time) \(path)")
+            switch reply.code {
+            case 200..<300: return true
+            case 500, 502:
+                learned.withLock { $0.doesNotKnowMFMT = true }
+                return false
+            default: throw .serverRefused(action: .write, path: path, reply: reply.text)
+            }
+        }
     }
 
     // MARK: Files

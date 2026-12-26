@@ -94,7 +94,7 @@ enum FTPPassive {
 }
 
 struct FTPFeatures: Equatable, Sendable {
-    var utf8 = false, mlsd = false, mlst = false, size = false, mdtm = false, epsv = false
+    var utf8 = false, mlsd = false, mlst = false, size = false, mdtm = false, mfmt = false, epsv = false
 
     init() {}
 
@@ -110,6 +110,7 @@ struct FTPFeatures: Equatable, Sendable {
             case "MLST": mlst = true; mlsd = true
             case "SIZE": size = true
             case "MDTM": mdtm = true
+            case "MFMT": mfmt = true
             case "EPSV": epsv = true
             default: break
             }
@@ -140,5 +141,16 @@ enum FTPTime {
             date.addTimeInterval(frac)
         }
         return date
+    }
+
+    /// `YYYYMMDDhhmmss` in UTC, the fraction of a second dropped. nil: the year does not have four digits.
+    static func formatMFMT(_ date: Date) -> String? {
+        let seconds = date.timeIntervalSince1970.rounded(.down)
+        guard seconds.isFinite else { return nil }
+        let c = calendar.dateComponents([.era, .year, .month, .day, .hour, .minute, .second],
+                                        from: Date(timeIntervalSince1970: seconds))
+        guard c.era == 1, let year = c.year, (1...9999).contains(year), let month = c.month, let day = c.day,
+              let hour = c.hour, let minute = c.minute, let second = c.second else { return nil }
+        return String(format: "%04d%02d%02d%02d%02d%02d", year, month, day, hour, minute, second)
     }
 }

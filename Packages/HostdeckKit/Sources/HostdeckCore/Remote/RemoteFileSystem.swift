@@ -256,6 +256,9 @@ public protocol RemoteFolders: AnyObject, Sendable {
     /// `openWrite(.createNew)` never writes over a file, even one that appears at that moment.
     /// true unless the file system says otherwise.
     var createsExclusively: Bool { get }
+    /// Whether the dates in the listings read so far are exact (to the second, in a known time zone). true unless the
+    /// file system says otherwise.
+    var listsExactDates: Bool { get }
     func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
     /// The item at `path`. Of a link to a file, a file system may tell neither size nor date.
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem
@@ -291,6 +294,8 @@ public protocol RemoteFileSystem: RemoteFolders {
     /// Directories are removed recursively; a symlink is removed as a link.
     func delete(_ item: RemoteItem) async throws(RemoteError)
     func chmod(_ path: String, _ p: Permissions) async throws(RemoteError)
+    /// Sets the date of a regular file, in whole seconds. false: the server has no way to do it.
+    func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool
     /// Opens a regular file (or a symlink to one) for reading; anything else is refused.
     func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader
     /// Reads from byte `offset`; `size` of the reader stays the size of the whole file. From its end
@@ -324,6 +329,7 @@ public protocol RemoteFileSystem: RemoteFolders {
 extension RemoteFileSystem {
     public var opensManySmallFiles: Bool { false }
     public var createsExclusively: Bool { true }
+    public var listsExactDates: Bool { true }
     public var renameRefusesTaken: Bool { false }
     public var onlyAppends: Bool { false }
 

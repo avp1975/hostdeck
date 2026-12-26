@@ -320,6 +320,10 @@ final class LinkedFolders: RemoteFolders {
     let opensManySmallFiles: Bool
     private let link: TransferLink
     private let answered: Mutex<Int>
+    private let gotInexactDates = Mutex(false)
+
+    /// Of everything read here, over all the connections: the next one starts without a listing.
+    var listsExactDates: Bool { gotInexactDates.withLock { !$0 } }
 
     /// The number of the connection that the latest answer came over.
     var connection: Int { answered.withLock { $0 } }
@@ -361,6 +365,7 @@ final class LinkedFolders: RemoteFolders {
             do throws(RemoteError) {
                 let answer = try await link.call(on: number) { () async throws(RemoteError) in try await work(fs) }
                 answered.withLock { $0 = number }
+                if !fs.listsExactDates { gotInexactDates.withLock { $0 = true } }
                 return answer
             } catch {
                 if Task.isCancelled { throw .cancelled }

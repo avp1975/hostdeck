@@ -1565,6 +1565,26 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         link.close()
         await #expect(throws: RemoteError.connectionLost) { try await link.connection(after: nil) }
     }
+
+    /// What was listed over an earlier connection stays inexact when the next one has listed nothing yet.
+    @Test func linkedFoldersRememberInexactDates() async throws {
+        let connections = [FakeFileSystem(), FakeFileSystem()]
+        for fs in connections { fs.setListing("/d", names: ["a"]) }
+        var current = 0
+        let link = TransferLink(isUp: true) { connections[current] }
+        let folders = try await LinkedFolders(link)
+        _ = try await folders.list("/d")
+        #expect(folders.listsExactDates)
+        connections[0].listsExactDates = false
+        _ = try await folders.list("/d")
+        #expect(!folders.listsExactDates)
+        link.lost()
+        current = 1
+        link.restored(sameServer: true)
+        _ = try await folders.list("/d")
+        #expect(folders.connection == 2)
+        #expect(!folders.listsExactDates)
+    }
 }
 
 // MARK: - What downloads leave on this Mac
