@@ -92,6 +92,8 @@ struct FTPListingTests {
         #expect(item?.path == "/x/a.txt")
         #expect(item?.name == "a.txt")
         #expect(item?.size == 7)
+        // The root has no name of its own.
+        #expect(FTPListing.parseMLSTFacts(Data("type=dir; /".utf8), path: "/", codec: utf8) == nil)
     }
 
     /// From a reply line (already text): the name is the path's, whatever the line says.
@@ -193,4 +195,52 @@ struct FTPListingTests {
         #expect(items.map(\.name) == [name])
         #expect(items.first?.kind == .symlink(target: nil))
     }
+
+    // MARK: Folders with a "/" at the end
+
+    private func names(_ name: String, folder: Bool, codec: FTPNameCodec = utf8) -> [[RemoteItem]] {
+        [
+            FTPListing.parseLIST(lines(["\(folder ? "d" : "-")rwxr-xr-x 2 u g 1 Nov 20 10:15 \(name)"]), folder: "/d", codec: codec, now: now),
+            FTPListing.parseLIST(lines(["11-20-26  10:15AM  \(folder ? "<DIR>" : "12")  \(name)"]), folder: "/d", codec: codec, now: now),
+            FTPListing.parseMLSD(lines(["type=\(folder ? "dir" : "file"); \(name)"]), folder: "/d", codec: codec),
+        ]
+    }
+
+    /// As `ls -p` and `ls -F` mark them.
+    @Test(arguments: ["www", "..a", "a b", "\u{E9}"])
+    func theSlashAfterAFolderIsNoPartOfItsName(name: String) {
+        for items in names(name + "/", folder: true) {
+            #expect(items.map(\.name) == [name])
+            #expect(items.map(\.path) == ["/d/" + name])
+            #expect(items.map(\.kind) == [.directory])
+        }
+    }
+
+    @Test(arguments: ["../", "./", "/", "a/b/", "../a/", "www//", "/www/"])
+    func aFolderPathWithASlashAtTheEndIsStillAPath(name: String) {
+        for items in names(name, folder: true) { #expect(items.isEmpty) }
+    }
+
+    @Test func onlyFoldersMayHaveASlashAtTheEnd() {
+        for items in names("a/", folder: false) { #expect(items.isEmpty) }
+        let link = FTPListing.parseLIST(lines(["lrwxrwxrwx 1 u g 1 Nov 20 10:15 a/ -> b"]), folder: "/d", codec: utf8, now: now)
+        #expect(link.isEmpty)
+    }
+
+    /// The server gets the name's own bytes back, without the slash.
+    @Test func aFolderWithASlashKeepsItsBytes() {
+        let bytes = Data([0xE9, 0x74, 0xE9])
+        for prefix in ["drwxr-xr-x 2 u g 1 Nov 20 10:15 ", "type=dir; "] {
+            let codec = FTPNameCodec.resolve(setting: .auto, sample: [])
+            let line = Data(prefix.utf8) + bytes + Data("/".utf8)
+            let items = FTPListing.parseLIST([line], folder: "/d", codec: codec, now: now)
+                + FTPListing.parseMLSD([line], folder: "/d", codec: codec)
+            #expect(items.count == 1)
+            #expect(items.first.flatMap { codec.encode($0.path) } == Data("/d/".utf8) + bytes)
+        }
+    }
+
+    /// Otherwise an empty folder would count as a listing that was not understood.
+    @Test(arguments: ["drwxr-xr-x 2 u g 1 Nov 20 10:15 ./", "drwxr-xr-x 2 u g 1 Nov 20 10:15 ../", "type=cdir; /d/"])
+    func theFolderItselfNamesNoEntry(line: String) { #expect(FTPListing.namesNoEntry(Data(line.utf8))) }
 }

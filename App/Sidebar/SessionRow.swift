@@ -57,7 +57,7 @@ struct SessionRow: View {
         guard !active.isEmpty else { return nil }
         func totals(_ direction: TransferDirection) -> (done: UInt64, total: UInt64) {
             active.filter { $0.direction == direction }.reduce((UInt64(0), UInt64(0))) { sum, job in
-                (sum.0 + job.doneBytes, sum.1 + job.totalBytes)
+                (sum.0.addingSaturated(job.doneBytes), sum.1.addingSaturated(job.totalBytes))
             }
         }
         let up = totals(.upload), down = totals(.download)
@@ -66,8 +66,8 @@ struct SessionRow: View {
         func left(_ sums: (done: UInt64, total: UInt64)) -> UInt64 { sums.total > sums.done ? sums.total - sums.done : 0 }
         let upload = upHas && (!downHas || left(up) >= left(down))
         let (done, total) = upload ? up : down
-        let percent = total > 0 ? Int((Double(done) / Double(total) * 100).rounded(.down)) : 0
-        return "\(upload ? "⬆" : "⬇") \(min(percent, 100))%"
+        let percent = total > 0 ? Int(min(Double(done) / Double(total) * 100, 100).rounded(.down)) : 0
+        return "\(upload ? "⬆" : "⬇") \(percent)%"
     }
 
     private var isFailed: Bool {

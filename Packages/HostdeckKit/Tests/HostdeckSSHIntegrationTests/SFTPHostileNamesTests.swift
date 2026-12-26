@@ -50,4 +50,20 @@ struct SFTPHostileNamesTests {
             #expect(server.removed == ["/d/site/good.txt", "/d/site/sub/fine.txt", "/d/site/sub", "/d/site"])
         }
     }
+
+    /// A folder may be listed with a "/" at the end, as `ls -p` does it; the paths then go without it.
+    @Test func theSlashAfterAFolderIsNoPartOfItsName() async throws {
+        try await with([
+            "/d": [Self.entry("www/", folder: true)]
+                + ["../", "./", "/", "a/b/", "www//"].map { Self.entry($0, folder: true) } + [Self.entry("file/")],
+            "/d/www": [Self.entry("in.txt")],
+        ]) { server, fs in
+            let items = try await fs.list("/d")
+            #expect(items.map(\.name) == ["www"])
+            #expect(items.map(\.path) == ["/d/www"])
+            #expect(try await fs.list("/d/www").map(\.path) == ["/d/www/in.txt"])
+            try await fs.delete(RemoteItem(path: "/d", name: "d", kind: .directory))
+            #expect(server.removed == ["/d/www/in.txt", "/d/www", "/d"])
+        }
+    }
 }

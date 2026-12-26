@@ -24,7 +24,7 @@ struct TransferPlan: Sendable {
     mutating func add(_ entry: Entry) {
         entries.append(entry)
         if !entry.isFolder {
-            totalBytes += entry.size
+            totalBytes = totalBytes.addingSaturated(entry.size)
             fileCount += 1
         }
     }

@@ -177,6 +177,11 @@ public final class SFTPFileSystem: RemoteFileSystem {
         try await withClient(listing: true, action: action, path: path) { client in
             try await client.listDirectory(atPath: path)
                 .flatMap(\.components)
+                .map { entry in
+                    guard Self.kind(entry) == .directory else { return entry }
+                    return SFTPPathComponent(filename: String(Substring(RemotePath.folderName(entry.filename.utf8))),
+                                             longname: entry.longname, attributes: entry.attributes)
+                }
                 .filter { RemotePath.isEntryName($0.filename) }
         }
     }

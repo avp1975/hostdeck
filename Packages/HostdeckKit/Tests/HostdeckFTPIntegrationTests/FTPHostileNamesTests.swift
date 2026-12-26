@@ -14,7 +14,7 @@ import Testing
         let server = try StoringFTPServer(
             files: files, folders: ["/src", "/src/site", "/src/site/sub", "/src/site/..", "/dst"], cuts: [],
             listings: ["/src/site": Self.paths.map { "type=file;size=4; " + $0 }
-                + ["type=file;size=4; good.txt", "type=dir; ../../dst", "type=dir; ..", "type=dir; sub"]])
+                + ["type=file;size=4; good.txt", "type=dir; ../../dst", "type=dir; ..", "type=dir; sub/"]])
         let connection = try await FTPConnection.open(
             server: Server(proto: .ftp, host: "127.0.0.1", port: server.port, user: "u"), password: "p",
             certificates: CertificateTrustStore(file: URL(filePath: "/dev/null/none.json")), decide: { _, _ in true })
@@ -51,6 +51,8 @@ import Testing
             try? await connection.fileSystem().delete(RemoteItem(path: "/src/site", name: "site", kind: .directory))
             let deletions = server.received.filter { $0.hasPrefix("DELE ") || $0.hasPrefix("RMD ") }
             #expect(!deletions.isEmpty)
+            // The listing calls it "sub/"; the command has the path without that slash.
+            #expect(server.received.contains("MLSD /src/site/sub"))
             #expect(Set(deletions).isSubset(of: ["DELE /src/site/good.txt", "DELE /src/site/sub/fine.txt", "RMD /src/site/sub", "RMD /src/site"]))
         }
     }

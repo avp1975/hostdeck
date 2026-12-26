@@ -22,7 +22,7 @@ enum FTPListing {
         if text.allSatisfy(\.isWhitespace) { return true }
         let words = text.split(separator: " ")
         if words.count == 2, words[0] == "total", Int(words[1]) != nil { return true }
-        if text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
+        if [" .", " ..", " ./", " ../"].contains(where: text.hasSuffix) { return true }
         return text.contains("type=cdir;") || text.contains("type=pdir;")
     }
 
@@ -82,7 +82,9 @@ enum FTPListing {
         var nameBytes = Array(b[(idx + 1)...])
         let kind: RemoteItemKind
         switch typeChar {
-        case "d": kind = .directory
+        case "d":
+            kind = .directory
+            nameBytes = Array(RemotePath.folderName(nameBytes))
         case "l":
             kind = .symlink(target: nil)
             let arrow = Array(" -> ".utf8)
@@ -185,7 +187,8 @@ enum FTPListing {
         } else {
             return nil
         }
-        let name = codec.decode(Data(b[idx...]))
+        let nameBytes = kind == .directory ? RemotePath.folderName(b[idx...]) : b[idx...]
+        let name = codec.decode(Data(nameBytes))
         guard RemotePath.isEntryName(name) else { return nil }
         return RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified)
     }
@@ -208,26 +211,33 @@ enum FTPListing {
     static func parseMLSTFacts(text line: String, path: String) -> RemoteItem? {
         let trimmed = line.drop { $0 == " " }
         guard let space = trimmed.firstIndex(of: " ") else { return nil }
-        return item(facts: String(trimmed[..<space]), name: RemotePath.lastName(path), path: path)
+        return item(facts: values(of: String(trimmed[..<space])), name: RemotePath.lastName(path), path: path)
     }
 
     private static func parseFacts(_ b: [UInt8], folder: String, path: String?, codec: FTPNameCodec) -> RemoteItem? {
         guard let sp = b.firstIndex(of: 0x20) else { return nil }
-        let facts = String(decoding: b[..<sp], as: UTF8.self)
-        var rawName = codec.decode(Data(b[(sp + 1)...]))
+        let facts = values(of: String(decoding: b[..<sp], as: UTF8.self))
+        let isFolder = facts["type"]?.lowercased() == "dir"
+        let nameBytes = isFolder ? RemotePath.folderName(b[(sp + 1)...]) : b[(sp + 1)...]
+        var rawName = codec.decode(Data(nameBytes))
         if path != nil, let slash = rawName.utf8.lastIndex(of: 0x2F), rawName.utf8.count > 1 {
             rawName = String(rawName[rawName.utf8.index(after: slash)...])
         }
-        guard RemotePath.isEntryName(rawName) || (path != nil && rawName == "/") else { return nil }
+        guard RemotePath.isEntryName(rawName) else { return nil }
         return item(facts: facts, name: rawName, path: path ?? RemotePath.join(folder, rawName))
     }
 
-    private static func item(facts: String, name: String, path: String) -> RemoteItem? {
+    /// The facts by their names in lower case.
+    private static func values(of facts: String) -> [String: String] {
         var f: [String: String] = [:]
         for part in facts.split(separator: ";") {
             guard let eq = part.firstIndex(of: "=") else { continue }
             f[part[..<eq].lowercased()] = String(part[part.index(after: eq)...])
         }
+        return f
+    }
+
+    private static func item(facts f: [String: String], name: String, path: String) -> RemoteItem? {
         guard let type = f["type"]?.lowercased() else { return nil }
         let kind: RemoteItemKind
         switch type {

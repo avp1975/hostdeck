@@ -333,7 +333,7 @@ struct PasteTree: Sendable {
     }
 
     var size: Int64 {
-        entries.reduce(0) { $1.item.kind == .file ? $0 + Int64(clamping: $1.item.size ?? 0) : $0 }
+        entries.reduce(0) { $1.item.kind == .file ? $0.addingSaturated(Int64(clamping: $1.item.size ?? 0)) : $0 }
     }
 
     /// Whether this is still what `other`, seen earlier, was: names byte for byte, kinds, sizes and dates.
@@ -565,7 +565,7 @@ private final class PasteRun {
         let planned = engine.items.map { item in
             engine.move || item.kind != .file ? 0 : Int64(clamping: item.size ?? 0)
         }
-        progress.setPlan(totalBytes: UInt64(planned.reduce(0, +)), fileCount: engine.items.count, skipped: [])
+        progress.setPlan(totalBytes: UInt64(planned.reduce(Int64(0)) { $0.addingSaturated($1) }), fileCount: engine.items.count, skipped: [])
         progress.setIndeterminate(true)
         await engine.job.markRunning()
         do throws(RemoteError) {

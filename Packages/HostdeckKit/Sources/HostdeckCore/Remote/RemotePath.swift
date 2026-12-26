@@ -43,6 +43,12 @@ public enum RemotePath {
         !name.isEmpty && name != "." && name != ".." && !name.utf8.contains { $0 == slash || $0 == 0 }
     }
 
+    /// The name of a folder in a listing without the "/" that some servers put after it, as `ls -p` and `ls -F` do. Just
+    /// one, and only for folders; whether the rest is a name is for `isEntryName` to say.
+    public static func folderName<Bytes: BidirectionalCollection<UInt8>>(_ listed: Bytes) -> Bytes.SubSequence {
+        listed.last == slash ? listed.dropLast() : listed[...]
+    }
+
     public static func components(_ path: String) -> [(name: String, path: String)] {
         var result: [(name: String, path: String)] = [("/", "/")]
         var current = "/"
