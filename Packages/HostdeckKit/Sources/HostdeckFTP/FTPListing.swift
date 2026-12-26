@@ -21,26 +21,37 @@ enum FTPListing {
         let words = text.split(separator: " ")
         if words.count == 2, words[0] == "total", Int(words[1]) != nil { return true }
         // Not a file whose name is, or ends, like that, nor a link that leads there.
-        let isOther = text.first == "-" || text.first == "l" || (text.contains("type=") && !text.contains("type=dir;"))
+        let type = typeFact(text)
+        let isOther = text.first == "-" || text.first == "l" || (type != nil && type != "dir")
         if !isOther, text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
-        return text.contains("type=cdir;") || text.contains("type=pdir;")
+        return type == "cdir" || type == "pdir"
+    }
+
+    /// The value of `type` in the facts of a line, up to a `;` or a space.
+    private static func typeFact(_ line: String) -> Substring? {
+        for fact in line.split(separator: ";") where fact.hasPrefix("type=") {
+            return fact.dropFirst(5).prefix { $0 != " " }
+        }
+        return nil
     }
 
     // MARK: LIST
 
     static func parseLIST(_ lines: [Data], folder: String, codec: FTPNameCodec, now: Date) -> RemoteListing {
         parse(lines) { line in
-            parseUnix(line, folder: folder, codec: codec, now: now) ?? parseWindows(line, folder: folder, codec: codec)
+            (parseUnix(line, folder: folder, codec: codec, now: now) ?? parseWindows(line, folder: folder, codec: codec))
+                .map { ($0, true) }
         }
     }
 
     /// `entry` gives nil for a line it does not take. Unless such a line names no entry, there is something in the folder
-    /// that the listing does not have.
-    private static func parse(_ lines: [Data], _ entry: ([UInt8]) -> RemoteItem?) -> RemoteListing {
+    /// that the listing does not have. So there is when it is not certain where the name begins.
+    private static func parse(_ lines: [Data], _ entry: ([UInt8]) -> (item: RemoteItem, isCertain: Bool)?) -> RemoteListing {
         var listing = RemoteListing(items: [])
         for line in lines {
-            if let item = entry(trimEOL(line)) {
+            if let (item, isCertain) = entry(trimEOL(line)) {
                 listing.items.append(item)
+                if !isCertain { listing.isIncomplete = true }
             } else if !namesNoEntry(line) {
                 listing.isIncomplete = true
             }
@@ -210,48 +221,79 @@ enum FTPListing {
     static func parseMLSTFacts(_ line: Data, path: String, codec: FTPNameCodec) -> RemoteItem? {
         var b = trimEOL(line)
         while b.first == 0x20 { b.removeFirst() }
-        return parseFacts(b, folder: RemotePath.parent(path), path: path, codec: codec)
+        guard let (item, isCertain) = parseFacts(b, folder: RemotePath.parent(path), path: path, codec: codec), isCertain
+        else { return nil }
+        return item
     }
 
     /// The item of an `MLST` reply line for `path`, from its facts alone: the name in the line is not read (the
     /// reply is text already, and `path` says it).
     static func parseMLSTFacts(text line: String, path: String) -> RemoteItem? {
-        guard let (facts, _) = split(Array(line.drop { $0 == " " }.utf8)) else { return nil }
+        guard let (facts, _, isCertain) = split(Array(line.drop { $0 == " " }.utf8)), isCertain else { return nil }
         return item(facts: facts, name: RemotePath.lastName(path), path: path)
     }
 
     /// Facts and name are separated by the first `; `. A fact may have spaces in it: the target of a link, the name of
-    /// a group. Some servers leave out the last `;`, so without any `; ` the facts end at the first space.
+    /// a group. Some servers leave out the last `;`: then the facts end at the first space, or, when the name has a `; `
+    /// in it, at the space in a fact that never has one.
     ///
-    /// nil also when there are facts in what would be the name, as after a link target with a `; ` in it: the name is
-    /// not known then.
-    private static func split(_ b: [UInt8]) -> (facts: String, name: ArraySlice<UInt8>)? {
+    /// `isCertain`: false when there seem to be facts in the name, as after a link target with a `; ` in it, or the
+    /// name may have begun earlier.
+    private static func split(_ b: [UInt8]) -> (facts: String, name: ArraySlice<UInt8>, isCertain: Bool)? {
         let semicolon = UInt8(ascii: ";"), space = UInt8(ascii: " ")
         func end(of b: ArraySlice<UInt8>) -> Int? {
             b.indices.first { b[$0] == space && $0 > b.startIndex && b[$0 - 1] == semicolon }
         }
-        guard let at = end(of: b[...]) ?? b.firstIndex(of: space) else { return nil }
-        let name = b[(at + 1)...]
-        if let more = end(of: name) {
-            let looksLikeFacts = name[..<more].split(separator: semicolon).contains { part in
-                guard let equals = part.firstIndex(of: UInt8(ascii: "=")), equals > part.startIndex else { return false }
-                return part[..<equals].allSatisfy {
-                    isalnum(Int32($0)) != 0 || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_")
-                }
+        let looked: ArraySlice<UInt8>?
+        var at: Int, isCertain = true
+        if let first = end(of: b[...]) {
+            at = first
+            if let earlier = endOfPlainFact(b[..<first]) {
+                at = earlier
+                isCertain = !b[..<earlier].contains(space)
             }
-            if looksLikeFacts { return nil }
+            // Only a part that ends with `; ` can have been facts.
+            let name = b[(at + 1)...]
+            looked = end(of: name).map { name[..<$0] }
+        } else {
+            guard let first = b.firstIndex(of: space) else { return nil }
+            at = first
+            let name = b[(at + 1)...]
+            looked = name.contains(semicolon) ? name : nil
         }
-        return (String(decoding: b[..<at], as: UTF8.self), name)
+        if let looked, looksLikeFacts(looked) { isCertain = false }
+        return (String(decoding: b[..<at], as: UTF8.self), b[(at + 1)...], isCertain)
     }
 
-    private static func parseFacts(_ b: [UInt8], folder: String, path: String?, codec: FTPNameCodec) -> RemoteItem? {
-        guard let (facts, name) = split(b) else { return nil }
+    /// The first space in the value of a fact that has none: a size, a date, a plain type.
+    private static func endOfPlainFact(_ facts: ArraySlice<UInt8>) -> Int? {
+        for fact in facts.split(separator: UInt8(ascii: ";")) {
+            guard let at = fact.firstIndex(of: UInt8(ascii: " ")) else { continue }
+            let plain = String(decoding: fact[..<at], as: UTF8.self).lowercased()
+            if plain.hasPrefix("size=") || plain.hasPrefix("modify=")
+                || ["type=file", "type=dir", "type=cdir", "type=pdir"].contains(plain) { return at }
+        }
+        return nil
+    }
+
+    private static func looksLikeFacts(_ text: ArraySlice<UInt8>) -> Bool {
+        text.split(separator: UInt8(ascii: ";")).contains { part in
+            guard let equals = part.firstIndex(of: UInt8(ascii: "=")), equals > part.startIndex else { return false }
+            return part[..<equals].allSatisfy {
+                isalnum(Int32($0)) != 0 || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_")
+            }
+        }
+    }
+
+    private static func parseFacts(_ b: [UInt8], folder: String, path: String?,
+                                   codec: FTPNameCodec) -> (item: RemoteItem, isCertain: Bool)? {
+        guard let (facts, name, isCertain) = split(b) else { return nil }
         var rawName = codec.decode(Data(name))
         if path != nil, let slash = rawName.utf8.lastIndex(of: 0x2F), rawName.utf8.count > 1 {
             rawName = String(rawName[rawName.utf8.index(after: slash)...])
         }
         guard !rawName.isEmpty, rawName != ".", rawName != ".." else { return nil }
-        return item(facts: facts, name: rawName, path: path ?? RemotePath.join(folder, rawName))
+        return item(facts: facts, name: rawName, path: path ?? RemotePath.join(folder, rawName)).map { ($0, isCertain) }
     }
 
     private static func item(facts: String, name: String, path: String) -> RemoteItem? {

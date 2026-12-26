@@ -735,7 +735,9 @@ struct FTPFileSystemScriptedTests {
     }
 
     /// The server ends the list at a number of files, and only its closing reply says so.
-    @Test(arguments: ["MLSD /x", "LIST -a"], ["226 Output truncated to 10000 matches", "226-Options: -a\r\n226 OUTPUT TRUNCATED", "226 3 matches total"])
+    @Test(arguments: ["MLSD /x", "LIST -a"], ["226 Output truncated to 10000 matches", "226-Options: -a\r\n226 OUTPUT TRUNCATED", "226 3 matches total",
+                                                "226 Sortie tronqu\u{E9}e \u{E0} 10000", "226 Salida truncada a 10000", "226 Output TRONCATO a 10000",
+                                                "226 Ausgabe auf 10000 Treffer beschr\u{E4}nkt"])
     func aListThatTheServerCutShort(_ command: String, _ reply: String) async throws {
         let isMLSD = command.hasPrefix("MLSD")
         let data = try await ScriptedTCPServer.start(
@@ -752,7 +754,7 @@ struct FTPFileSystemScriptedTests {
             })
         let (fs, pool) = try await fileSystem(scripted)
         let listing = try await fs.contents(of: "/x")
-        #expect(listing.isIncomplete == reply.lowercased().contains("truncated"))
+        #expect(listing.isIncomplete == !reply.contains("total"))
         #expect(try await fs.list("/x").map(\.name) == ["b.txt"])
         await pool.close()
         await scripted.stop()

@@ -190,7 +190,13 @@ final class FTPFileSystem: RemoteFileSystem {
             throw .serverRefused(action: .list, path: path, reply: unreadable)
         }
         // Pure-FTPd ends a list at a number of files that is set there: "226 Output truncated to 10000 matches".
-        return (data.split(separator: 0x0A).map { Data($0) }, final.text.lowercased().contains("truncated"))
+        return (data.split(separator: 0x0A).map { Data($0) }, saysTruncated(final.text))
+    }
+
+    /// Pure-FTPd can be built with messages in other languages.
+    private static func saysTruncated(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return ["trunca", "tronq", "troncat", "beschr"].contains { t.contains($0) }
     }
 
     private static var unreadable: String { loc("no permission to view") }

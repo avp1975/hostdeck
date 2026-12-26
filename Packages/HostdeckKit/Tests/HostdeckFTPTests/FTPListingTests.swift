@@ -126,13 +126,29 @@ struct FTPListingTests {
 
     @Test(arguments: [
         (["type=file;size=1"], true), (["type=file;size=1; .."], true), (["type=dir; .."], false), (["type=OS.unix=slink:My Files;size=2; .."], true),
-        (["type=OS.unix=slink:a; b;size=20;modify=20261121093005; lost.txt"], true), (["size=1; lost.txt"], true),
+        (["size=1; lost.txt"], true), (["type=file;size=1 .."], true),
         (["type=cdir; .", "type=pdir; ..", "type=cdir; /d", ""], false),
+        // Without the last ";".
+        (["type=cdir .", "size=4096;type=cdir .", "type=dir ..", "modify=20261121093005;type=pdir .."], false),
     ])
     func leftOutOfAnMLSD(_ more: [String], _ isIncomplete: Bool) {
         let listing = FTPListing.parseMLSD(lines(["type=file;size=1; ok.txt"] + more), folder: "/", codec: utf8)
         #expect(listing.items.map(\.name) == ["ok.txt"])
         #expect(listing.isIncomplete == isIncomplete)
+    }
+
+    /// What follows the facts may be more of them. It is shown all the same: it can be a name.
+    @Test(arguments: [
+        ("type=file;size=20; a=1; b.txt", "a=1; b.txt"), ("type=file;size=20 a=1; b.txt", "a=1; b.txt"),
+        ("type=OS.unix=slink:a; b;size=20;modify=20261121093005; lost.txt", "b;size=20;modify=20261121093005; lost.txt"),
+        ("type=OS.unix=slink:My Files;size=20 x.txt", "Files;size=20 x.txt"),
+        ("type=OS.unix=slink:My Files;size=20 a; b.txt", "a; b.txt"),
+        ("type=file;UNIX.group=domain users;size=20 x.txt", "users;size=20 x.txt"),
+    ])
+    func aNameThatLooksLikeFacts(_ line: String, _ name: String) {
+        let listing = FTPListing.parseMLSD(lines(["type=file;size=1; ok.txt", line]), folder: "/", codec: utf8)
+        #expect(listing.items.map(\.name) == ["ok.txt", name])
+        #expect(listing.isIncomplete)
     }
 
     /// The facts may have spaces in them, and so may the name; the name may have anything else as well.
@@ -142,6 +158,8 @@ struct FTPListingTests {
         ("type=file;UNIX.group=domain users;size=20; x.txt", "x.txt"),
         ("type=file;size=20; a = b; c.txt", "a = b; c.txt"), ("type=file;size=20; a;b.txt", "a;b.txt"),
         ("type=file;size=20;  x", " x"), ("type=file;size=20 a b.txt", "a b.txt"),
+        ("type=file;size=20 a; b.txt", "a; b.txt"), ("size=20;type=file a; b.txt", "a; b.txt"), ("type=file;size=20 a=b.txt", "a=b.txt"),
+        ("type=file;size=20;modify=20261121093005 a; b.txt", "a; b.txt"),
     ])
     func whereTheFactsEnd(_ line: String, _ name: String) {
         let listing = FTPListing.parseMLSD(lines([line]), folder: "/d", codec: utf8)
