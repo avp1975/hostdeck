@@ -379,7 +379,7 @@ private final class RenameRun {
         }
         if others.contains(ExactText(move.to)) {
             kept.insert(ExactText(move.from))
-            return await fail(move, RemoteError.alreadyExists(path: path(move.to)).userMessage)
+            return await fail(move, Self.message(.alreadyExists(path: path(move.to))))
         }
         switch await step.rename(move.from, to: move.to) {
         case .done:
@@ -389,7 +389,7 @@ private final class RenameRun {
             isOver = true
         case .refused(let error):
             kept.insert(ExactText(move.from))
-            await fail(move, error.userMessage)
+            await fail(move, Self.message(error))
         case .gone(let error):
             await fail(move, error.userMessage, keepsName: false)
         case .unknown:
@@ -415,7 +415,7 @@ private final class RenameRun {
             isOver = true
             return
         case .refused(let error):
-            await fail(first, error.userMessage)
+            await fail(first, Self.message(error))
             return await failForNames(rest)
         case .gone(let error):
             await fail(first, error.userMessage, keepsName: false)
@@ -440,7 +440,7 @@ private final class RenameRun {
                 isOver = true
                 return await putBack(done, first, temporary, reason: nil)
             case .refused(let error):
-                await fail(move, error.userMessage)
+                await fail(move, Self.message(error))
                 await failForNames(rest[(index + 1)...])
                 return await putBack(done, first, temporary, reason: BatchRename.stillHasNameMessage(first.to))
             case .gone(let error):
@@ -462,7 +462,7 @@ private final class RenameRun {
             isOver = true
             await putBack(done, first, temporary, reason: nil)
         case .refused(let error):
-            await putBack(done, first, temporary, reason: error.userMessage)
+            await putBack(done, first, temporary, reason: Self.message(error))
         case .gone(let error):
             keep(done)
             await fail(first, error.userMessage, keepsName: false)
@@ -543,6 +543,12 @@ private final class RenameRun {
     // MARK: Results
 
     private func path(_ name: String) -> String { RemotePath.join(step.folder, name) }
+
+    /// All items are in one folder, so a name that is taken is given without its path.
+    private static func message(_ error: RemoteError) -> String {
+        guard case .alreadyExists(let path) = error else { return error.userMessage }
+        return RemoteError.alreadyExists(path: DisplayedName.text(for: RemotePath.lastName(path))).userMessage
+    }
 
     private func keep(_ moves: [Move]) {
         result.renamed += moves.map { ($0.from, $0.to) }

@@ -265,7 +265,7 @@ private enum Cyrillic {
         s.fs.clearCalls()
         s.fs.onCall = { fs, call in if call == "rename /d/2 -> /d/3" { fs.setContent(Data("new".utf8), at: "/d/3") } }
         let result = await s.session.rename(s.plan([("1", "2"), ("2", "3")])) { _ in }
-        #expect(text(result.failures) == ["1: " + still("2"), "2: /d/3 already exists."])
+        #expect(text(result.failures) == ["1: " + still("2"), "2: 3 already exists."])
         #expect(s.fs.calls(.stat).isEmpty && s.files() == ["1=1", "2=2", "3=new"])
     }
 
@@ -276,7 +276,7 @@ private enum Cyrillic {
         s.fs.setContent(Data("new".utf8), at: "/d/3")
         let result = await s.session.rename(s.plan([("1", "2"), ("2", "3"), ("a", "b")])) { _ in }
         #expect(text(result.renamed) == ["a>b"])
-        #expect(text(result.failures) == ["1: " + still("2"), "2: /d/3 already exists."])
+        #expect(text(result.failures) == ["1: " + still("2"), "2: 3 already exists."])
         #expect(s.files() == ["1=1", "2=2", "3=new", "b=a"])
     }
 
@@ -287,7 +287,7 @@ private enum Cyrillic {
             if call == "stat /d/2" { fs.setContent(Data("new".utf8), at: "/d/2") }
         }
         let result = await s.session.rename(s.plan([("1", "2")])) { _ in }
-        #expect(text(result.failures) == ["1: /d/2 already exists."] && result.renamed.isEmpty)
+        #expect(text(result.failures) == ["1: 2 already exists."] && result.renamed.isEmpty)
         #expect(s.files() == ["1=1", "2=new"])
     }
 
