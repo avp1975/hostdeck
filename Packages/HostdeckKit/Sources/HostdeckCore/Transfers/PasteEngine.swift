@@ -45,8 +45,8 @@ struct PasteLeftover: Sendable {
         case replaced
         /// The beginning of a new file.
         case upload(UploadPart)
-        /// The person's own item, which was called `original`.
-        case renamed(original: String)
+        /// The person's own item.
+        case renamed(MisnamedItem)
     }
 
     let id = UUID()
@@ -61,7 +61,8 @@ struct PasteLeftover: Sendable {
     /// What a report about it is filed under.
     var name: String {
         switch kind {
-        case .setAside(let original, _, _), .renamed(let original): RemotePath.lastName(original)
+        case .setAside(let original, _, _): RemotePath.lastName(original)
+        case .renamed(let item): RemotePath.lastName(item.original)
         case .upload(let part): part.name
         case .unfinished, .replaced: RemotePath.lastName(path)
         }
@@ -71,11 +72,9 @@ struct PasteLeftover: Sendable {
         if case .upload(let part) = kind { part } else { nil }
     }
 
-    var isRenamed: Bool {
-        if case .renamed = kind { true } else { false }
+    var misnamed: MisnamedItem? {
+        if case .renamed(let item) = kind { item } else { nil }
     }
-
-    var notGivenBackMessage: String { BatchRename.notGivenBackMessage(name, now: RemotePath.lastName(path)) }
 
     /// Does nothing when it is gone already. Returns what the person must know, if anything.
     @concurrent
@@ -109,8 +108,9 @@ struct PasteLeftover: Sendable {
             return nil
         case .upload(let part):
             return try await part.remove(path, on: fs)
-        case .renamed(let original):
-            return try await fs.giveNameBack(path, original: original)
+        case .renamed(let item):
+            guard case .free(let name) = try await item.giveName(on: fs) else { return nil }
+            return item.freeNameMessage(name)
         }
     }
 
@@ -133,23 +133,8 @@ struct PasteLeftover: Sendable {
 }
 
 extension RemoteFileSystem {
-    /// Gives the item at `path`, which has a temporary name, the name it had, or a free one like it if that is taken
-    /// by now. Does nothing when it is not there. Returns what the person must know, if anything.
-    @concurrent
-    func giveNameBack(_ path: String, original: String) async throws(RemoteError) -> String? {
-        guard try await look(at: path) != nil else { return nil }
-        if try await look(at: original) == nil {
-            do throws(RemoteError) {
-                try await rename(path, to: original)
-                return nil
-            } catch .alreadyExists {}
-        }
-        let free = try await keepVisibly(path, original: original)
-        return BatchRename.notGivenBackMessage(RemotePath.lastName(original), now: free)
-    }
-
     /// Gives the item at `path` a free name next to the one it had, and returns that.
-    fileprivate func keepVisibly(_ path: String, original: String) async throws(RemoteError) -> String {
+    func keepVisibly(_ path: String, original: String) async throws(RemoteError) -> String {
         let folder = RemotePath.parent(original), name = RemotePath.lastName(original)
         var taken: Set<String> = [name.lowercased()]
         do throws(RemoteError) {

@@ -608,6 +608,7 @@ final class FakeFileSystem: RemoteFileSystem {
         var foldsSpellings = false
         var ignoresCase = false
         var renameOverwrites = false
+        var renameRefusesTaken = false
         var losesAnswers: Set<String> = []
         var losesOpening: Set<String> = []
         var losesClosing: Set<String> = []
@@ -699,6 +700,12 @@ final class FakeFileSystem: RemoteFileSystem {
     var renameOverwrites: Bool {
         get { state.withLock { $0.renameOverwrites } }
         set { state.withLock { $0.renameOverwrites = newValue } }
+    }
+
+    /// The file system looks at the new name itself, as over FTP.
+    var renameRefusesTaken: Bool {
+        get { state.withLock { $0.renameRefusesTaken } }
+        set { state.withLock { $0.renameRefusesTaken = newValue } }
     }
 
     /// The next rename of `path` is done, but the connection goes before the answer comes.

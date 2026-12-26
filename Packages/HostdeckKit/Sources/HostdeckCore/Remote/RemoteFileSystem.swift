@@ -282,6 +282,9 @@ public protocol RemoteFileSystem: RemoteFolders {
     func home() async throws(RemoteError) -> String
     /// The canonical form of an absolute path (symlinks resolved); `.notFound` if it is missing.
     func realpath(_ path: String) async throws(RemoteError) -> String
+    /// `rename` itself looks at the new name first and refuses one that is taken, also by a link that leads nowhere,
+    /// so that nobody else has to. false unless the file system says otherwise.
+    var renameRefusesTaken: Bool { get }
     /// `.cancelled` is thrown only before the server was asked to rename; from then on its answer is
     /// waited for.
     func rename(_ from: String, to: String) async throws(RemoteError)
@@ -321,6 +324,7 @@ public protocol RemoteFileSystem: RemoteFolders {
 extension RemoteFileSystem {
     public var opensManySmallFiles: Bool { false }
     public var createsExclusively: Bool { true }
+    public var renameRefusesTaken: Bool { false }
     public var onlyAppends: Bool { false }
 
     public func openToCopy(_ source: String, to copy: String,

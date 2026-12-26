@@ -192,6 +192,14 @@ public final class SessionManager {
         await session.shutdown()
     }
 
+    /// `Session.isRenaming` in any tab: quitting has to wait.
+    public var isRenaming: Bool { sessions.contains(where: \.isRenaming) }
+
+    /// Before the tabs are closed one after another (quitting): their waits run at the same time.
+    public func stopRenames() {
+        for session in sessions { session.stopRenames() }
+    }
+
     /// Out-of-range indexes are ignored.
     public func select(index: Int) {
         guard sessions.indices.contains(index) else { return }

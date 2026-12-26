@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// "Transfers in progress (N). Abort and quit?" — ↩ and Esc are "Cancel". On "Abort and Quit"
     /// every tab cancels its jobs and the app waits (bounded) for partial files to be removed
     /// before it quits. Tabs closed just before (still cleaning up) are waited for without a
-    /// question.
+    /// question, and so is a rename of several items, which stops and puts back what it has begun.
     ///
     /// First, every quick-look window with unsaved edits asks "Save changes to "name"?" (a
     /// sheet on it, one window after another), then every file open in another app whose saves
@@ -94,7 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model.quitCalledOff()
                 return .terminateCancel
             }
-        } else if !model.hasClosingTabs && !hasEditors && !model.isWritingLeftovers {
+        } else if !model.hasClosingTabs && !hasEditors && !model.isWritingLeftovers
+                    && !model.manager.isRenaming {
             return .terminateNow
         }
         isTerminating = true

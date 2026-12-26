@@ -196,6 +196,8 @@ final class FTPFileSystem: RemoteFileSystem {
 
     /// `.createNew` is a `stat` before `STOR`.
     var createsExclusively: Bool { false }
+    /// `rename` looks for the new name with the same `stat` that anybody else would use.
+    var renameRefusesTaken: Bool { true }
     /// `APPE`; how much of an upload has arrived is only known from the size.
     var onlyAppends: Bool { true }
 

@@ -134,6 +134,9 @@ final class TransferLink: Sendable {
     /// There is a connection, and jobs may use it.
     var isOpen: Bool { state.withLock { $0.isUp && !$0.isClosed } }
 
+    /// Of the current connection, or of the last one.
+    var number: Int { state.withLock { $0.number } }
+
     /// Connection `number` is the current one, and is up.
     func isCurrent(_ number: Int) -> Bool { state.withLock { $0.isUp && $0.number == number } }
 

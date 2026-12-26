@@ -597,11 +597,13 @@ final class AppModel {
     /// Before quitting: every tab's transfers are told to stop, without waiting, as an upload below
     /// may need a connection that one of them holds. Files open in other apps are closed (a running
     /// upload, also of an edit left by an earlier run, ends first, not bounded: it is never cut off)
-    /// and their copies removed. Then every open tab waits (3 s at most, all tabs at once) until its
-    /// jobs have stopped and their partial files are cleaned up; tabs already closing finish their
-    /// cleanup. That wait is bounded by `limit`, in case a connection never closes.
+    /// and their copies removed; renames of several items stop, too, and get 3 s for that, all tabs
+    /// at once. Then every open tab waits (3 s at most, all tabs at once) until its jobs have stopped
+    /// and their partial files are cleaned up; tabs already closing finish their cleanup. That wait
+    /// is bounded by `limit`, in case a connection never closes.
     func prepareToQuit(limit: Duration = .seconds(5)) async {
         for session in manager.sessions { session.transfers.cancelAll() }
+        manager.stopRenames()
         await closeAllExternalEditors()
         let waits = manager.sessions.map { session in
             let transfers = session.transfers

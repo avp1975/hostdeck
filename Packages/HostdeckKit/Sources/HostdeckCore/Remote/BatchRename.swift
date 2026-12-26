@@ -95,10 +95,11 @@ public struct RenamePlan: Sendable {
     }
 }
 
-/// What a rename of several items has done.
+/// What a rename of several items has done. An item in neither list was not renamed: it was not reached before a cancel
+/// or a lost connection, or was put back after a cancel.
 public struct RenameResult: Sendable {
     public internal(set) var renamed: [(from: String, to: String)] = []
-    /// By their old names. After a cancel or a lost connection, items that were not reached are in neither list.
+    /// By their old names. The message says so when it is not certain that an item still has that name.
     public internal(set) var failures: [(name: String, message: String)] = []
     public internal(set) var connectionLost = false
 }
@@ -117,19 +118,13 @@ struct BatchRename: Sendable {
     let plan: RenamePlan
     let fs: RemoteFileSystem
     var closing = RenameClosing()
-    /// Hands over an item that may still have the temporary name `path`; it was called `original`.
-    let leave: @MainActor @Sendable (_ path: String, _ original: String) -> Void
+    /// Hands over an item that may still have a temporary name.
+    let leave: @MainActor @Sendable (MisnamedItem) -> Void
     /// Gets the number of items that are finished, whatever became of them.
     let progress: @MainActor (Int) -> Void
 
     static func stillHasNameMessage(_ name: String) -> String { loc("“\(name)” still has this name.") }
     static var unknownMessage: String { loc("No answer came from the server: the item may have its old or its new name.") }
-    static func mayBeCalledMessage(_ name: String) -> String {
-        loc("The item may now be called “\(name)”. Hostdeck gives it its old name back as soon as it can.")
-    }
-    static func notGivenBackMessage(_ original: String, now: String) -> String {
-        loc("“\(original)” could not get its old name back and is now called “\(now)”.")
-    }
 
     @concurrent
     func run() async -> RenameResult {
@@ -137,12 +132,86 @@ struct BatchRename: Sendable {
     }
 }
 
+/// The item of a rename that waits under a temporary name. All paths are in one folder.
+struct MisnamedItem: Sendable {
+    enum Given: Sendable {
+        /// Nothing has the temporary name.
+        case nothing
+        case original, new
+        case free(String)
+    }
+
+    let path: String
+    let original: String
+    let new: String
+    /// The same rename has given the old name to another item, and the new name is free.
+    let prefersNew: Bool
+
+    /// Gives it its old name, or its new one, whichever is free, or else a free one like the old one.
+    @concurrent
+    func giveName(on fs: RemoteFileSystem) async throws(RemoteError) -> Given {
+        guard try await fs.look(at: path) != nil else { return .nothing }
+        for isNew in [prefersNew, !prefersNew] {
+            let target = isNew ? new : original
+            guard try await fs.look(at: target) == nil else { continue }
+            do throws(RemoteError) {
+                try await fs.rename(path, to: target)
+                return isNew ? .new : .original
+            } catch .alreadyExists {}
+        }
+        return .free(try await fs.keepVisibly(path, original: original))
+    }
+
+    /// Said before anybody has tried.
+    var mayBeCalledMessage: String {
+        let name = RemotePath.lastName(path)
+        return prefersNew
+            ? loc("The item may now be called “\(name)”. Hostdeck gives it its new name as soon as it can.")
+            : loc("The item may now be called “\(name)”. Hostdeck gives it its old name back as soon as it can, or another one if that is taken.")
+    }
+
+    var stillMisnamedMessage: String {
+        loc("“\(RemotePath.lastName(original))” may still be called “\(RemotePath.lastName(path))”: Hostdeck could not give it another name.")
+    }
+
+    func freeNameMessage(_ name: String) -> String {
+        loc("“\(RemotePath.lastName(original))” could not get its old name back and is now called “\(name)”.")
+    }
+}
+
 /// Tells a rename that its tab is closing: it has only so long to put things back.
 final class RenameClosing: Sendable {
-    private let deadline = Mutex<ContinuousClock.Instant?>(nil)
+    private struct Times {
+        let undoing: ContinuousClock.Instant
+        let end: ContinuousClock.Instant
+    }
 
-    func begin(limit: Duration) { deadline.withLock { $0 = .now + limit } }
-    var isTimeUp: Bool { deadline.withLock { $0.map { $0 <= .now } ?? false } }
+    private let times = Mutex<Times?>(nil)
+
+    /// Only the first call counts. Half of the time is for undoing, the rest for the item with the temporary name.
+    func begin(limit: Duration) {
+        times.withLock { if $0 == nil { $0 = Times(undoing: .now + limit / 2, end: .now + limit) } }
+    }
+
+    /// No item is put back any more.
+    var isTimeUp: Bool { times.withLock { $0.map { $0.undoing <= .now } ?? false } }
+
+    /// Returns when `task` has ended or the time is over, even if the server never answers.
+    func wait(for task: Task<RenameResult, Never>) async {
+        let end = times.withLock { $0?.end } ?? .now
+        let done = ResumeOnce()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            done.install(continuation)
+            Task {
+                _ = await task.value
+                done.fire()
+            }
+            Task {
+                try? await Task.sleep(until: end, clock: .continuous)
+                done.fire()
+            }
+        }
+    }
 }
 
 /// One step in the folder at `path`.
@@ -168,13 +237,13 @@ private struct RenameStep: Sendable {
         Set(try await fs.list(folder).map { ExactText($0.name) })
     }
 
-    /// The new name is looked at right before: some servers replace what has it.
+    /// The new name is looked at right before, unless `fs` does that itself: some servers replace what has it.
     @concurrent
     func rename(_ from: String, to: String) async -> Outcome {
         let target = RemotePath.join(folder, to)
         if Task.isCancelled { return .cancelled }
         do throws(RemoteError) {
-            if try await fs.look(at: target) != nil, try await !isOneItem(from, to) {
+            if !fs.renameRefusesTaken, try await fs.look(at: target) != nil, try await !isOneItem(from, to) {
                 return .refused(.alreadyExists(path: target))
             }
         } catch {
@@ -323,11 +392,12 @@ private final class RenameRun {
             for move in rest where !isOver { await rename(move) }
             return
         case .unknown:
-            await leave(first, temporary)
+            await leave(misnamed(first, temporary, after: []))
             return await failForNames(rest)
-        case .lost:
+        case .lost(let asked):
             await lost(during: nil)
-            return await leave(first, temporary)
+            if asked { await leave(misnamed(first, temporary, after: [])) }
+            return
         }
 
         var done: [Move] = []
@@ -350,7 +420,7 @@ private final class RenameRun {
             case .lost(let asked):
                 keep(done)
                 await lost(during: asked ? move : nil)
-                return await leave(first, temporary)
+                return await leave(misnamed(first, temporary, after: done))
             }
         }
 
@@ -368,16 +438,17 @@ private final class RenameRun {
             await fail(first, error.userMessage)
         case .unknown:
             keep(done)
-            await leave(first, temporary)
+            await leave(misnamed(first, temporary, after: done))
         case .lost:
             keep(done)
             await lost(during: nil)
-            await leave(first, temporary)
+            await leave(misnamed(first, temporary, after: done))
         }
     }
 
     /// Gives the items `done` of a circle their old names back, the last one first, and then `first`, which has the
-    /// name `temporary`. `reason`: why `first` failed; nil after a cancel, which is no failure.
+    /// name `temporary`. If they cannot all go back, `first` gets its new name where that is free. `reason`: why
+    /// `first` failed; nil after a cancel, which is no failure.
     private func putBack(_ done: [Move], _ first: Move, _ temporary: String, reason: String?) async {
         var done = done, back: [Move] = []
         steps: while let move = done.last, !work.closing.isTimeUp {
@@ -409,23 +480,30 @@ private final class RenameRun {
                 result.failures.append((move.from, isFree ? reason : BatchRename.stillHasNameMessage(move.to)))
             }
         }
-        guard !result.connectionLost else { return await leave(first, temporary) }
+        let item = misnamed(first, temporary, after: done)
+        guard !result.connectionLost else { return await leave(item) }
 
-        let fs = work.fs, from = path(temporary), to = path(first.from)
-        let given = await Task { () -> Result<String?, RemoteError> in
+        let fs = work.fs
+        let given = await Task { () -> Result<MisnamedItem.Given, RemoteError> in
             do throws(RemoteError) {
-                return .success(try await fs.giveNameBack(from, original: to))
+                return .success(try await item.giveName(on: fs))
             } catch {
                 return .failure(error)
             }
         }.value
         switch given {
-        case .success(let text):
-            let message = [reason, text].compactMap(\.self).joined(separator: " ")
-            if !message.isEmpty { await fail(first, message) }
+        case .success(.original):
+            if let reason { await fail(first, reason) }
+        case .success(.new):
+            keep([first])
+            await finish()
+        case .success(.free(let name)):
+            await fail(first, [reason, item.freeNameMessage(name)].compactMap(\.self).joined(separator: " "))
+        case .success(.nothing):
+            await fail(first, BatchRename.unknownMessage)
         case .failure(let error):
             if error == .connectionLost { await lost(during: nil) }
-            await leave(first, temporary)
+            await leave(item)
         }
     }
 
@@ -459,8 +537,17 @@ private final class RenameRun {
         if let move { await fail(move, BatchRename.unknownMessage) }
     }
 
-    private func leave(_ move: Move, _ temporary: String) async {
-        await work.leave(path(temporary), path(move.from))
-        await fail(move, BatchRename.mayBeCalledMessage(temporary))
+    /// `first` of a circle, under its name `temporary`, when the items `done` have their new names.
+    private func misnamed(_ first: Move, _ temporary: String, after done: [Move]) -> MisnamedItem {
+        let isOldTaken = done.first.map { ExactText($0.to) == ExactText(first.from) } ?? false
+        let isNewFree = done.last.map { ExactText($0.from) == ExactText(first.to) } ?? false
+        return MisnamedItem(path: path(temporary), original: path(first.from), new: path(first.to),
+                            prefersNew: isOldTaken && isNewFree)
+    }
+
+    private func leave(_ item: MisnamedItem) async {
+        await work.leave(item)
+        result.failures.append((RemotePath.lastName(item.original), item.mayBeCalledMessage))
+        await finish()
     }
 }

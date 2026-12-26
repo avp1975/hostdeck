@@ -164,8 +164,8 @@ public final class TransferManager {
             // Stopped before the link has the new connection, so none of them gets it.
             for job in jobs where !job.direction.isPaste { job.stop(.connectionLost) }
             for leftover in leftovers { if let part = leftover.upload { uploadPaths.forget(part.claim) } }
-            for leftover in leftovers where leftover.isRenamed { report(leftover, leftover.notGivenBackMessage) }
-            leftovers.removeAll { $0.upload != nil || $0.isRenamed }
+            for leftover in leftovers { if let item = leftover.misnamed { report(leftover, item.stillMisnamedMessage) } }
+            leftovers.removeAll { $0.upload != nil || $0.misnamed != nil }
         }
         link.restored(sameServer: isSame)
         for job in jobs { job.connectionRestored() }
@@ -189,17 +189,24 @@ public final class TransferManager {
         removeLeftovers()
     }
 
-    /// Takes over the item called `original`, which a rename of several items has left, or may have, under the
-    /// temporary name `path`. A job shows up only if there is something to say.
-    func leaveRenamed(_ path: String, original: String) {
-        let job = TransferJob(direction: .move, title: loc("Renaming “\(RemotePath.lastName(original))”"))
+    /// Takes over an item that a rename of several items over connection number `connection` has left, or may have,
+    /// under a temporary name. A job shows up only if there is something to say.
+    func leaveRenamed(_ item: MisnamedItem, over connection: Int) {
+        let job = TransferJob(direction: .move, title: loc("Renaming “\(RemotePath.lastName(item.original))”"))
         job.finish(.finished)
-        leftovers.append(PasteLeftover(path: path, kind: .renamed(original: original), job: job))
+        let leftover = PasteLeftover(path: item.path, kind: .renamed(item), job: job)
+        guard link.isSameServer(as: connection) else { return report(leftover, item.stillMisnamedMessage) }
+        leftovers.append(leftover)
         removeLeftovers()
     }
 
+    /// The number of the current connection, or of the last one.
+    var connectionNumber: Int { link.number }
+    /// Such an item is being taken care of right now.
+    var isGivingNamesBack: Bool { cleaning != nil && leftovers.contains { $0.misnamed != nil } }
+
     private func report(_ leftover: PasteLeftover, _ text: String) {
-        if leftover.isRenamed, !jobs.contains(where: { $0.id == leftover.job.id }) { jobs.append(leftover.job) }
+        if leftover.misnamed != nil, !jobs.contains(where: { $0.id == leftover.job.id }) { jobs.append(leftover.job) }
         leftover.job.report(leftover.name, text)
     }
 
@@ -228,11 +235,13 @@ public final class TransferManager {
                 guard leftovers.contains(where: { $0.id == leftover.id }), uploadPaths.beginRemoval(part.claim)
                 else { return true }
             }
+            // Another server by now: that was reported.
+            if leftover.misnamed != nil, !leftovers.contains(where: { $0.id == leftover.id }) { return true }
             defer { if let part = leftover.upload { uploadPaths.endRemoval(part.claim, again: !isCleared) } }
             do throws(RemoteError) {
                 if let text = try await leftover.clear(on: try await cleanupFileSystem()) { report(leftover, text) }
                 isCleared = true
-                if leftover.isRenamed { onRenamedCleared?(RemotePath.parent(leftover.path)) }
+                if leftover.misnamed != nil { onRenamedCleared?(RemotePath.parent(leftover.path)) }
                 return true
             } catch .connectionLost {
                 return false
@@ -244,8 +253,8 @@ public final class TransferManager {
             leftover.job.report(leftover.name, FileTransfer.partialMessage(leftover.path))
             return true
         }
-        if leftover.isRenamed, leftovers.contains(where: { $0.id == leftover.id }) {
-            report(leftover, leftover.notGivenBackMessage)
+        if let item = leftover.misnamed {
+            if leftovers.contains(where: { $0.id == leftover.id }) { report(leftover, item.stillMisnamedMessage) }
             return true
         }
         return false
@@ -1369,7 +1378,7 @@ final class LocalPathRegistry: Sendable {
 }
 
 /// Resumes a continuation once, whoever calls `fire` first.
-private final class ResumeOnce: Sendable {
+final class ResumeOnce: Sendable {
     private struct State {
         var fired = false
         var continuation: CheckedContinuation<Void, Never>?

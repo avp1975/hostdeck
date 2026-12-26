@@ -254,6 +254,19 @@ private enum Cyrillic {
         #expect(Set(s.files()) == Set((0..<500).map { "\($0 + 1)=\($0)" }))
         #expect(s.session.listingGeneration == generation + 1)
         #expect(s.fs.calls(.list).count == 2)  // before the first item and after the last
+        #expect(s.fs.calls(.stat).count == 500)
+    }
+
+    /// Over FTP each look can be a listing of the whole folder, and `rename` looks by itself.
+    @Test func nameIsLookedAtOnce() async throws {
+        let s = try await stand(["1", "2"])
+        s.fs.renameOverwrites = false
+        s.fs.renameRefusesTaken = true
+        s.fs.clearCalls()
+        s.fs.onCall = { fs, call in if call == "rename /d/2 -> /d/3" { fs.setContent(Data("new".utf8), at: "/d/3") } }
+        let result = await s.session.rename(s.plan([("1", "2"), ("2", "3")])) { _ in }
+        #expect(text(result.failures) == ["1: " + still("2"), "2: /d/3 already exists."])
+        #expect(s.fs.calls(.stat).isEmpty && s.files() == ["1=1", "2=2", "3=new"])
     }
 
     // MARK: Nothing is replaced
@@ -431,17 +444,55 @@ private enum Cyrillic {
         #expect(s.files() == ["1=1", "2=2"])
     }
 
-    /// Another item of the cycle has the old name by now: it is not touched, and the transfer list says what the
-    /// first one is called.
-    @Test func dropWhenTheOldNameIsTaken() async throws {
+    /// The server was not asked for anything yet: every item has its name, and there is nothing to promise.
+    @Test func dropBeforeTheFirstStepOfACycle() async throws {
+        let s = try await stand(["1", "2"])
+        s.fs.onCall = { fs, call in if call.hasPrefix("stat /d/.hostdeck-") { fs.disconnected = true } }
+        let result = await s.session.rename(s.plan([("1", "2"), ("2", "1")])) { _ in }
+        #expect(result.connectionLost && result.renamed.isEmpty && result.failures.isEmpty)
+        #expect(s.session.transfers.leftovers.isEmpty)
+    }
+
+    /// Only the last step is missing: the old name is taken by another item of the cycle, the new one is free.
+    @Test func dropBeforeTheLastStepOfACycle() async throws {
+        let s = try await stand(["1", "2"])
+        s.fs.onCall = { fs, call in if call == "stat /d/2" { fs.disconnected = true } }
+        let result = await s.session.rename(s.plan([("1", "2"), ("2", "1")])) { _ in }
+        s.fs.onCall = nil
+        #expect(text(result.renamed) == ["2>1"] && result.failures.count == 1)
+        let message = try #require(result.failures.first?.message)
+        #expect(mayBeCalled(message) && message.hasSuffix("Hostdeck gives it its new name as soon as it can."))
+        await s.reconnect()
+        #expect(await waitUntil { s.session.transfers.leftovers.isEmpty })
+        #expect(s.files() == ["1=2", "2=1"] && s.session.transfers.jobs.isEmpty)
+        #expect(await waitUntil { s.session.items.map(\.name).sorted() == ["1", "2"] })
+    }
+
+    /// The old name has a new owner, the new one still has its old one.
+    @Test func dropInTheMiddleOfACycle() async throws {
+        let s = try await stand(["1", "2", "3"])
+        s.fs.onCall = { fs, call in if call == "stat /d/3" { fs.disconnected = true } }
+        let result = await s.session.rename(s.plan([("1", "2"), ("2", "3"), ("3", "1")])) { _ in }
+        s.fs.onCall = nil
+        #expect(text(result.renamed) == ["3>1"])
+        #expect(result.failures.first?.message.hasSuffix("its old name back as soon as it can, or another one if that is taken.") == true)
+        await s.reconnect()
+        #expect(await waitUntil { s.session.transfers.leftovers.isEmpty })
+        #expect(s.files() == ["1 2=1", "1=3", "2=2"] && s.session.transfers.jobs.count == 1)
+    }
+
+    /// Both names are taken by the time of the reconnect: nothing is touched, and the transfer list says what the
+    /// item is called.
+    @Test func dropWhenBothNamesAreTaken() async throws {
         let s = try await stand(["1", "2"])
         s.fs.onCall = { fs, call in if call == "stat /d/2" { fs.disconnected = true } }
         let result = await s.session.rename(s.plan([("1", "2"), ("2", "1")])) { _ in }
         s.fs.onCall = nil
         #expect(text(result.renamed) == ["2>1"] && result.failures.count == 1 && mayBeCalled(result.failures.first?.message))
+        s.fs.setContent(Data("new".utf8), at: "/d/2")
         await s.reconnect()
         #expect(await waitUntil { s.session.transfers.leftovers.isEmpty })
-        #expect(s.files() == ["1 2=1", "1=2"])
+        #expect(s.files() == ["1 2=1", "1=2", "2=new"])
         let job = try #require(s.session.transfers.jobs.first)
         #expect(!job.isActive && s.session.transfers.jobs.count == 1)
         #expect(text(job.errors) == ["1: \u{201C}1\u{201D} could not get its old name back and is now called \u{201C}1 2\u{201D}."])
@@ -488,7 +539,7 @@ private enum Cyrillic {
         await s.reconnect()
         #expect(await waitUntil { !s.session.transfers.jobs.isEmpty })
         #expect(text(s.session.transfers.jobs.flatMap(\.errors))
-                == ["1: \u{201C}1\u{201D} could not get its old name back and is now called \u{201C}\(temporary)\u{201D}."])
+                == ["1: \u{201C}1\u{201D} may still be called \u{201C}\(temporary)\u{201D}: Hostdeck could not give it another name."])
         #expect(await waitUntil { s.session.transfers.leftovers.isEmpty })
     }
 
@@ -502,14 +553,63 @@ private enum Cyrillic {
         }
         manager.connectionRestored(to: route("a"))
         fs.disconnected = true
-        manager.leaveRenamed("/d/.hostdeck-1", original: "/d/1")
+        let number = manager.connectionNumber
+        manager.leaveRenamed(MisnamedItem(path: "/d/.hostdeck-1", original: "/d/1", new: "/d/2", prefersNew: false), over: number)
         #expect(await waitUntil { fs.calls(.stat).count == 1 })
         manager.connectionLost()
         fs.disconnected = false
         manager.connectionRestored(to: route("b"))
         #expect(manager.leftovers.isEmpty)
         #expect(manager.jobs.flatMap(\.errors).map(\.name) == ["1"])
-        #expect(fs.calls(.rename).isEmpty)
+        // One that comes too late is told about, too, and the other server is not touched.
+        fs.clearCalls()
+        manager.leaveRenamed(MisnamedItem(path: "/d/.hostdeck-3", original: "/d/3", new: "/d/4", prefersNew: false), over: number)
+        #expect(manager.leftovers.isEmpty && manager.jobs.flatMap(\.errors).map(\.name) == ["1", "3"])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(fs.calls.isEmpty)
+    }
+
+    /// The other server comes between two attempts: it is not asked, and the report comes once.
+    @Test func anotherServerBetweenTheAttempts() async throws {
+        let fs = FakeFileSystem()
+        fs.setListing("/d", names: [".hostdeck-1"])
+        fs.setError(.rename, "/d/.hostdeck-1", .other("no"))
+        let manager = TransferManager(fileSystem: { () async throws(RemoteError) in fs }, local: InMemoryLocalFileSystem())
+        manager.leftoverPause = .milliseconds(100)
+        func route(_ host: String) -> ServerRoute {
+            ServerRoute(to: Server(name: "", host: host, port: 22, user: "u", auth: .password), via: [])
+        }
+        manager.connectionRestored(to: route("a"))
+        manager.leaveRenamed(MisnamedItem(path: "/d/.hostdeck-1", original: "/d/1", new: "/d/2", prefersNew: false), over: manager.connectionNumber)
+        #expect(await waitUntil { fs.calls(.rename).count == 1 })
+        manager.connectionLost()
+        manager.connectionRestored(to: route("b"))
+        fs.clearCalls()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(fs.calls.isEmpty && manager.leftovers.isEmpty)
+        #expect(manager.jobs.flatMap(\.errors).count == 1)
+    }
+
+    /// The name comes back while the folder is being listed: that list may lack it, so another one follows.
+    @Test func listIsNotStaleAfterTheNameCameBack() async throws {
+        let s = try await stand(["1", "2"])
+        s.fs.onCall = { fs, call in if call == "stat /d/1" { fs.disconnected = true } }
+        _ = await s.session.rename(s.plan([("1", "2"), ("2", "1")])) { _ in }
+        // What the reconnect lists is not there yet; then a refresh is on its way when the name comes back.
+        s.fs.onCall = { fs, call in
+            guard call.hasPrefix("rename /d/.hostdeck-") else { return }
+            fs.setDelay(.rename, call.dropFirst("rename ".count).components(separatedBy: " -> ")[0], .milliseconds(100))
+        }
+        await s.reconnect()
+        let generation = s.session.listingGeneration
+        s.fs.ignoresCancellation = true
+        s.fs.setDelay(.list, "/d", .milliseconds(400))
+        let session = s.session
+        let refresh = Task { try? await session.refresh() }
+        #expect(await waitUntil { s.session.transfers.leftovers.isEmpty })
+        #expect(session.loadingPath != nil)
+        await refresh.value
+        #expect(await waitUntil { session.listingGeneration == generation + 2 })
     }
 
     // MARK: Cancel
@@ -577,6 +677,53 @@ private enum Cyrillic {
         #expect(result.failures.map(\.name) == ["0"])
         #expect(s.files().count == 40 && s.files().contains("0 2=0"))
         #expect(!s.files().contains { $0.hasPrefix(".hostdeck-") })
+        #expect(!session.isRenaming)
+    }
+
+    /// The server does not answer any more: closing the tab waits only so long.
+    @Test func closingTheTabOnAFrozenConnection() async throws {
+        let s = try await stand(["1", "2"])
+        let session = s.session, fs = s.fs, plan = s.plan([("1", "2"), ("2", "1")])
+        session.renameClosingLimit = .milliseconds(200)
+        fs.onCall = { fs, call in if call == "rename /d/2 -> /d/1" { fs.freeze() } }
+        let task = Task { await session.rename(plan) { _ in } }
+        #expect(await waitUntil { fs.stuckCalls == 1 })
+        let release = Task { try? await Task.sleep(for: .seconds(4)); fs.thaw(); fs.failStuck() }
+        let start = ContinuousClock.now
+        await s.manager.close(session.id)
+        #expect(ContinuousClock.now - start < .seconds(3))
+        release.cancel()
+        #expect(await task.value.connectionLost)
+    }
+
+    /// Quitting: all tabs are told first, so that their waits do not add up; an upload is still waited for.
+    @Test func quittingWithFrozenRenamesInTwoTabs() async throws {
+        let first = try await stand(["1", "2"]), second = try await stand(["1", "2"])
+        var tasks: [Task<RenameResult, Never>] = []
+        for s in [first, second] {
+            #expect(!s.session.isRenaming && !s.manager.isRenaming)
+            s.session.renameClosingLimit = .milliseconds(1500)
+            s.fs.onCall = { fs, call in if call == "rename /d/2 -> /d/1" { fs.freeze() } }
+            let session = s.session, plan = s.plan([("1", "2"), ("2", "1")])
+            tasks.append(Task { await session.rename(plan) { _ in } })
+            #expect(await waitUntil { s.fs.stuckCalls == 1 })
+            #expect(session.isRenaming && s.manager.isRenaming)
+        }
+        let release = Task {
+            try? await Task.sleep(for: .seconds(6))
+            for s in [first, second] { s.fs.thaw(); s.fs.failStuck() }
+        }
+        let start = ContinuousClock.now
+        for s in [first, second] { s.manager.stopRenames() }
+        for s in [first, second] { await s.session.closeEditors() }
+        #expect(ContinuousClock.now - start < .milliseconds(2700))
+        var isWritten = false
+        first.session.finishBeforeClosing(Task { try? await Task.sleep(for: .milliseconds(100)); isWritten = true })
+        await first.session.closeEditors()
+        #expect(isWritten)
+        release.cancel()
+        for task in tasks { _ = await task.value }
+        #expect(await waitUntil { !first.session.isRenaming && !second.session.isRenaming })
     }
 
     /// The person has gone to another folder: that one stays, and is not listed again.

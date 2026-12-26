@@ -411,7 +411,7 @@ struct FTPFileSystemTests {
                 let folder = try await fs.list(dir)
                 let items = try pairs.map { pair in try #require(folder.first { $0.name == pair.0 }) }
                 let plan = RenamePlan(items: items, newNames: pairs.map(\.1), folder: items)
-                return await BatchRename(plan: plan, fs: fs, leave: { path, _ in Issue.record("left: \(path)") }, progress: { _ in }).run()
+                return await BatchRename(plan: plan, fs: fs, leave: { Issue.record("left: \($0.path)") }, progress: { _ in }).run()
             }
             func contents() async throws -> [String] {
                 var all: [String] = []
