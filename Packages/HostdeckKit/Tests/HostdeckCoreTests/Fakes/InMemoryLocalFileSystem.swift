@@ -73,7 +73,7 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         state.withLock { $0.nodes[Self.normalize(path)] = .special }
     }
 
-    /// `openWrite` and `write` of `path` throw this.
+    /// `createFile`, `openAppend` and `write` of `path` throw this.
     func setWriteError(_ path: String, _ error: LocalFileError?) {
         state.withLock { $0.writeErrors[Self.normalize(path)] = error }
     }
@@ -235,22 +235,6 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         return InMemoryReader(data: Data(data.dropFirst(Int(offset)))) { [weak self] in
             self?.state.withLock { $0.openReaders -= 1 }
         }
-    }
-
-    func openWrite(_ url: URL) throws(LocalFileError) -> LocalFileWriter {
-        let path = Self.key(url)
-        try state.withLock { s throws(LocalFileError) in
-            if let error = s.writeErrors[path] { throw error }
-            guard case .directory? = s.nodes[(path as NSString).deletingLastPathComponent] else {
-                throw Self.notFound((path as NSString).deletingLastPathComponent)
-            }
-            switch s.nodes[path] {
-            case nil, .file?: break
-            default: throw LocalFileError("\(path) is not a regular file.")
-            }
-            s.nodes[path] = .file(Data(), permissions: 0o644, modified: Date())
-        }
-        return InMemoryWriter(fs: self, path: path)
     }
 
     func openAppend(_ url: URL, size: UInt64) throws(LocalFileError) -> LocalFileWriter {

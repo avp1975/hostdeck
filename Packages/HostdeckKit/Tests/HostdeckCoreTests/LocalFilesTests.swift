@@ -47,7 +47,7 @@ import Testing
         defer { cleanup() }
         let data = Data((0..<600_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
         let temp = root.appending(path: "x.bin.hostdeck-download")
-        let writer = try fs.openWrite(temp)
+        let writer = try fs.createFile(temp)
         try writer.write(data.prefix(100_000))
         try writer.write(data.dropFirst(100_000))
         try writer.close()
@@ -73,12 +73,6 @@ import Testing
         #expect(throws: LocalFileError.self) { try fs.moveItem(temp, to: final, replacing: false) }
         try fs.moveItem(temp, to: final, replacing: true)
         #expect(try Data(contentsOf: final) == Data("other".utf8))
-
-        // openWrite truncates.
-        let again = try fs.openWrite(final)
-        try again.write(Data("ab".utf8))
-        try again.close()
-        #expect(try Data(contentsOf: final) == Data("ab".utf8))
 
         try fs.createDirectory(root.appending(path: "sub"))
         #expect(throws: LocalFileError.self) { try fs.createDirectory(root.appending(path: "sub")) }
@@ -116,7 +110,7 @@ import Testing
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path(percentEncoded: false))
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path(percentEncoded: false)) }
         do {
-            _ = try fs.openWrite(locked.appending(path: "f.txt"))
+            _ = try fs.createFile(locked.appending(path: "f.txt"))
             Issue.record("no error")
         } catch {
             #expect(error.message == "No access to \(locked.appending(path: "f.txt").path(percentEncoded: false)).")

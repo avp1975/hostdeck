@@ -72,8 +72,6 @@ public protocol LocalFileSystem: Sendable {
     func openRead(_ url: URL) throws(LocalFileError) -> LocalFileReader
     /// The same, read from byte `offset`; from the end of the file on there is nothing to read.
     func openRead(_ url: URL, from offset: UInt64) throws(LocalFileError) -> LocalFileReader
-    /// Creates the file, or truncates an existing one.
-    func openWrite(_ url: URL) throws(LocalFileError) -> LocalFileWriter
     /// Appends to the regular file at `url` (a symlink is refused), which must have exactly `size` bytes.
     func openAppend(_ url: URL, size: UInt64) throws(LocalFileError) -> LocalFileWriter
     /// Creates a new file exclusively: anything already at `url` (also a symlink, even a broken
@@ -183,13 +181,6 @@ public struct RealLocalFileSystem: LocalFileSystem {
             throw Self.error(code, path)
         }
         return PosixReader(fd: fd, path: path)
-    }
-
-    public func openWrite(_ url: URL) throws(LocalFileError) -> LocalFileWriter {
-        let path = Self.path(url)
-        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644)
-        guard fd >= 0 else { throw Self.error(errno, path) }
-        return PosixWriter(fd: fd, path: path)
     }
 
     public func openAppend(_ url: URL, size: UInt64) throws(LocalFileError) -> LocalFileWriter {
