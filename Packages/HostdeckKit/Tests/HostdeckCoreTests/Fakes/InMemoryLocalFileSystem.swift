@@ -13,7 +13,13 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
     }
 
     private struct State {
-        var nodes: [String: Node] = ["/": .directory]
+        var nodes: [String: Node] = ["/": .directory] {
+            didSet { names = nil }
+        }
+        /// The names in each folder, made when a folder is listed: a search through all the nodes for every one of
+        /// hundreds of folders takes seconds.
+        private var names: [String: [String]]?
+        var listErrors: [String: LocalFileError] = [:]
         var openReaders = 0
         var peakOpenReaders = 0
         var writeErrors: [String: LocalFileError] = [:]
@@ -24,6 +30,14 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
         var beforeMove: (@Sendable (_ to: String) -> Void)?
         /// Folders whose mode was set (0755 otherwise).
         var directoryModes: [String: UInt16] = [:]
+
+        mutating func names(in folder: String) -> [String] {
+            if names == nil {
+                names = Dictionary(grouping: nodes.keys.filter { $0 != "/" }) { ($0 as NSString).deletingLastPathComponent }
+                    .mapValues { $0.map { ($0 as NSString).lastPathComponent } }
+            }
+            return names?[folder] ?? []
+        }
     }
 
     private let state = Mutex(State())
@@ -71,6 +85,11 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
     func addSpecial(_ path: String) {
         addParents(path)
         state.withLock { $0.nodes[Self.normalize(path)] = .special }
+    }
+
+    /// `list` of the folder `path` throws this.
+    func setListError(_ path: String, _ error: LocalFileError?) {
+        state.withLock { $0.listErrors[Self.normalize(path)] = error }
     }
 
     /// `createFile`, `openAppend` and `write` of `path` throw this.
@@ -132,9 +151,9 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
 
     func list(_ url: URL) throws(LocalFileError) -> [String] {
         let path = try resolvedDirectory(Self.key(url))
-        let (names, afterList) = state.withLock { s in
-            (s.nodes.keys.filter { $0 != path && ($0 as NSString).deletingLastPathComponent == path }
-                .map { ($0 as NSString).lastPathComponent }, s.afterList)
+        let (names, afterList) = try state.withLock { s throws(LocalFileError) in
+            if let error = s.listErrors[path] { throw error }
+            return (s.names(in: path), s.afterList)
         }
         afterList?(path)
         return names

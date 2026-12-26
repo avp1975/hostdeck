@@ -200,3 +200,6 @@
 "These items keep their old names:" = "Ці об’єкти зберігають старі назви:";
 "The connection was lost." = "З’єднання втрачено.";
 "The renaming was stopped." = "Перейменування зупинено.";
+"The Mac takes this name and another one here for the same" = "Для Mac ця назва й ще одна тут однакові";
+"In the other folder the name is “%@”" = "В іншій папці назва «%@»";
+"A file on one side, a folder on the other" = "З одного боку файл, з іншого папка";
