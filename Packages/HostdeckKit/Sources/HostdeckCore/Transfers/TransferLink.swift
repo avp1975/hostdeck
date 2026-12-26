@@ -416,6 +416,9 @@ final class FirstResult<Value: Sendable>: Sendable {
         for waiter in waiters { waiter.resume(returning: value) }
     }
 
+    /// nil: not yet.
+    var current: Value? { state.withLock { $0.value } }
+
     func value() async -> Value {
         await withCheckedContinuation { continuation in
             let ready = state.withLock { s -> Value? in

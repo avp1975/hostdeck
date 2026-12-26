@@ -40,7 +40,8 @@ extension TransferManager {
         let job = TransferJob(direction: isUpload ? .upload : .download, title: title, isSync: true)
         let uploadPaths = uploadPaths, place = self.server
         guard let run = SyncRun(comparison, chosen: chosen, mac: mac, server: server, local: local, localPaths: localPaths, link: link,
-                                isUploading: { uploadPaths.isHeld($0, on: place) }, trash: trash) else {
+                                uploads: uploadPaths.watch(place, except: job.id),
+                                uploadCount: { uploadPaths.holders(of: $0, on: place) }, trash: trash) else {
             start(job) { .failed(SyncRun.changedMessage) }
             return job
         }

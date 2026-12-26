@@ -110,6 +110,8 @@ actor FTPConnectionPool {
 
     /// Connections lent out and not yet released (tests).
     var leasedCount: Int { leased.count }
+    /// Leases that wait for a connection (tests).
+    var waitingCount: Int { waiters.count }
 
     func lease(priority: FTPLeasePriority = .normal) async throws(RemoteError) -> FTPLease {
         while true {

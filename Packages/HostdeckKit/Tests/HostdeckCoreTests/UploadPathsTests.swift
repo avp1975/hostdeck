@@ -57,11 +57,28 @@ import Testing
         let server = one
         let ended = Task { await paths.hold("/a", on: server) }
         for _ in 0..<50 { await Task.yield() }
-        #expect(!paths.isHeld("/a", on: one))
+        #expect(paths.holders(of: "/a", on: one) == 0)
         paths.endRemoval(claim)
         let next = await ended.value
-        #expect(paths.isHeld("/a", on: one))
+        #expect(paths.holders(of: "/a", on: one) == 1)
         paths.release(next, leaving: false)
-        #expect(!paths.isHeld("/a", on: one))
+        #expect(paths.holders(of: "/a", on: one) == 0)
+    }
+
+    /// A listing is out of date after an upload of another job has begun or ended in the folder, or a part was removed.
+    @Test func aWatchCountsTheUploadsOfOthers() async {
+        let paths = UploadPaths(), own = UUID(), watch = paths.watch(one, except: own)
+        paths.release(await paths.hold("/a/B/own", on: one, for: own), leaving: false)
+        paths.release(await paths.hold("/a/B/x", on: two, for: UUID()), leaving: false)
+        #expect(watch.changes(in: "/a/b") == 0 && watch.changes(below: "/") == 0)
+        let claim = await paths.hold("/a/b/x", on: one, for: UUID())
+        #expect(watch.changes(in: "/a/B") == 1)
+        #expect(paths.release(claim, leaving: true))
+        #expect(watch.changes(in: "/a/B") == 2)
+        #expect(paths.beginRemoval(claim))
+        paths.endRemoval(claim)
+        #expect(watch.changes(in: "/a/B") == 3)
+        #expect(watch.changes(in: "/a") == 0)
+        #expect(watch.changes(below: "/a") == 3 && watch.changes(below: "/") == 3)
     }
 }

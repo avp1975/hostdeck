@@ -210,3 +210,4 @@
 "Nothing was deleted, because not everything was transferred." = "Нічого не видалено, бо передано не все.";
 "It may still be in the other folder, so it was not deleted." = "Можливо, це ще є в іншій папці, тому не видалено.";
 "Synchronizing “%@” to %@" = "Синхронізація «%@» до %@";
+"The file was not transferred. Compare the folders again." = "Файл не передано. Порівняйте папки ще раз.";

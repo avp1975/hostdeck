@@ -764,8 +764,17 @@ struct FTPFileSystemScriptedTests {
 
     @Test func certainlyMissing() async throws {
         #expect(try await isMissing().answer)
-        // The text of a 550 says nothing: the listing does.
-        #expect(try await isMissing(names: "550 Permission denied").answer)
+        // One that speaks of permission is no answer, whatever the listing has. The file's own name says nothing.
+        for text in ["Permission denied", "PERMISSION problem", "/d/lost.txt: Operation not allowed", "Can't access file"] {
+            #expect(try await !isMissing(names: "550 \(text)").answer, "\(text)")
+        }
+        for text in ["/d/access.log: No such file", "access.log not found"] {
+            #expect(try await isMissing(names: "550 \(text)", path: "/d/access.log").answer, "\(text)")
+        }
+        #expect(try await !isMissing(names: "550 No access", path: "/d/access").answer)
+        // Any other text says nothing: the listing does.
+        #expect(try await isMissing(names: "550 What?").answer)
+        #expect(try await !isMissing(names: "550 What?", list: "type=file;size=1; lost.txt\r\n").answer)
         #expect(try await !isMissing(names: "550 Permission denied", list: "type=file;size=1; lost.txt\r\n").answer)
         #expect(try await !isMissing(list: "type=file;size=1; LOST.txt\r\n").answer)
         // There, or not a clear answer.

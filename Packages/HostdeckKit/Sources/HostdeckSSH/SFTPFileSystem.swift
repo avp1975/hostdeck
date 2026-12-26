@@ -102,16 +102,28 @@ public final class SFTPFileSystem: RemoteFileSystem {
             permissions: attributes.permissions.map(Self.permissions))
     }
 
-    /// `SSH_FX_NO_SUCH_FILE` is a clear answer.
+    /// `SSH_FX_NO_SUCH_FILE` also comes for a link into a folder that is missing: only the listing shows that the link
+    /// itself is there. If there is no such folder to list, that is to be asked about it.
     public func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool {
-        let name = ExactText(Self.lastComponent(path))
-        if let parent, parent.items.contains(where: { ExactText($0.name) == name }) { return false }
         do {
             _ = try await stat(path)
             return false
+        } catch .notFound {}
+        guard path != "/" else { return false }
+        let name = ExactText(Self.lastComponent(path)), folder = RemotePath.parent(path)
+        let listing: RemoteListing
+        do {
+            listing = if let parent { parent } else { try await contents(of: folder) }
         } catch .notFound {
-            return true
+            return try await isMissing(folder, parent: nil)
         }
+        return !listing.isIncomplete && !listing.items.contains { ExactText($0.name) == name }
+    }
+
+    /// A request that needs a new SFTP session waits for that. The one of the held lease stays open.
+    public func holding<T: Sendable>(
+        _ body: @escaping @Sendable (any RemoteHold) async throws(RemoteError) -> T) async throws(RemoteError) -> T {
+        try await withClient(action: .list, path: "/") { client in try await body(SFTPHeldClient(self, client)) }
     }
 
     /// `SSH_FXP_STAT` follows links.
@@ -181,17 +193,19 @@ public final class SFTPFileSystem: RemoteFileSystem {
     /// without a sign for each: other dates cannot be set.
     public func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
         try Self.requireAbsolute(path)
+        return try await withClient(action: .write, path: path) { try await Self.setModified(path, date, on: $0) }
+    }
+
+    static func setModified(_ path: String, _ date: Date, on client: SFTPClient) async throws -> Bool {
         guard let seconds = UInt32(exactly: date.timeIntervalSince1970.rounded(.down)) else { return false }
         let whole = Date(timeIntervalSince1970: TimeInterval(seconds))
         var attributes = SFTPFileAttributes()
         attributes.accessModificationTime = .init(accessTime: whole, modificationTime: whole)
-        return try await withClient(action: .write, path: path) { [attributes] client in
-            do {
-                try await client.setAttributes(at: path, to: attributes)
-                return true
-            } catch let status as SFTPMessage.Status where status.errorCode == .unsupportedOperation {
-                return false
-            }
+        do {
+            try await client.setAttributes(at: path, to: attributes)
+            return true
+        } catch let status as SFTPMessage.Status where status.errorCode == .unsupportedOperation {
+            return false
         }
     }
 
@@ -389,6 +403,42 @@ public final class SFTPFileSystem: RemoteFileSystem {
             return .connectionLost
         default:
             return .other(loc("SFTP error (\(path))."))
+        }
+    }
+}
+
+/// The file system with one client that somebody has leased. Changes go to that client at once; a look may need a new one
+/// first, which is over before the change is asked for.
+private final class SFTPHeldClient: RemoteHold {
+    private let fs: SFTPFileSystem
+    private let client: SFTPClient
+
+    init(_ fs: SFTPFileSystem, _ client: SFTPClient) {
+        self.fs = fs
+        self.client = client
+    }
+
+    func contents(of path: String) async throws(RemoteError) -> RemoteListing { try await fs.contents(of: path) }
+    func stat(_ path: String) async throws(RemoteError) -> RemoteItem { try await fs.stat(path) }
+    func file(behind path: String) async throws(RemoteError) -> RemoteItem { try await fs.file(behind: path) }
+
+    func remove(_ path: String) async throws(RemoteError) {
+        try await change(.delete, path) { try await $0.remove(at: path) }
+    }
+
+    func removeEmptyFolder(_ path: String) async throws(RemoteError) {
+        try await change(.delete, path) { try await $0.rmdir(at: path) }
+    }
+
+    func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
+        try await change(.write, path) { try await SFTPFileSystem.setModified(path, date, on: $0) }
+    }
+
+    private func change<T: Sendable>(_ action: RemoteAction, _ path: String,
+                                     _ work: (SFTPClient) async throws -> T) async throws(RemoteError) -> T {
+        try SFTPFileSystem.requireAbsolute(path)
+        do { return try await work(client) } catch {
+            throw SFTPFileSystem.map(error, action: action, path: path, user: fs.user)
         }
     }
 }

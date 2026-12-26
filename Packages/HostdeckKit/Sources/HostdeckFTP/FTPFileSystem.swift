@@ -54,26 +54,28 @@ final class FTPFileSystem: RemoteFileSystem {
 
     func contents(of path: String) async throws(RemoteError) -> RemoteListing {
         try Self.requireAbsolute(path)
-        return try await withControl { control throws(RemoteError) in
-            var listing: RemoteListing
-            do throws(RemoteError) {
-                listing = try await self.listing(path, on: control)
-            } catch {
-                // Not there at all (`.notFound`), or there and refused (no read permission…): the server's words.
-                guard case .serverRefused = error else { throw error }
-                _ = try await stat(path, on: control)
-                throw error
-            }
-            // Only links are looked into: entering a folder through one works, a link to a file (or nowhere) fails.
-            for index in listing.items.indices {
-                guard case .symlink = listing.items[index].kind else { continue }
-                let entered = Self.isPositive(try await control.command("CWD", listing.items[index].path))
-                listing.items[index].kind = .symlink(target: entered ? .directory : .file)
-            }
-            // Many servers are set up not to show them, whatever the command. One that is seen shows that this one is not.
-            listing.mayHideDotNames = !listing.items.contains(where: \.isHidden)
-            return listing
+        return try await withControl { control throws(RemoteError) in try await contents(of: path, on: control) }
+    }
+
+    fileprivate func contents(of path: String, on control: any FTPControlling) async throws(RemoteError) -> RemoteListing {
+        var listing: RemoteListing
+        do throws(RemoteError) {
+            listing = try await self.listing(path, on: control)
+        } catch {
+            // Not there at all (`.notFound`), or there and refused (no read permission…): the server's words.
+            guard case .serverRefused = error else { throw error }
+            _ = try await stat(path, on: control)
+            throw error
         }
+        // Only links are looked into: entering a folder through one works, a link to a file (or nowhere) fails.
+        for index in listing.items.indices {
+            guard case .symlink = listing.items[index].kind else { continue }
+            let entered = Self.isPositive(try await control.command("CWD", listing.items[index].path))
+            listing.items[index].kind = .symlink(target: entered ? .directory : .file)
+        }
+        // Many servers are set up not to show them, whatever the command. One that is seen shows that this one is not.
+        listing.mayHideDotNames = !listing.items.contains(where: \.isHidden)
+        return listing
     }
 
     /// Replies that say the server does not know a command (or its option), rather than refusing it for this path.
@@ -229,7 +231,7 @@ final class FTPFileSystem: RemoteFileSystem {
 
     /// `MLST` when the server has it, with `SIZE` for a file whose size it does not tell; else `SIZE` + `MDTM` (a file),
     /// else `CWD` (a folder), else the entry in the parent's listing; `.notFound` when none of them finds it.
-    private func stat(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> RemoteItem {
+    fileprivate func stat(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> RemoteItem {
         let name = Self.name(path)
         if name == "/" { return RemoteItem(path: "/", name: "/", kind: .directory) }
         if await control.features.mlst {
@@ -262,9 +264,9 @@ final class FTPFileSystem: RemoteFileSystem {
         return item
     }
 
-    /// The reply 550 to a question by name also means that the answer is refused, and a listing may lack something. Only
-    /// both together are certain: 550 (or a server that knows no such question) and a listing of the folder that is
-    /// complete and does not have the name. If the folder cannot be listed, it may be missing itself.
+    /// Servers also answer 550 to a question by name when they refuse to tell, and a listing may lack something. Only both
+    /// together are certain: a 550 that does not speak of permission (or a server that knows no such question) and a listing
+    /// of the folder that is complete and does not have the name. If the folder cannot be listed, it may be missing itself.
     func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool {
         try Self.requireAbsolute(path)
         return try await withControl { control throws(RemoteError) in
@@ -288,11 +290,21 @@ final class FTPFileSystem: RemoteFileSystem {
     /// The server, asked for `path` by name, does not say that something is there, nor anything else that is unclear.
     private func isUnknown(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> Bool {
         if await control.features.mlst {
-            let code = try await control.command("MLST", path).code
-            guard Self.notUnderstood.contains(code) else { return code == 550 }
+            let reply = try await control.command("MLST", path)
+            guard Self.notUnderstood.contains(reply.code) else { return Self.mayMeanMissing(reply, path) }
         }
-        let code = try await control.command("SIZE", path).code
-        return code == 550 || Self.notUnderstood.contains(code)
+        let reply = try await control.command("SIZE", path)
+        return Self.mayMeanMissing(reply, path) || Self.notUnderstood.contains(reply.code)
+    }
+
+    /// A 550 that does not say that the answer is refused. Many servers repeat the path or the name, which may have one
+    /// of these words in it: that is left out, unless it is no more than (a part of) such a word.
+    private static func mayMeanMissing(_ reply: FTPReply, _ path: String) -> Bool {
+        guard reply.code == 550 else { return false }
+        let refusals = ["permission", "denied", "not allowed", "access"], name = Self.name(path).lowercased()
+        var text = reply.text.lowercased().replacingOccurrences(of: path.lowercased(), with: "")
+        if !refusals.contains(where: { $0.contains(name) }) { text = text.replacingOccurrences(of: name, with: "") }
+        return !refusals.contains { text.contains($0) }
     }
 
     /// Whether a folder with this listing certainly has nothing called `name`, in whatever letter case.
@@ -435,10 +447,12 @@ final class FTPFileSystem: RemoteFileSystem {
 
     func removeEmptyFolder(_ path: String) async throws(RemoteError) {
         try Self.requireAbsolute(path)
-        try await withControl { control throws(RemoteError) in
-            let reply = try await control.command("RMD", path)
-            guard Self.isPositive(reply) else { throw .serverRefused(action: .delete, path: path, reply: reply.text) }
-        }
+        try await withControl { control throws(RemoteError) in try await removeEmptyFolder(path, on: control) }
+    }
+
+    fileprivate func removeEmptyFolder(_ path: String, on control: any FTPControlling) async throws(RemoteError) {
+        let reply = try await control.command("RMD", path)
+        guard Self.isPositive(reply) else { throw .serverRefused(action: .delete, path: path, reply: reply.text) }
     }
 
     /// `MLST` says it; else the type letter in the parent's listing.
@@ -464,12 +478,19 @@ final class FTPFileSystem: RemoteFileSystem {
 
     func remove(_ path: String) async throws(RemoteError) {
         try Self.requireAbsolute(path)
-        try await withControl { control throws(RemoteError) in
-            let reply = try await control.command("DELE", path)
-            guard !Self.isPositive(reply) else { return }
-            if try await !exists(path, on: control) { throw .notFound(path: path) }
-            throw .serverRefused(action: .delete, path: path, reply: reply.text)
-        }
+        try await withControl { control throws(RemoteError) in try await remove(path, on: control) }
+    }
+
+    fileprivate func remove(_ path: String, on control: any FTPControlling) async throws(RemoteError) {
+        let reply = try await control.command("DELE", path)
+        guard !Self.isPositive(reply) else { return }
+        if try await !exists(path, on: control) { throw .notFound(path: path) }
+        throw .serverRefused(action: .delete, path: path, reply: reply.text)
+    }
+
+    func holding<T: Sendable>(
+        _ body: @escaping @Sendable (any RemoteHold) async throws(RemoteError) -> T) async throws(RemoteError) -> T {
+        try await withControl { control throws(RemoteError) in try await body(FTPHeldConnection(self, control)) }
     }
 
     /// `SITE CHMOD`; a server without it (`500`/`502`/`504`) says so in words.
@@ -494,21 +515,24 @@ final class FTPFileSystem: RemoteFileSystem {
     /// later calls answer without a connection.
     func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
         try Self.requireAbsolute(path)
+        guard FTPTime.formatMFMT(date) != nil, !learned.withLock({ $0.doesNotKnowMFMT }) else { return false }
+        return try await withControl { control throws(RemoteError) in try await setModified(path, date, on: control) }
+    }
+
+    fileprivate func setModified(_ path: String, _ date: Date, on control: any FTPControlling) async throws(RemoteError) -> Bool {
         guard let time = FTPTime.formatMFMT(date), !learned.withLock({ $0.doesNotKnowMFMT }) else { return false }
-        return try await withControl { control throws(RemoteError) in
-            guard await control.features.mfmt else {
-                learned.withLock { $0.doesNotKnowMFMT = true }
-                return false
-            }
-            let reply = try await control.command("MFMT", "\(time) \(path)")
-            switch reply.code {
-            // `202`: not implemented, though the reply is a positive one.
-            case 202, 500, 502, 504:
-                learned.withLock { $0.doesNotKnowMFMT = true }
-                return false
-            case 200..<300: return true
-            default: throw .serverRefused(action: .write, path: path, reply: reply.text)
-            }
+        guard await control.features.mfmt else {
+            learned.withLock { $0.doesNotKnowMFMT = true }
+            return false
+        }
+        let reply = try await control.command("MFMT", "\(time) \(path)")
+        switch reply.code {
+        // `202`: not implemented, though the reply is a positive one.
+        case 202, 500, 502, 504:
+            learned.withLock { $0.doesNotKnowMFMT = true }
+            return false
+        case 200..<300: return true
+        default: throw .serverRefused(action: .write, path: path, reply: reply.text)
         }
     }
 
@@ -553,10 +577,18 @@ final class FTPFileSystem: RemoteFileSystem {
         return try await openWrite(path, mode: mode, permissions: permissions, lease: pool.lease(priority: priority))
     }
 
+    func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?,
+                   after check: @escaping @Sendable (any RemoteLooks) async throws(RemoteError) -> Void) async throws(RemoteError) -> RemoteFileWriter {
+        try Self.requireAbsolute(path)
+        return try await openWrite(path, mode: mode, permissions: permissions, lease: pool.lease(priority: priority), after: check)
+    }
+
     /// Takes over `lease`, also when it fails.
     private func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?,
-                           lease: FTPLease) async throws(RemoteError) -> RemoteFileWriter {
+                           lease: FTPLease, after check: ((any RemoteLooks) async throws(RemoteError) -> Void)? = nil
+    ) async throws(RemoteError) -> RemoteFileWriter {
         do throws(RemoteError) {
+            if let check { try await check(FTPHeldConnection(self, lease.control)) }
             var creates = false
             do throws(RemoteError) {
                 let existing = try await stat(path, on: lease.control)
@@ -568,7 +600,7 @@ final class FTPFileSystem: RemoteFileSystem {
             // From `STOR` on the server may create or truncate the file: a later cancel is the writer's to report.
             if Task.isCancelled { throw .cancelled }
             let channel = try await lease.control.openData("STOR", path)
-            return FTPFileWriter(channel: channel, lease: lease, path: path, permissions: creates ? permissions : nil)
+            return FTPFileWriter(channel: channel, lease: lease, path: path, permissions: creates ? permissions : nil, setsDate: setsDate(path))
         } catch {
             await lease.release(broken: Self.breaksOpening(error))
             throw error
@@ -592,7 +624,7 @@ final class FTPFileSystem: RemoteFileSystem {
             guard bytes == offset else { throw .unexpectedSize(path) }
             if Task.isCancelled { throw .cancelled }
             let channel = try await lease.control.openData("APPE", path)
-            return FTPFileWriter(channel: channel, lease: lease, path: path, permissions: nil)
+            return FTPFileWriter(channel: channel, lease: lease, path: path, permissions: nil, setsDate: setsDate(path))
         } catch {
             await lease.release(broken: Self.breaksOpening(error))
             throw error
@@ -621,6 +653,10 @@ final class FTPFileSystem: RemoteFileSystem {
     }
 
     // MARK: Helpers
+
+    private func setsDate(_ path: String) -> FTPFileWriter.SettingDate {
+        { [self] date, control throws(RemoteError) in _ = try await setModified(path, date, on: control) }
+    }
 
     /// Runs `body` on a leased connection; a connection that dropped is not lent again.
     private func withControl<T: Sendable>(
@@ -666,5 +702,44 @@ final class FTPFileSystem: RemoteFileSystem {
         guard RemotePath.isAbsolute(path) else {
             throw .other(loc("The path “\(path)” is not absolute — the operation was not performed."))
         }
+    }
+}
+
+/// The file system over one connection that somebody has leased.
+private final class FTPHeldConnection: RemoteHold {
+    private let fs: FTPFileSystem
+    private let control: any FTPControlling
+
+    init(_ fs: FTPFileSystem, _ control: any FTPControlling) {
+        self.fs = fs
+        self.control = control
+    }
+
+    func contents(of path: String) async throws(RemoteError) -> RemoteListing {
+        try FTPFileSystem.requireAbsolute(path)
+        return try await fs.contents(of: path, on: control)
+    }
+
+    func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
+        try FTPFileSystem.requireAbsolute(path)
+        return try await fs.stat(path, on: control)
+    }
+
+    /// `stat` tells the size and date of the file behind a link.
+    func file(behind path: String) async throws(RemoteError) -> RemoteItem { try await stat(path) }
+
+    func remove(_ path: String) async throws(RemoteError) {
+        try FTPFileSystem.requireAbsolute(path)
+        try await fs.remove(path, on: control)
+    }
+
+    func removeEmptyFolder(_ path: String) async throws(RemoteError) {
+        try FTPFileSystem.requireAbsolute(path)
+        try await fs.removeEmptyFolder(path, on: control)
+    }
+
+    func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
+        try FTPFileSystem.requireAbsolute(path)
+        return try await fs.setModified(path, date, on: control)
     }
 }

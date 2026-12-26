@@ -210,3 +210,4 @@
 "Nothing was deleted, because not everything was transferred." = "Nothing was deleted, because not everything was transferred.";
 "It may still be in the other folder, so it was not deleted." = "It may still be in the other folder, so it was not deleted.";
 "Synchronizing “%@” to %@" = "Synchronizing “%@” to %@";
+"The file was not transferred. Compare the folders again." = "The file was not transferred. Compare the folders again.";

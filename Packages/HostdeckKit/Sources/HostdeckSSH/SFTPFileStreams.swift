@@ -284,13 +284,16 @@ actor SFTPFileWriter: RemoteFileWriter {
         }
     }
 
-    func close() async throws(RemoteError) {
+    func close() async throws(RemoteError) { try await close(date: nil) }
+    func close(dated date: Date) async throws(RemoteError) { try await close(date: date) }
+
+    private func close(date: Date?) async throws(RemoteError) {
         if let failure {
             _ = await finish(cause: nil)
             throw failure
         }
         if shutdown == nil, Task.isCancelled { throw await fail(.cancelled, cause: nil) }
-        if let error = await finish(cause: nil) {
+        if let error = await finish(cause: nil, date: date) {
             let mapped = failure ?? SFTPFileSystem.map(error, action: .write, path: path, user: user)
             failure = mapped
             throw mapped
@@ -306,7 +309,7 @@ actor SFTPFileWriter: RemoteFileWriter {
 
     /// Waits for every write in flight or queued, closes the handle and returns the lease (once;
     /// later calls wait for the first). Returns the first error of a write or of the close.
-    private func finish(cause: Error?) async -> Error? {
+    private func finish(cause: Error?, date: Date? = nil) async -> Error? {
         if let shutdown { return await shutdown.value }
         let pending = inFlight, file = file, lease = lease, flight = flight
         let confirmed = confirmed, path = path, user = user
@@ -325,6 +328,8 @@ actor SFTPFileWriter: RemoteFileWriter {
                 }
                 if first == nil { first = error }
             }
+            // A refusal changes nothing about the file.
+            if first == nil, let date { _ = try? await SFTPFileSystem.setModified(path, date, on: lease.client) }
             await lease.release(failure: cause ?? first)
             return first
         }
@@ -349,6 +354,18 @@ extension SFTPFileSystem {
     }
 
     public func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter {
+        try await openWrite(path, mode: mode, permissions: permissions, after: nil)
+    }
+
+    public func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?,
+                          after check: @escaping @Sendable (any RemoteLooks) async throws(RemoteError) -> Void) async throws(RemoteError) -> RemoteFileWriter {
+        try await openWrite(path, mode: mode, permissions: permissions, after: .some(check))
+    }
+
+    private typealias Precondition = @Sendable (any RemoteLooks) async throws(RemoteError) -> Void
+
+    private func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?,
+                           after precondition: Precondition?) async throws(RemoteError) -> RemoteFileWriter {
         try Self.requireAbsolute(path)
         var attributes = SFTPFileAttributes.none
         if let permissions { attributes.permissions = UInt32(permissions.mode) }
@@ -357,7 +374,7 @@ extension SFTPFileSystem {
             // O_EXCL: an existing file (or FIFO, or link) fails the open instead of being opened.
             do {
                 let (lease, file, _) = try await open(path, action: .write, flags: [.write, .create, .forceCreate],
-                                                      attributes: attributes, check: .none)
+                                                      attributes: attributes, check: .none, after: precondition)
                 return SFTPFileWriter(file: file, lease: lease, control: flight, path: path, user: user)
             } catch {
                 // SFTP v3 has no "already exists" status; OpenSSH answers a plain failure.
@@ -367,7 +384,7 @@ extension SFTPFileSystem {
         case .overwrite:
             // O_TRUNC on the existing inode keeps its permissions and owner.
             let (lease, file, _) = try await open(path, action: .write, flags: [.write, .create, .truncate],
-                                                  attributes: attributes, check: .regularIfExists)
+                                                  attributes: attributes, check: .regularIfExists, after: precondition)
             return SFTPFileWriter(file: file, lease: lease, control: flight, path: path, user: user)
         }
     }
@@ -395,13 +412,15 @@ extension SFTPFileSystem {
     /// are returned for the size.
     private func open(
         _ path: String, action: RemoteAction, flags: SFTPOpenFileFlags, attributes: SFTPFileAttributes,
-        check: OpenCheck
+        check: OpenCheck, after precondition: Precondition? = nil
     ) async throws(RemoteError) -> (SFTPLease, SFTPOpenFile, SFTPFileAttributes?) {
         let lease: SFTPLease
         do { lease = try await pool.lease() } catch {
             throw Self.map(error, action: action, path: path, user: user)
         }
         do {
+            // With the lease in hand: getting one may take a new SFTP session.
+            if let precondition { try await precondition(self) }
             var stat: SFTPFileAttributes?
             if check != .none {
                 do {

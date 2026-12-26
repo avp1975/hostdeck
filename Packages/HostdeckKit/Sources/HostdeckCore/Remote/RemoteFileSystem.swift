@@ -249,6 +249,9 @@ public protocol RemoteFileWriter: AnyObject, Sendable {
     var confirmedOffset: UInt64? { get async }
     /// Waits for every outstanding write to be confirmed, then closes the file.
     func close() async throws(RemoteError)
+    /// `close()`, and then the file gets this date, before the connection does anything for anybody else. A server that
+    /// does not set it is no error.
+    func close(dated date: Date) async throws(RemoteError)
 }
 
 /// What a server said is in a folder.
@@ -266,8 +269,29 @@ public struct RemoteListing: Sendable {
     }
 }
 
+/// What can be looked at on a server.
+public protocol RemoteLooks: AnyObject, Sendable {
+    /// What is in a folder, for those who conclude something from what is not there. A file system that can leave something
+    /// out of a listing says so here.
+    func contents(of path: String) async throws(RemoteError) -> RemoteListing
+    /// The item at `path`. Of a link to a file, a file system may tell neither size nor date.
+    func stat(_ path: String) async throws(RemoteError) -> RemoteItem
+    /// What a path leads to, through a link if it is one: size and date are those of the file there.
+    func file(behind path: String) async throws(RemoteError) -> RemoteItem
+}
+
+/// What `RemoteFileSystem.holding` lends: each call is made at once, without waiting for a connection.
+public protocol RemoteHold: RemoteLooks {
+    /// Removes one file or symlink (not a directory), e.g. a partial upload.
+    func remove(_ path: String) async throws(RemoteError)
+    /// Removes a folder with nothing in it; the server refuses any other.
+    func removeEmptyFolder(_ path: String) async throws(RemoteError)
+    /// Sets the date of a regular file, in whole seconds. false: the server has no way to do it.
+    func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool
+}
+
 /// The part of a file system that shows folders and makes them.
-public protocol RemoteFolders: AnyObject, Sendable {
+public protocol RemoteFolders: RemoteLooks {
     /// `openWrite(.createNew)` never writes over a file, even one that appears at that moment.
     /// true unless the file system says otherwise.
     var createsExclusively: Bool { get }
@@ -275,13 +299,6 @@ public protocol RemoteFolders: AnyObject, Sendable {
     /// file system says otherwise.
     var listsExactDates: Bool { get }
     func list(_ path: String) async throws(RemoteError) -> [RemoteItem]
-    /// `list`, for those who conclude something from what is not there. A file system that can leave something out of a
-    /// listing says so here.
-    func contents(of path: String) async throws(RemoteError) -> RemoteListing
-    /// The item at `path`. Of a link to a file, a file system may tell neither size nor date.
-    func stat(_ path: String) async throws(RemoteError) -> RemoteItem
-    /// What a path leads to, through a link if it is one: size and date are those of the file there.
-    func file(behind path: String) async throws(RemoteError) -> RemoteItem
     func mkdir(_ path: String) async throws(RemoteError)
 }
 
@@ -294,7 +311,7 @@ extension RemoteFolders {
 
 /// Every path argument is absolute; an implementation refuses other paths (it never resolves
 /// them against its own working directory).
-public protocol RemoteFileSystem: RemoteFolders {
+public protocol RemoteFileSystem: RemoteFolders, RemoteHold {
     var user: String { get }
     /// Many files can be open at once at no cost (their requests share one connection), so
     /// transfers open small files many at a time. false unless the file system says otherwise.
@@ -315,8 +332,6 @@ public protocol RemoteFileSystem: RemoteFolders {
     /// Directories are removed recursively; a symlink is removed as a link.
     func delete(_ item: RemoteItem) async throws(RemoteError)
     func chmod(_ path: String, _ p: Permissions) async throws(RemoteError)
-    /// Sets the date of a regular file, in whole seconds. false: the server has no way to do it.
-    func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool
     /// Opens a regular file (or a symlink to one) for reading; anything else is refused.
     func openRead(_ path: String) async throws(RemoteError) -> RemoteFileReader
     /// Reads from byte `offset`; `size` of the reader stays the size of the whole file. From its end
@@ -331,6 +346,15 @@ public protocol RemoteFileSystem: RemoteFolders {
     /// here; the returned writer throws `.cancelled` on its first `write`/`close`. Other errors
     /// (`.connectionLost` included) leave it unknown whether the server opened the file.
     func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?) async throws(RemoteError) -> RemoteFileWriter
+    /// The same, with a look first that decides whether the file may be opened: nothing is waited for between `check` and
+    /// the request to open the file, however long a connection was waited for before. What `check` throws is thrown, and
+    /// then the server was not asked. `check` gets by with what it is given: another connection may never come free.
+    func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?,
+                   after check: @escaping @Sendable (any RemoteLooks) async throws(RemoteError) -> Void) async throws(RemoteError) -> RemoteFileWriter
+    /// Does `body` with a connection that is held meanwhile, so that nothing is waited for between a look and what is
+    /// done because of it. `body` gets by with what it is given: another connection may never come free.
+    func holding<T: Sendable>(
+        _ body: @escaping @Sendable (any RemoteHold) async throws(RemoteError) -> T) async throws(RemoteError) -> T
     /// Opens an existing regular file without truncating it; the first `write` goes to `offset`.
     /// Throws when the file is missing or shorter than `offset`; a file system that can only append
     /// also when it is longer. Its permissions are kept. `.cancelled` is as for `openWrite` above.
@@ -346,10 +370,6 @@ public protocol RemoteFileSystem: RemoteFolders {
     /// room for doubt, which `stat` may take for `.notFound`. An error says nothing either way.
     /// `parent`: what is in the folder of `path`, if that was just listed; else it is listed when that is needed.
     func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool
-    /// Removes one file or symlink (not a directory), e.g. a partial upload.
-    func remove(_ path: String) async throws(RemoteError)
-    /// Removes a folder with nothing in it; the server refuses any other.
-    func removeEmptyFolder(_ path: String) async throws(RemoteError)
 }
 
 extension RemoteFileSystem {
@@ -358,6 +378,18 @@ extension RemoteFileSystem {
     public var listsExactDates: Bool { true }
     public var renameRefusesTaken: Bool { false }
     public var onlyAppends: Bool { false }
+    /// For a file system whose calls never wait for a connection. Any other has to implement it itself.
+    public func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?,
+                          after check: @escaping @Sendable (any RemoteLooks) async throws(RemoteError) -> Void) async throws(RemoteError) -> RemoteFileWriter {
+        try await check(self)
+        return try await openWrite(path, mode: mode, permissions: permissions)
+    }
+    /// As above.
+    public func holding<T: Sendable>(
+        _ body: @escaping @Sendable (any RemoteHold) async throws(RemoteError) -> T) async throws(RemoteError) -> T {
+        try await body(self)
+    }
+
     /// Never certain, unless the file system says otherwise.
     public func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool { false }
 

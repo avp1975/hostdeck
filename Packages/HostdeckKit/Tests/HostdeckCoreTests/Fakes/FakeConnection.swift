@@ -909,6 +909,12 @@ final class FakeFileSystem: RemoteFileSystem {
 
     /// Logs the call, waits the scripted delay and throws the scripted error.
     /// `delays: false` skips the delay (`.read`/`.write` delays apply per chunk instead).
+    private let paused = Mutex<[String: FirstResult<Void>]>([:])
+
+    /// The call, as it is logged, waits until `resume`.
+    func pause(_ call: String) { paused.withLock { $0[call] = FirstResult() } }
+    func resume(_ call: String) { paused.withLock { $0.removeValue(forKey: call) }?.resolve(()) }
+
     private func begin(_ op: Op, _ path: String, log: String? = nil, delays: Bool = true) async throws(RemoteError) {
         onCall?(self, log ?? Self.key(op, path))
         let (delay, error, stubborn, dead) = state.withLock { s in
@@ -917,6 +923,7 @@ final class FakeFileSystem: RemoteFileSystem {
             return (delays ? s.delays[Self.key(op, path)] : nil, once ?? s.errors[ExactText(Self.key(op, path))], s.ignoresCancellation,
                     s.disconnected)
         }
+        if let pause = paused.withLock({ $0[log ?? Self.key(op, path)] }) { await pause.value() }
         if dead { throw .connectionLost }
         try await waitIfFrozen()
         if stubborn, let delay {
@@ -1500,6 +1507,11 @@ final class FakeFileWriter: RemoteFileWriter {
         if fs.losesClosing(path) { state.withLock { $0.failure = .connectionLost } }
         markClosed()
         if let failure = state.withLock({ $0.failure }) { throw failure }
+    }
+
+    func close(dated date: Date) async throws(RemoteError) {
+        try await close()
+        _ = try? await fs.setModified(path, date)
     }
 
     private func markClosed() {

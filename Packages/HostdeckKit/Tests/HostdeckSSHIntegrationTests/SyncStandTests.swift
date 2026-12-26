@@ -40,11 +40,50 @@ import Testing
         }
     }
 
+    /// A look that wears the SFTP session out does not make the change after it wait for a new session.
+    @Test func whatIsHeldStaysOpen() async throws {
+        try await withFolder { connection, _, base, _ in
+            func lists(_ looks: any RemoteLooks) async throws(RemoteError) -> [String] { try await looks.contents(of: base).items.map(\.name) }
+            let first = connection.makeFileSystem(recycleAfter: 1)
+            let writer = try await first.openWrite("\(base)/f", mode: .createNew, permissions: nil) { held throws(RemoteError) in
+                _ = try await held.contents(of: base)
+            }
+            #expect(await first.pool.recycled == 0)
+            try await writer.write(Data("x".utf8))
+            try await writer.close(dated: Date(timeIntervalSince1970: 1_700_000_000))
+            #expect(await first.pool.recycled == 0)
+            #expect(try await first.stat("\(base)/f").modified == Date(timeIntervalSince1970: 1_700_000_000))
+            try await first.mkdir("\(base)/sub")
+            // What the look forbids does not happen.
+            for (name, mode) in [("f", WriteMode.overwrite), ("new", .createNew)] {
+                await #expect(throws: RemoteError.alreadyExists(path: name)) {
+                    _ = try await first.openWrite("\(base)/\(name)", mode: mode, permissions: nil) { _ throws(RemoteError) in
+                        throw .alreadyExists(path: name)
+                    }
+                }
+            }
+            #expect(try await first.stat("\(base)/f").size == 1)
+            #expect(try await lists(first).sorted() == ["f", "sub"])
+
+            let second = connection.makeFileSystem(recycleAfter: 1)
+            try await second.holding { held throws(RemoteError) in
+                _ = try await held.contents(of: base)
+                try await held.remove("\(base)/f")
+                try await held.removeEmptyFolder("\(base)/sub")
+            }
+            #expect(await second.pool.recycled == 0)
+            #expect(try await lists(second).isEmpty)
+            #expect(await second.pool.recycled == 1)
+        }
+    }
+
     /// Only a clear answer counts; a link that leads nowhere is there.
     @Test func whatIsMissing() async throws {
         try await withFolder { connection, fs, base, _ in
-            _ = try await connection.client.executeCommand("cd \(base) && mkdir sub && touch file && ln -s nowhere broken && mkdir -m 0 shut")
-            for (name, expected) in [("nothing", true), ("sub/nothing", true), ("no/folder", true), ("file", false), ("sub", false), ("broken", false)] {
+            _ = try await connection.client.executeCommand("cd \(base) && mkdir sub && touch file && ln -s nowhere broken && ln -s gone/x far && mkdir -m 0 shut")
+            for (name, expected) in [("nothing", true), ("sub/nothing", true), ("no/folder", true), ("file", false), ("sub", false), ("broken", false),
+                                     // The folder that the link leads into is missing, too.
+                                     ("far", false), ("far/x", false)] {
                 #expect(try await fs.isMissing("\(base)/\(name)", parent: nil) == expected, "\(name)")
             }
             #expect(try await !fs.isMissing("\(base)/x", parent: RemoteListing(items: [RemoteItem(path: "\(base)/x", name: "x", kind: .file)])))

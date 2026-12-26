@@ -140,7 +140,9 @@ final class FTPNothingToRead: RemoteFileReader {
 actor FTPFileWriter: RemoteFileWriter {
     /// FTP confirms an upload only as a whole, at its end.
     nonisolated var confirmedOffset: UInt64? { nil }
+    typealias SettingDate = @Sendable (Date, any FTPControlling) async throws(RemoteError) -> Void
 
+    private let setsDate: SettingDate
     private let channel: FTPDataChannel
     private let lease: FTPLease
     private let path: String
@@ -151,7 +153,8 @@ actor FTPFileWriter: RemoteFileWriter {
     private var writing = false
     private var released = false
 
-    init(channel: FTPDataChannel, lease: FTPLease, path: String, permissions: Permissions?) {
+    init(channel: FTPDataChannel, lease: FTPLease, path: String, permissions: Permissions?, setsDate: @escaping SettingDate) {
+        self.setsDate = setsDate
         self.channel = channel
         self.lease = lease
         self.path = path
@@ -184,7 +187,10 @@ actor FTPFileWriter: RemoteFileWriter {
         }
     }
 
-    func close() async throws(RemoteError) {
+    func close() async throws(RemoteError) { try await close(date: nil) }
+    func close(dated date: Date) async throws(RemoteError) { try await close(date: date) }
+
+    private func close(date: Date?) async throws(RemoteError) {
         if let failure { throw failure }
         guard !closed else { return }
         if Task.isCancelled { throw await fail(.cancelled) }
@@ -209,7 +215,16 @@ actor FTPFileWriter: RemoteFileWriter {
         if let permissions {
             _ = try? await FTPFileSystem.siteChmod(path, permissions, on: lease.control)
         }
-        await release(broken: false)
+        var isBroken = false
+        if let date {
+            do throws(RemoteError) {
+                try await setsDate(date, lease.control)
+            } catch {
+                // The file is complete all the same.
+                isBroken = error == .connectionLost || error == .timeout
+            }
+        }
+        await release(broken: isBroken)
     }
 
     /// The final reply of a transfer that was cut short, as an error; nil when none came. A server that takes the file

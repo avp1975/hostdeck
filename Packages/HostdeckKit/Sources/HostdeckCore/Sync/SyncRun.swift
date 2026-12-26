@@ -5,7 +5,7 @@ import Synchronization
 struct SyncTransfer: Sendable {
     let run: SyncRun
     let entry: SyncEntry
-    /// Another file that is added has the same name except for letter case.
+    /// Another file that is transferred has the same name except for letter case.
     let hasSimilar: Bool
 
     /// What it replaces, as it was compared; nil for a new file.
@@ -19,10 +19,16 @@ struct SyncTransfer: Sendable {
         }
     }
 
+    /// Looks at the folder, together with others that need the same look, before a connection is held for the file.
+    func prepare(_ fs: RemoteFileSystem, _ number: Int) async throws(RemoteError) {
+        try await run.prepare(entry, SyncRun.Connection(fs: fs, number: number))
+    }
+
     /// Right before the server is asked to open the file: throws `.alreadyExists` when what is there is not what was
-    /// compared.
-    func look(_ fs: RemoteFileSystem, _ number: Int) async throws(RemoteError) {
-        guard try await run.mayBeWritten(entry, SyncRun.Connection(fs: fs, number: number)) else {
+    /// compared. `held`: the connection that the file is opened over.
+    func look(_ held: any RemoteLooks, _ number: Int) async throws(RemoteError) {
+        guard try await run.mayBeWritten(entry, SyncRun.Connection(fs: held, number: number, isHeld: true),
+                                         hasSimilar: hasSimilar) else {
             throw .alreadyExists(path: run.path(entry.destination))
         }
     }
@@ -44,18 +50,24 @@ struct SyncTransfer: Sendable {
 /// What a job does of a comparison, and the looks it takes at both folders right before it changes anything: a file that
 /// is not the one that was compared is neither written over nor deleted.
 ///
-/// A folder is listed again when the last look at it is older than `freshness` or came over an earlier connection. A
-/// path counts only while each folder in it is a real one: a link that has taken its place leads somewhere else.
+/// A folder is listed again when the last look at it is older than `freshness`, came over an earlier connection, or when
+/// another upload of the app has begun or ended there since. The look that counts is taken with the connection in hand that
+/// the change is made over, because waiting for one may take any time. A path counts only while each folder in it is a
+/// real one: a link that has taken its place leads somewhere else.
 final class SyncRun: Sendable {
     static var changedMessage: String { loc("Changed after the comparison, so it was left as it is.") }
     static var maybeElsewhereMessage: String { loc("It may still be in the other folder, so it was not deleted.") }
     static var nothingDeletedMessage: String { loc("Nothing was deleted, because not everything was transferred.") }
+    static var notTransferredMessage: String { loc("The file was not transferred. Compare the folders again.") }
 
     static let freshness: Duration = .seconds(10)
 
     struct Connection: Sendable {
-        var fs: RemoteFileSystem
+        var fs: any RemoteLooks
         var number: Int
+        /// It is held for a change that follows, so nobody else's call may be waited for: that call may need this very
+        /// connection.
+        var isHeld = false
     }
 
     enum Deletion: Sendable { case deleted, changed, maybeElsewhere }
@@ -69,7 +81,9 @@ final class SyncRun: Sendable {
     private let since: Int
     private let localPaths: LocalPathRegistry
     private let link: TransferLink
-    private let isUploading: @Sendable (String) -> Bool
+    private let uploads: UploadPaths.Watch
+    /// How many uploads of the app write to a path of the server.
+    private let uploadCount: @Sendable (String) -> Int
     private let trash: @Sendable (URL) throws -> Void
 
     private struct Look: Sendable {
@@ -101,11 +115,11 @@ final class SyncRun: Sendable {
 
     private struct State {
         /// Listings of the server's folders, by path, from the moment they are asked for.
-        var looks: [ExactText: (at: ContinuousClock.Instant, connection: Int, answer: Answer)] = [:]
+        var looks: [ExactText: (at: ContinuousClock.Instant, connection: Int, uploads: Int, answer: Answer)] = [:]
         /// Folders of the server that this job has made.
         var made: [ExactText: ContinuousClock.Instant] = [:]
         /// Folders that the server, when it is the source, does not have.
-        var missing: [ExactText: (at: ContinuousClock.Instant, connection: Int)] = [:]
+        var missing: [ExactText: (at: ContinuousClock.Instant, connection: Int, uploads: Int)] = [:]
         /// The names in folders of the Mac, folded.
         var names: [String: (at: ContinuousClock.Instant, names: Set<String>)] = [:]
     }
@@ -114,7 +128,7 @@ final class SyncRun: Sendable {
 
     /// nil when `comparison` is not one of these two folders.
     init?(_ comparison: FolderComparison, chosen: Set<SyncEntry.ID>, mac: URL, server: String, local: LocalFileSystem,
-          localPaths: LocalPathRegistry, link: TransferLink, isUploading: @escaping @Sendable (String) -> Bool,
+          localPaths: LocalPathRegistry, link: TransferLink, uploads: UploadPaths.Watch, uploadCount: @escaping @Sendable (String) -> Int,
           trash: @escaping @Sendable (URL) throws -> Void) {
         guard let origin = comparison.origin, ExactText(origin.server) == ExactText(server),
               ExactText(Self.text(origin.mac)) == ExactText(Self.text(mac)) else { return nil }
@@ -129,7 +143,8 @@ final class SyncRun: Sendable {
         self.local = local
         self.localPaths = localPaths
         self.link = link
-        self.isUploading = isUploading
+        self.uploads = uploads
+        self.uploadCount = uploadCount
         self.trash = trash
     }
 
@@ -156,7 +171,7 @@ final class SyncRun: Sendable {
         var plan = TransferPlan(), folders: Set<ExactText> = []
         var similar: [String: Int] = [:]
         func key(_ entry: SyncEntry) -> String { LocalPathRegistry.fold(entry.destination.joined(separator: "/")) }
-        for entry in transfers where entry.action == .add && !entry.isFolder { similar[key(entry), default: 0] += 1 }
+        for entry in transfers where !entry.isFolder { similar[key(entry), default: 0] += 1 }
         for entry in transfers {
             if entry.action == .add {
                 for depth in 1..<(entry.destination.count + (entry.isFolder ? 1 : 0)) {
@@ -185,7 +200,7 @@ final class SyncRun: Sendable {
         switch direction {
         case .toServer:
             try await link.repeating(since: since) { [self] fs, number async throws(RemoteError) in
-                try await makeFolder(relative, Connection(fs: fs, number: number))
+                try await makeFolder(relative, fs, Connection(fs: fs, number: number))
             }
         case .toMac:
             do {
@@ -196,7 +211,7 @@ final class SyncRun: Sendable {
         }
     }
 
-    private func makeFolder(_ relative: [String], _ connection: Connection) async throws(RemoteError) {
+    private func makeFolder(_ relative: [String], _ fs: RemoteFileSystem, _ connection: Connection) async throws(RemoteError) {
         let changed = RemoteError.other(Self.changedMessage)
         let parent = Array(relative.dropLast()), path = path(relative)
         guard let name = relative.last, let look = try await folder(parent, connection) else { throw changed }
@@ -211,17 +226,17 @@ final class SyncRun: Sendable {
         }
         var isNew = true
         do throws(RemoteError) {
-            try await connection.fs.mkdir(path)
+            try await fs.mkdir(path)
         } catch .alreadyExists {
             guard try await connection.fs.stat(path).kind == .directory else { throw changed }
             isNew = false
         }
-        let now = link.timing.now()
+        let now = link.timing.now(), count = uploads.changes(in: path)
         let empty = Answer()
         empty.resolve(.success(Look(RemoteListing(items: []), at: now, connection: connection.number)))
         state.withLock { s in
             s.made[ExactText(path)] = now
-            s.looks[ExactText(path)] = isNew ? (now, connection.number, empty) : nil
+            s.looks[ExactText(path)] = isNew ? (now, connection.number, count, empty) : nil
         }
     }
 
@@ -245,14 +260,26 @@ final class SyncRun: Sendable {
         }
     }
 
-    /// Whether what is at the place of `entry` on the server is still what was compared.
-    func mayBeWritten(_ entry: SyncEntry, _ connection: Connection) async throws(RemoteError) -> Bool {
+    /// Whether what is at the place of `entry` on the server is still what was compared, and no other upload of
+    /// the app is about to change it. That of `entry` itself has claimed the path already.
+    /// `hasSimilar`: the look must show an earlier file of this job, too.
+    func mayBeWritten(_ entry: SyncEntry, _ connection: Connection, hasSimilar: Bool) async throws(RemoteError) -> Bool {
         guard let name = entry.destination.last,
-              let folder = try await folder(Array(entry.destination.dropLast()), connection) else { return false }
-        guard entry.action == .add else { return try await isAsCompared(entry, folder, connection) }
-        guard folder[name].isEmpty else { return false }
-        guard folder.mayLack(name) || folder.hasSimilar(name) else { return true }
-        return try await isFree(path(entry.destination), connection)
+              let folder = try await folder(Array(entry.destination.dropLast()), connection, anew: hasSimilar) else { return false }
+        let path = path(entry.destination)
+        if entry.action != .add {
+            guard try await isAsCompared(entry, folder, connection) else { return false }
+        } else {
+            guard folder[name].isEmpty else { return false }
+            if folder.mayLack(name) || folder.hasSimilar(name) {
+                guard try await isFree(path, connection) else { return false }
+            }
+        }
+        return uploadCount(path) <= 1
+    }
+
+    func prepare(_ entry: SyncEntry, _ connection: Connection) async throws(RemoteError) {
+        _ = try await folder(Array(entry.destination.dropLast()), connection)
     }
 
     func mayBePlaced(_ entry: SyncEntry) -> Bool {
@@ -296,20 +323,34 @@ final class SyncRun: Sendable {
         }
     }
 
-    /// Several files that need the same listing wait for one.
+    /// Several files that need the same listing wait for one, unless they hold a connection.
     private func look(_ path: String, _ connection: Connection, anew: Bool) async throws(RemoteError) -> Look {
-        let key = ExactText(path), now = link.timing.now()
-        let (answer, isMine) = state.withLock { s -> (Answer, Bool) in
-            if !anew, let known = s.looks[key], known.connection == connection.number, known.at.duration(to: now) <= Self.freshness {
-                return (known.answer, false)
+        while true {
+            let key = ExactText(path), now = link.timing.now(), count = uploads.changes(in: path)
+            let (answer, isMine) = state.withLock { s -> (Answer, Bool) in
+                if !anew, let known = s.looks[key], known.connection == connection.number, known.uploads == count,
+                   known.at.duration(to: now) <= Self.freshness, !connection.isHeld || known.answer.current != nil {
+                    return (known.answer, false)
+                }
+                // Those of large trees would add up.
+                if s.looks.count >= 256 { s.looks = s.looks.filter { $0.value.at.duration(to: now) <= Self.freshness } }
+                let new = Answer()
+                s.looks[key] = (now, connection.number, count, new)
+                return (new, true)
             }
-            // Those of large trees would add up.
-            if s.looks.count >= 256 { s.looks = s.looks.filter { $0.value.at.duration(to: now) <= Self.freshness } }
-            let new = Answer()
-            s.looks[key] = (now, connection.number, new)
-            return (new, true)
+            guard !isMine else { return try await ask(path, connection, at: now, answer) }
+            switch await answer.value() {
+            case .success(let look): return look
+            case .failure(let error):
+                // Whoever asked was stopped, which says nothing about this file.
+                guard error == .cancelled, !Task.isCancelled else { throw error }
+            }
         }
-        guard isMine else { return try await answer.value().get() }
+    }
+
+    private func ask(_ path: String, _ connection: Connection, at now: ContinuousClock.Instant,
+                     _ answer: Answer) async throws(RemoteError) -> Look {
+        let key = ExactText(path)
         do throws(RemoteError) {
             let look = Look(try await connection.fs.contents(of: path), at: now, connection: connection.number)
             answer.resolve(.success(look))
@@ -369,20 +410,24 @@ final class SyncRun: Sendable {
 
     /// false only when it is certain that the source does not have `relative`: a listing may have been cut short, a disk
     /// may have been ejected. Then nothing is deleted for its sake.
-    private func sourceMayHave(_ relative: [String], _ connection: Connection) async throws(RemoteError) -> Bool {
+    private func sourceMayHave(_ relative: [String], _ fs: RemoteFileSystem, _ connection: Connection) async throws(RemoteError) -> Bool {
         for depth in relative.indices {
             let at = Array(relative.prefix(depth)), name = relative[depth], path = path(at + [name])
             let isLast = depth == relative.count - 1
-            if let missing = state.withLock({ $0.missing[ExactText(path)] }), missing.connection == connection.number, isFresh(missing.at) {
+            let count = uploads.changes(below: path)
+            if let missing = state.withLock({ $0.missing[ExactText(path)] }), missing.connection == connection.number,
+               missing.uploads == count, isFresh(missing.at) {
                 return false
             }
             guard let look = try await folder(at, connection), depth > 0 || !look.listing.items.isEmpty else { return true }
             let found = look[name]
             if found.count == 1, found[0].kind == .directory, !isLast { continue }
             guard !look.hasSimilar(name), !look.mayLack(name),
-                  try await connection.fs.isMissing(path, parent: look.listing) else { return true }
+                  try await fs.isMissing(path, parent: look.listing) else { return true }
+            // The answer had to wait for a connection, and the listing is old by now.
+            if !isFresh(look.at) { return try await !fs.isMissing(path, parent: nil) }
             // Everything in a missing folder is missing.
-            if !isLast { state.withLock { $0.missing[ExactText(path)] = (look.at, look.connection) } }
+            if !isLast { state.withLock { $0.missing[ExactText(path)] = (look.at, look.connection, count) } }
             return false
         }
         return true
@@ -426,7 +471,10 @@ final class SyncRun: Sendable {
         case .toServer:
             let asked = Asked()
             return try await link.repeating(since: since) { [self] fs, number async throws(RemoteError) in
-                try await deleteOnServer(entry, Connection(fs: fs, number: number), asked)
+                try await prepare(entry, Connection(fs: fs, number: number))
+                return try await fs.holding { [self] held throws(RemoteError) in
+                    try await deleteOnServer(entry, held, Connection(fs: held, number: number, isHeld: true), asked)
+                }
             }
         case .toMac:
             guard try await !serverMayHave(entry.relative) else { return .maybeElsewhere }
@@ -449,18 +497,18 @@ final class SyncRun: Sendable {
         func set() { state.withLock { $0 = true } }
     }
 
-    private func deleteOnServer(_ entry: SyncEntry, _ connection: Connection, _ asked: Asked) async throws(RemoteError) -> Deletion {
+    private func deleteOnServer(_ entry: SyncEntry, _ held: any RemoteHold, _ connection: Connection, _ asked: Asked) async throws(RemoteError) -> Deletion {
         guard entry.listed?.kind == .file, let name = entry.destination.last,
               let folder = try await folder(Array(entry.destination.dropLast()), connection) else { return .changed }
         if asked.isSet, folder[name].isEmpty { return .deleted }
         let path = path(entry.destination)
-        guard try await isAsCompared(entry, folder, connection), !isUploading(path) else { return .changed }
+        guard try await isAsCompared(entry, folder, connection), uploadCount(path) == 0 else { return .changed }
         guard !sourceOnMacMayHave(entry.relative) else { return .maybeElsewhere }
         if Task.isCancelled { throw .cancelled }
         let wasAsked = asked.isSet
         asked.set()
         do throws(RemoteError) {
-            try await Self.uninterrupted { () async throws(RemoteError) in try await connection.fs.remove(path) }
+            try await Self.uninterrupted { () async throws(RemoteError) in try await held.remove(path) }
             return .deleted
         } catch .notFound {
             return wasAsked ? .deleted : .changed
@@ -477,7 +525,7 @@ final class SyncRun: Sendable {
     private func serverMayHave(_ relative: [String]) async throws(RemoteError) -> Bool {
         do throws(RemoteError) {
             return try await link.repeating(since: since) { [self] fs, number async throws(RemoteError) in
-                try await sourceMayHave(relative, Connection(fs: fs, number: number))
+                try await sourceMayHave(relative, fs, Connection(fs: fs, number: number))
             }
         } catch {
             if error == .cancelled || error == .connectionLost { throw error }
@@ -506,12 +554,14 @@ final class SyncRun: Sendable {
             switch direction {
             case .toServer:
                 try await link.repeating(since: since) { [self] fs, number async throws(RemoteError) in
-                    let connection = Connection(fs: fs, number: number)
-                    guard let look = try await folder(destination, connection, anew: true), look.listing.items.isEmpty,
-                          !look.listing.isIncomplete, !sourceOnMacMayHave(relative) else { return }
-                    if Task.isCancelled { throw .cancelled }
-                    let path = path(destination)
-                    try await Self.uninterrupted { () async throws(RemoteError) in try await fs.removeEmptyFolder(path) }
+                    try await fs.holding { [self] held throws(RemoteError) in
+                        let connection = Connection(fs: held, number: number, isHeld: true)
+                        guard let look = try await folder(destination, connection, anew: true), look.listing.items.isEmpty,
+                              !look.listing.isIncomplete, !sourceOnMacMayHave(relative) else { return }
+                        if Task.isCancelled { throw .cancelled }
+                        let path = path(destination)
+                        try await Self.uninterrupted { () async throws(RemoteError) in try await held.removeEmptyFolder(path) }
+                    }
                 }
             case .toMac:
                 guard try await !serverMayHave(relative), areFoldersOnMac(destination) else { return }

@@ -9,6 +9,8 @@ extension FileTransfer {
         var written: UInt64 = 0
         /// The server's file as it was before it was first opened; nil: not known, or a small one.
         var original: RemoteItem?
+        /// Of a file of a comparison: its date before it was opened, which may be a later one than was compared.
+        var date: Date?
         var size: UInt64?
         /// The end differs from the beginning in its connection: the file is looked at once more when it is complete.
         var wentOn = false
@@ -91,7 +93,7 @@ extension FileTransfer {
         }
         guard let temporary = state.temporary else { return }
         // After a start over the file is not the one that was listed.
-        let date = state.original?.modified ?? (state.startedOver ? nil : modified)
+        let date = settled != nil ? state.date : state.original?.modified ?? (state.startedOver ? nil : modified)
         if let date { try? local.setModificationDate(date, for: temporary) }
         do {
             try putInPlace(temporary, url)
@@ -244,10 +246,22 @@ extension FileTransfer {
                 if case .remote(let reason) = error, Self.isFinal(reason) { throw error }
             }
         }
+        if settled != nil { state.date = try await dateOfSource(state.original, calls) }
         do throws(RemoteError) {
             return try await opened(calls, &holdsSlot) { [source] fs throws(RemoteError) in try await fs.openRead(source) }
         } catch {
             throw .remote(error)
+        }
+    }
+
+    /// nil: the server does not tell. The file then has the date of its download and counts as the newer one.
+    private func dateOfSource(_ item: RemoteItem?, _ calls: TransferCalls) async throws(Failure) -> Date? {
+        if let item, item.kind == .file { return item.modified }
+        do throws(Failure) {
+            return try await remote(calls) { [source] fs throws(RemoteError) in try await fs.file(behind: source) }.modified
+        } catch {
+            if case .remote(let reason) = error, Self.isFinal(reason) { throw error }
+            return nil
         }
     }
 

@@ -41,6 +41,10 @@ final class StoringFTPServer: Sendable {
 
     private struct State {
         var files: [String: Data]
+        var dates: [String: Date] = [:]
+        /// Files whose uploads are not confirmed yet.
+        var held: Set<String> = []
+        var onCommand: (@Sendable (String) -> Void)?
         var folders: Set<String>
         var cuts: [Cut]
         var received: [String] = []
@@ -49,11 +53,14 @@ final class StoringFTPServer: Sendable {
 
     private let state: Mutex<State>
     private let refusals: Refusals
+    /// The server tells dates and sets them.
+    private let hasDates: Bool
     private let listener: Int32
     let port: Int
 
-    init(files: [String: Data], folders: Set<String>, cuts: [Cut], refusals: Refusals = Refusals()) throws {
+    init(files: [String: Data], folders: Set<String>, cuts: [Cut] = [], refusals: Refusals = Refusals(), hasDates: Bool = false) throws {
         self.refusals = refusals
+        self.hasDates = hasDates
         (listener, port) = try Self.listen()
         state = Mutex(State(files: files, folders: folders, cuts: cuts))
         Thread.detachNewThread { [self] in
@@ -65,6 +72,24 @@ final class StoringFTPServer: Sendable {
             close(listener)
         }
     }
+
+    /// Somebody else saves the file.
+    func put(_ path: String, _ text: String, at date: Date) {
+        state.withLock {
+            $0.files[path] = Data(text.utf8)
+            $0.dates[path] = date
+        }
+    }
+
+    func text(_ path: String) -> String? { files[path].map { String(decoding: $0, as: UTF8.self) } }
+    func date(_ path: String) -> Date? { state.withLock { $0.dates[path] } }
+
+    /// Uploads of `path` are stored but not confirmed until `release`.
+    func hold(_ path: String) { state.withLock { _ = $0.held.insert(path) } }
+    func release(_ path: String) { state.withLock { _ = $0.held.remove(path) } }
+
+    /// Called with every command before it is answered.
+    func onCommand(_ body: @escaping @Sendable (String) -> Void) { state.withLock { $0.onCommand = body } }
 
     func stop() { state.withLock { $0.isStopped = true } }
 
@@ -90,11 +115,15 @@ final class StoringFTPServer: Sendable {
                 pending = Data(pending[(end + 1)...])
                 let verb = String(line.prefix { $0 != " " }), argument = String(line.dropFirst(verb.count + 1))
                 if let most = refusals.commandsAfterStores, count("STOR") >= most { return }
-                state.withLock { $0.received.append(line) }
+                let onCommand = state.withLock { s in
+                    s.received.append(line)
+                    return s.onCommand
+                }
+                onCommand?(line)
                 switch verb {
                 case "USER": say("331 Password")
                 case "PASS": say("230 Logged in")
-                case "FEAT": say("211-Features:\r\n EPSV\r\n MLST type*;size*;\r\n REST STREAM\r\n211 End")
+                case "FEAT": say("211-Features:\r\n EPSV\r\n MLST type*;size*;\r\n REST STREAM\r\n\(hasDates ? " MFMT\r\n" : "")211 End")
                 case "TYPE", "NOOP", "OPTS", "SITE": say("200 OK")
                 case "ABOR": say("226 Nothing to abort")
                 case "PWD": say("257 \"\(current)\" is the current directory")
@@ -109,6 +138,14 @@ final class StoringFTPServer: Sendable {
                     say("350 Go on")
                 case "DELE" where refusals.deleting, "RETR" where refusals.reading: say("550 Not allowed")
                 case "DELE": say(state.withLock { $0.files.removeValue(forKey: argument) } == nil ? "550 No such file" : "250 OK")
+                case "MFMT" where hasDates:
+                    let path = String(argument.drop { $0 != " " }.dropFirst())
+                    guard files[path] != nil, let date = Self.dates.date(from: String(argument.prefix { $0 != " " })) else {
+                        say("550 No such file")
+                        continue
+                    }
+                    state.withLock { $0.dates[path] = date }
+                    say("213 OK")
                 case "RNFR":
                     renamed = argument
                     say("350 And now?")
@@ -147,8 +184,17 @@ final class StoringFTPServer: Sendable {
     private func facts(_ path: String) -> String? {
         if isFolder(path) { return "type=dir;" }
         guard files[path] != nil else { return nil }
-        return "type=file;" + (size(path).map { "size=\($0);" } ?? "")
+        let modified = hasDates ? date(path).map { "modify=\(Self.dates.string(from: $0));" } : nil
+        return "type=file;" + (size(path).map { "size=\($0);" } ?? "") + (modified ?? "")
     }
+
+    private static let dates: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyyMMddHHmmss"
+        return format
+    }()
 
     private func size(_ path: String) -> Int? {
         if let said = refusals.sizes[path] { return said }
@@ -192,7 +238,9 @@ final class StoringFTPServer: Sendable {
             setsockopt(data, SOL_SOCKET, SO_LINGER, &option, socklen_t(MemoryLayout<linger>.size))
         }
         close(data)
+        if verb == "STOR" || verb == "APPE" { state.withLock { $0.dates[path] = Date() } }
         if let change = cut?.change { state.withLock { $0.files[path] = change($0.files[path] ?? Data()) } }
+        while state.withLock({ $0.held.contains(path) && !$0.isStopped }) { usleep(2000) }
         say(cut?.reply ?? "226 Done")
     }
 

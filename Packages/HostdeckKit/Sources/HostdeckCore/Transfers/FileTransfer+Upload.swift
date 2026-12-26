@@ -38,6 +38,8 @@ extension FileTransfer {
         var writer: ClosingWriter?
         /// Why the file starts over; said once the server let it happen.
         var notice: String?
+        /// The file when it was last looked at after an interruption.
+        var seen: RemoteItem?
         /// The last connection used.
         var calls: TransferCalls?
     }
@@ -81,9 +83,10 @@ extension FileTransfer {
     ) async throws(Failure) {
         var start = state.asked ? try await startAfterInterruption(path, calls, &state, &attempts, &holdsSlot)
             : try await startFirst(path, calls, &state)
-        var lookedAgain = 0
+        var lookedAgain = 0, wasComplete = false
         while true {
             if case .complete = start {
+                wasComplete = true
                 move(&transferred, to: state.source?.size ?? transferred)
                 break
             }
@@ -166,9 +169,23 @@ extension FileTransfer {
                 try await fs.chmod(path, Permissions(mode: permissions & 0o777))
             }
         }
-        // That of the file that was sent. Without it the copy counts as newer, which is no difference.
-        if settled != nil, let date = state.source?.modified {
-            _ = try? await remote(calls) { fs throws(RemoteError) in try await fs.setModified(path, date) }
+        if wasComplete { await setDateAfterwards(path, calls, state) }
+    }
+
+    /// Of a file of a comparison: that of the Mac file that was sent. Without it the copy counts as newer, which is no
+    /// difference.
+    private func dateToSet(_ state: UploadState) -> Date? { settled == nil ? nil : state.source?.modified }
+
+    /// The file was complete, but its writer could not set the date any more. Only while the file is the one that was
+    /// found to be complete.
+    private func setDateAfterwards(_ path: String, _ calls: TransferCalls, _ state: UploadState) async {
+        guard let date = dateToSet(state), let seen = state.seen, seen.modified != nil else { return }
+        _ = try? await remote(calls) { fs throws(RemoteError) in
+            try await fs.holding { held throws(RemoteError) in
+                let now = try await held.file(behind: path)
+                guard now.size == seen.size, now.modified == seen.modified else { return }
+                _ = try await held.setModified(path, date)
+            }
         }
     }
 
@@ -187,12 +204,13 @@ extension FileTransfer {
         let gate = OpeningGate(isOpen: check == nil), number = calls.number
         do throws(RemoteError) {
             let writer = try await opened(calls, &holdsSlot) { fs throws(RemoteError) in
-                if let check {
-                    gate.close()
-                    try await check.look(fs, number)
+                guard let check else { return try await fs.openWrite(path, mode: mode, permissions: permissions) }
+                gate.close()
+                try await check.prepare(fs, number)
+                return try await fs.openWrite(path, mode: mode, permissions: permissions) { held throws(RemoteError) in
+                    try await check.look(held, number)
                     guard gate.open() else { throw .cancelled }
                 }
-                return try await fs.openWrite(path, mode: mode, permissions: permissions)
             }
             state.opened = true
             state.sent = SentRecord()
@@ -253,7 +271,10 @@ extension FileTransfer {
             if calls.fs.onlyAppends { attempts.handOver() }
         }
         // Only now is every byte written.
-        try await remote(calls) { _ throws(RemoteError) in try await writer.close() }
+        let date = dateToSet(state)
+        try await remote(calls) { _ throws(RemoteError) in
+            if let date { try await writer.close(dated: date) } else { try await writer.close() }
+        }
     }
 
     // MARK: Going on
@@ -326,6 +347,7 @@ extension FileTransfer {
         if Task.isCancelled { throw .remote(.cancelled) }
         if let confirmed { attempts.reach(confirmed) }
         guard let found = try await target(path, state, calls) else { return startAsNew(&state) }
+        state.seen = found
         guard var size = partSize(found, state, confirmed: confirmed) else { throw .targetChanged }
         noteEmptied(size, &state)
 
@@ -347,6 +369,7 @@ extension FileTransfer {
                 throw .remote(error)
             }
             guard let again = try await target(path, state, calls) else { return startAsNew(&state) }
+            state.seen = again
             guard let next = partSize(again, state, confirmed: confirmed) else { throw .targetChanged }
             if next == size { break }
             // Nothing was sent to a file that was never opened: it is not this upload that makes it longer.

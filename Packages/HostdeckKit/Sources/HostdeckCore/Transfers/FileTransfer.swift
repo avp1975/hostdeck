@@ -63,16 +63,21 @@ struct FileTransfer: Sendable {
         var planned = Int64(clamping: plannedSize)
         var transferred: UInt64 = 0
         defer { progress.fileEnded(id, planned: planned, transferred: Int64(clamping: transferred)) }
-        let result: Result
+        var result: Result
         switch target {
         case .remote(let path):
-            let claim = await uploadPaths.hold(path, on: server)
+            let claim = await uploadPaths.hold(path, on: server, for: job.id)
             let left: Leftover?
             (result, left) = await upload(to: path, claim, planned: &planned, transferred: &transferred, holdsSlot: &holdsSlot)
             // Only now: a file that is being uploaded is never removed.
             if uploadPaths.release(claim, leaving: left != nil), let left { await leave(left.file, left.connection) }
         case .local(let url):
             result = await download(to: url, planned: &planned, transferred: &transferred, holdsSlot: &holdsSlot)
+        }
+        if result == .cancelled, settled != nil, !Task.isCancelled, progress.stop == nil {
+            // Nobody has stopped the job, so nothing else would tell of this file.
+            progress.fail(display, SyncRun.notTransferredMessage)
+            result = .failed
         }
         if result == .done { progress.fileTransferred() }
         if result == .connectionLost {

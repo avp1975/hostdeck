@@ -654,9 +654,9 @@ struct TransferEngine: Sendable {
                     link: link, local: local, progress: progress, slots: slots,
                     small: small, job: job, localPaths: localPaths, avoidPlainTemporary: temporaryClash,
                     uploadPaths: uploadPaths, server: server, leave: leave, settled: entry.settled)
-                // The server may take this name and that of an earlier file for one, and does not refuse to write over it:
-                // once that file is there, it shows.
-                while entry.settled?.hasSimilar == true, !fs.createsExclusively, let result = await group.next() {
+                // The server may take this name and that of an earlier file for one, and may not refuse to write over it: once
+                // that file is there, it shows.
+                while entry.settled?.hasSimilar == true, let result = await group.next() {
                     pending -= 1
                     if result == .connectionLost { lost = true }
                 }
