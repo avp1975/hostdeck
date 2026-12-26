@@ -144,6 +144,37 @@ final class SFTPFileSystemTests {
         }
     }
 
+    /// A chain, and three files that take each other's names; a link that leads nowhere keeps its name.
+    @Test func severalItemsAreRenamed() async throws {
+        try await withScratch { connection, fs, base in
+            func rename(_ pairs: [(String, String)]) async throws -> RenameResult {
+                let folder = try await fs.list(base)
+                let items = try pairs.map { pair in try #require(folder.first { $0.name == pair.0 }) }
+                let plan = RenamePlan(items: items, newNames: pairs.map(\.1), folder: items)
+                return await BatchRename(plan: plan, fs: fs, leave: { path, _ in Issue.record("left: \(path)") }, progress: { _ in }).run()
+            }
+            func contents() async throws -> String {
+                let output = try await connection.client.executeCommand("cd \(base) && for f in *; do echo \"$f=$(cat -- \"$f\" 2>&1)\"; done")
+                return String(buffer: output)
+            }
+            try await sh(connection, "cd \(base) && for f in 1 2 3; do printf $f > $f; done")
+            let chain = try await rename([("1", "2"), ("2", "3"), ("3", "4")])
+            #expect(chain.renamed.count == 3 && chain.failures.isEmpty)
+            #expect(try await contents() == "2=1\n3=2\n4=3\n")
+            let cycle = try await rename([("2", "3"), ("3", "4"), ("4", "2")])
+            #expect(cycle.renamed.count == 3 && cycle.failures.isEmpty)
+            #expect(try await contents() == "2=3\n3=1\n4=2\n")
+            #expect(try await fs.list(base).count == 3)
+
+            // The server itself would put a folder in the place of such a link.
+            try await sh(connection, "cd \(base) && mkdir dir && ln -s nowhere link")
+            let refused = try await rename([("dir", "link")])
+            #expect(refused.renamed.isEmpty)
+            #expect(refused.failures.map(\.message) == ["\(base)/link already exists."])
+            #expect(try await fs.stat(RemotePath.join(base, "link")).kind == .symlink(target: nil))
+        }
+    }
+
     /// A link to the folder with the other spelling of its name is still a link: deleting it must not empty the folder.
     @Test func linkToTheOtherSpellingIsALink() async throws {
         try await withScratch { connection, fs, base in

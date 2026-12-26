@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import HostdeckCore
+@testable import HostdeckCore
 import HostdeckTestSupport
 import Synchronization
 import Testing
@@ -400,6 +400,36 @@ struct FTPFileSystemTests {
             }
             try await fs.remove("\(dir)/d/g.txt")
             #expect(try await fs.list("\(dir)/d").isEmpty)
+        }
+    }
+
+    /// A chain, and three files that take each other's names; the server's own rename would replace a file.
+    @Test(arguments: StandServer.allCases)
+    func severalItemsAreRenamed(server: StandServer) async throws {
+        try await withScratch(server) { (fs: FTPFileSystem, dir: String) async throws in
+            func rename(_ pairs: [(String, String)]) async throws -> RenameResult {
+                let folder = try await fs.list(dir)
+                let items = try pairs.map { pair in try #require(folder.first { $0.name == pair.0 }) }
+                let plan = RenamePlan(items: items, newNames: pairs.map(\.1), folder: items)
+                return await BatchRename(plan: plan, fs: fs, leave: { path, _ in Issue.record("left: \(path)") }, progress: { _ in }).run()
+            }
+            func contents() async throws -> [String] {
+                var all: [String] = []
+                for item in try await fs.list(dir) {
+                    all.append("\(item.name)=\(String(decoding: try await readAll(fs, item.path), as: UTF8.self))")
+                }
+                return all.sorted()
+            }
+            for name in ["1", "2", "3", ".x"] { try await writeAll(fs, "\(dir)/\(name)", Data(name.utf8)) }
+            let chain = try await rename([("1", "2"), ("2", "3"), ("3", "4")])
+            #expect(chain.renamed.count == 3 && chain.failures.isEmpty)
+            #expect(try await contents() == [".x=.x", "2=1", "3=2", "4=3"])
+            let cycle = try await rename([("2", "3"), ("3", "4"), ("4", "2")])
+            #expect(cycle.renamed.count == 3 && cycle.failures.isEmpty)
+            #expect(try await contents() == [".x=.x", "2=3", "3=1", "4=2"])
+            let refused = try await rename([("2", ".x")])
+            #expect(refused.renamed.isEmpty && refused.failures.map(\.message) == ["\(dir)/.x already exists."])
+            #expect(try await contents() == [".x=.x", "2=3", "3=1", "4=2"])
         }
     }
 

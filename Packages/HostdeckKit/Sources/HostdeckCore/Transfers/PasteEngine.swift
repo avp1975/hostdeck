@@ -30,7 +30,8 @@ struct PasteTurns: Sendable {
 }
 
 /// Something a job left on the server: a paste under a name of its own in the target folder
-/// (`.hostdeck-<UUID>`), an upload that was stopped under the file's own name.
+/// (`.hostdeck-<UUID>`), an upload that was stopped under the file's own name, a rename of several items under a
+/// name of its own in their folder.
 struct PasteLeftover: Sendable {
     enum Kind: Sendable {
         /// A copy that is not wanted (any more). Its script may still run on the server, after a lost
@@ -44,6 +45,8 @@ struct PasteLeftover: Sendable {
         case replaced
         /// The beginning of a new file.
         case upload(UploadPart)
+        /// The person's own item, which was called `original`.
+        case renamed(original: String)
     }
 
     let id = UUID()
@@ -58,7 +61,7 @@ struct PasteLeftover: Sendable {
     /// What a report about it is filed under.
     var name: String {
         switch kind {
-        case .setAside(let original, _, _): RemotePath.lastName(original)
+        case .setAside(let original, _, _), .renamed(let original): RemotePath.lastName(original)
         case .upload(let part): part.name
         case .unfinished, .replaced: RemotePath.lastName(path)
         }
@@ -67,6 +70,12 @@ struct PasteLeftover: Sendable {
     var upload: UploadPart? {
         if case .upload(let part) = kind { part } else { nil }
     }
+
+    var isRenamed: Bool {
+        if case .renamed = kind { true } else { false }
+    }
+
+    var notGivenBackMessage: String { BatchRename.notGivenBackMessage(name, now: RemotePath.lastName(path)) }
 
     /// Does nothing when it is gone already. Returns what the person must know, if anything.
     @concurrent
@@ -86,7 +95,7 @@ struct PasteLeftover: Sendable {
                     try await fs.rename(path, to: original)
                     return nil
                 } catch .alreadyExists {
-                    return try await keepVisibly(original, on: fs)
+                    return try await keepReplaced(original, on: fs)
                 }
             }
             // Only the new file itself is a reason to delete the old one.
@@ -94,12 +103,14 @@ struct PasteLeftover: Sendable {
                 try await fs.remove(path)
                 return nil
             }
-            return try await keepVisibly(original, on: fs)
+            return try await keepReplaced(original, on: fs)
         case .replaced:
             if try await fs.itemIfThere(path) != nil { try await fs.remove(path) }
             return nil
         case .upload(let part):
             return try await part.remove(path, on: fs)
+        case .renamed(let original):
+            return try await fs.giveNameBack(path, original: original)
         }
     }
 
@@ -115,12 +126,34 @@ struct PasteLeftover: Sendable {
         try await tree.remove(from: path, on: fs, isStopped: { false })
     }
 
-    /// Gives the old file a free name next to the one it had.
-    private func keepVisibly(_ original: String, on fs: RemoteFileSystem) async throws(RemoteError) -> String {
+    private func keepReplaced(_ original: String, on fs: RemoteFileSystem) async throws(RemoteError) -> String {
+        let free = try await fs.keepVisibly(path, original: original)
+        return loc("The replaced file “\(name)” was kept as “\(free)”.")
+    }
+}
+
+extension RemoteFileSystem {
+    /// Gives the item at `path`, which has a temporary name, the name it had, or a free one like it if that is taken
+    /// by now. Does nothing when it is not there. Returns what the person must know, if anything.
+    @concurrent
+    func giveNameBack(_ path: String, original: String) async throws(RemoteError) -> String? {
+        guard try await look(at: path) != nil else { return nil }
+        if try await look(at: original) == nil {
+            do throws(RemoteError) {
+                try await rename(path, to: original)
+                return nil
+            } catch .alreadyExists {}
+        }
+        let free = try await keepVisibly(path, original: original)
+        return BatchRename.notGivenBackMessage(RemotePath.lastName(original), now: free)
+    }
+
+    /// Gives the item at `path` a free name next to the one it had, and returns that.
+    fileprivate func keepVisibly(_ path: String, original: String) async throws(RemoteError) -> String {
         let folder = RemotePath.parent(original), name = RemotePath.lastName(original)
         var taken: Set<String> = [name.lowercased()]
         do throws(RemoteError) {
-            for item in try await fs.list(folder) { taken.insert(item.name.lowercased()) }
+            for item in try await list(folder) { taken.insert(item.name.lowercased()) }
         } catch {
             if error == .connectionLost || error == .cancelled { throw error }
         }
@@ -128,17 +161,15 @@ struct PasteLeftover: Sendable {
             let free = UniqueName.next(for: name) { taken.contains($0.lowercased()) }
             taken.insert(free.lowercased())
             let target = RemotePath.join(folder, free)
-            guard try await fs.itemIfThere(target) == nil else { continue }
+            guard try await itemIfThere(target) == nil else { continue }
             do throws(RemoteError) {
-                try await fs.rename(path, to: target)
-                return loc("The replaced file “\(name)” was kept as “\(free)”.")
+                try await rename(path, to: target)
+                return free
             } catch .alreadyExists {}
         }
         throw .alreadyExists(path: original)
     }
-}
 
-extension RemoteFileSystem {
     /// `stat`, or nil when nothing is there.
     func itemIfThere(_ path: String) async throws(RemoteError) -> RemoteItem? {
         do {
@@ -150,7 +181,7 @@ extension RemoteFileSystem {
 
     /// What is at `path`, or nil when nothing is. When `stat` fails for another reason, the folder's
     /// listing tells; an error means that nobody knows.
-    fileprivate func look(at path: String) async throws(RemoteError) -> RemoteItem? {
+    func look(at path: String) async throws(RemoteError) -> RemoteItem? {
         do throws(RemoteError) {
             return try await itemIfThere(path)
         } catch {

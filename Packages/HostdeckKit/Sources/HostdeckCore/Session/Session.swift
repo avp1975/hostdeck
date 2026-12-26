@@ -184,6 +184,8 @@ public final class Session: Identifiable {
     @ObservationIgnored private var editorDownloads: [ExactText: Task<EditSession?, Never>] = [:]
     /// Writes that closing the tab waits for (`finishBeforeClosing`).
     @ObservationIgnored private var writes: [UUID: Task<Void, Never>] = [:]
+    /// Renames of several items that are running.
+    @ObservationIgnored private var renames: [UUID: (task: Task<RenameResult, Never>, closing: RenameClosing)] = [:]
     /// The tab's folder of copies and the disk it is on, once a copy was made.
     @ObservationIgnored private var editorFolder: (url: URL, local: LocalFileSystem)?
 
@@ -302,6 +304,8 @@ public final class Session: Identifiable {
     static var shellExitedNotice: String { loc("The terminal session has ended.") }
     /// Closing a tab waits this long at most for its transfers to clean up.
     static let transferShutdownLimit: Duration = .seconds(3)
+    /// The same for a rename of several items to put back what it has begun.
+    @ObservationIgnored var renameClosingLimit = Session.transferShutdownLimit
     /// A shell whose output ended this shortly before a drop died with the connection (the end
     /// of its output and the drop may reach the session in either order), not by `exit`.
     static let shellEndDropWindow: Duration = .milliseconds(500)
@@ -329,6 +333,7 @@ public final class Session: Identifiable {
         // must not be held meanwhile.
         if server.proto == .sftp { transfers.pasteTurns = PasteTurns(turns: manager.fileWriteTurns, server: server.id) }
         owner.session = self
+        transfers.onRenamedCleared = { [weak self] in self?.noteRemoteChange(in: $0) }
     }
 
     /// The installed connection's file system for transfers; `.connectionLost` unless connected.
@@ -536,6 +541,38 @@ public final class Session: Identifiable {
         let fs = try connectedFileSystem()
         let target = RemotePath.join(path, newName)
         try await thenRefresh { () async throws(RemoteError) in try await fs.rename(item.path, to: target) }
+    }
+
+    /// Gives the items of `plan` their new names (`BatchRename`), then lists the folder again if it is still the one
+    /// shown. Only for a plan without problems: any other is not begun. `progress` counts the finished items.
+    /// Cancelling the calling task stops before the next item, and so does closing the tab, which waits for that.
+    /// An item that a lost connection left under a temporary name gets its old one back once the tab is connected
+    /// again; if it cannot, `transfers` has a job that says so.
+    public func rename(_ plan: RenamePlan, progress: @escaping @MainActor (Int) -> Void) async -> RenameResult {
+        var result = RenameResult()
+        guard plan.problemCount == 0, let first = plan.rows.first(where: \.changes) else { return result }
+        guard !isClosed, state == .connected, let fs = fileSystem else {
+            result.connectionLost = true
+            return result
+        }
+        let id = UUID(), closing = RenameClosing(), transfers = transfers
+        let rename = BatchRename(plan: plan, fs: fs, closing: closing,
+                                 leave: { transfers.leaveRenamed($0, original: $1) }, progress: progress)
+        let task = Task { await rename.run() }
+        renames[id] = (task, closing)
+        finishBeforeClosing(task)
+        result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        renames[id] = nil
+        // Also after a cancel. Somebody on the way to another folder is not held up.
+        let folder = ExactText(RemotePath.parent(first.item.path))
+        if !isClosed, ExactText(path) == folder, loadingPath.map({ ExactText($0) == folder }) ?? true {
+            await Task { try? await refresh() }.value
+        }
+        return result
     }
 
     public func chmod(_ item: RemoteItem, _ permissions: Permissions) async throws(RemoteError) {
@@ -1052,8 +1089,12 @@ public final class Session: Identifiable {
 
     /// Ends external editing in this tab (closing it, quitting): downloads stop, running uploads
     /// (also those given to `finishBeforeClosing`) end, every copy is stopped and the tab's folder
-    /// of copies removed.
+    /// of copies removed. A rename of several items stops, too.
     public func closeEditors() async {
+        for rename in renames.values {
+            rename.closing.begin(limit: renameClosingLimit)
+            rename.task.cancel()
+        }
         let downloads = Array(editorDownloads.values)
         for download in downloads { download.cancel() }
         for download in downloads { _ = await download.value }

@@ -62,7 +62,9 @@ public final class TransferManager {
     @ObservationIgnored private let localPaths: LocalPathRegistry
     /// Held while a paste opens a file to read and one to write (`RemoteFileSystem.openToCopy`).
     @ObservationIgnored private let pairOpening = TransferSlots(1, small: 1)
-    /// What pastes and stopped uploads left on the server; kept until it could be removed.
+    /// Called with the folder in which an item with a temporary name was taken care of (`leaveRenamed`).
+    @ObservationIgnored var onRenamedCleared: (@MainActor (String) -> Void)?
+    /// What pastes, stopped uploads and renames left on the server; kept until it could be removed.
     @ObservationIgnored private(set) var leftovers: [PasteLeftover] = []
     @ObservationIgnored private var cleaning: Task<Void, Never>?
     @ObservationIgnored private var cleansAgain = false
@@ -162,7 +164,8 @@ public final class TransferManager {
             // Stopped before the link has the new connection, so none of them gets it.
             for job in jobs where !job.direction.isPaste { job.stop(.connectionLost) }
             for leftover in leftovers { if let part = leftover.upload { uploadPaths.forget(part.claim) } }
-            leftovers.removeAll { $0.upload != nil }
+            for leftover in leftovers where leftover.isRenamed { report(leftover, leftover.notGivenBackMessage) }
+            leftovers.removeAll { $0.upload != nil || $0.isRenamed }
         }
         link.restored(sameServer: isSame)
         for job in jobs { job.connectionRestored() }
@@ -184,6 +187,20 @@ public final class TransferManager {
         }
         leftovers.append(leftover)
         removeLeftovers()
+    }
+
+    /// Takes over the item called `original`, which a rename of several items has left, or may have, under the
+    /// temporary name `path`. A job shows up only if there is something to say.
+    func leaveRenamed(_ path: String, original: String) {
+        let job = TransferJob(direction: .move, title: loc("Renaming “\(RemotePath.lastName(original))”"))
+        job.finish(.finished)
+        leftovers.append(PasteLeftover(path: path, kind: .renamed(original: original), job: job))
+        removeLeftovers()
+    }
+
+    private func report(_ leftover: PasteLeftover, _ text: String) {
+        if leftover.isRenamed, !jobs.contains(where: { $0.id == leftover.job.id }) { jobs.append(leftover.job) }
+        leftover.job.report(leftover.name, text)
     }
 
     private func removeLeftovers() {
@@ -213,8 +230,9 @@ public final class TransferManager {
             }
             defer { if let part = leftover.upload { uploadPaths.endRemoval(part.claim, again: !isCleared) } }
             do throws(RemoteError) {
-                if let text = try await leftover.clear(on: try await cleanupFileSystem()) { leftover.job.report(leftover.name, text) }
+                if let text = try await leftover.clear(on: try await cleanupFileSystem()) { report(leftover, text) }
                 isCleared = true
+                if leftover.isRenamed { onRenamedCleared?(RemotePath.parent(leftover.path)) }
                 return true
             } catch .connectionLost {
                 return false
@@ -224,6 +242,10 @@ public final class TransferManager {
             uploadPaths.forget(part.claim)
             // The server does not let go of it; the user should know what is there.
             leftover.job.report(leftover.name, FileTransfer.partialMessage(leftover.path))
+            return true
+        }
+        if leftover.isRenamed, leftovers.contains(where: { $0.id == leftover.id }) {
+            report(leftover, leftover.notGivenBackMessage)
             return true
         }
         return false

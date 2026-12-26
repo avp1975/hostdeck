@@ -106,6 +106,11 @@
 "Not copied: links cannot be copied through this Mac." = "Not copied: links cannot be copied through this Mac.";
 "“%@” stays in its old place: the copy on the server is not the same." = "“%@” stays in its old place: the copy on the server is not the same.";
 "The replaced file “%@” was kept as “%@”." = "The replaced file “%@” was kept as “%@”.";
+"“%@” still has this name." = "“%@” still has this name.";
+"No answer came from the server: the item may have its old or its new name." = "No answer came from the server: the item may have its old or its new name.";
+"The item may now be called “%@”. Hostdeck gives it its old name back as soon as it can." = "The item may now be called “%@”. Hostdeck gives it its old name back as soon as it can.";
+"“%@” could not get its old name back and is now called “%@”." = "“%@” could not get its old name back and is now called “%@”.";
+"Renaming “%@”" = "Renaming “%@”";
 "The file changed while it was copied: the copy may be incomplete." = "The file changed while it was copied: the copy may be incomplete.";
 "Valid" = "Valid";
 "Yesterday, %@" = "Yesterday, %@";
