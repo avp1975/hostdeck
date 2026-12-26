@@ -80,6 +80,39 @@ import Testing
         #expect(!fs.exists(final))
     }
 
+    /// The way for volumes without an exclusive rename: nothing of somebody else's is replaced or removed.
+    @Test func movesOverAPlaceholder() throws {
+        defer { cleanup() }
+        let a = root.appending(path: "a"), b = root.appending(path: "b")
+        func move(_ from: String = "a", _ to: String = "b", whileHeld: () -> Void = {}) -> LocalFileError? {
+            do {
+                try RealLocalFileSystem.moveOverPlaceholder(path(from), path(to), whileHeld: whileHeld)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        try Data("new".utf8).write(to: a)
+        #expect(move("none")?.message == "\(path("none")) not found." && !fs.exists(b))
+        // Written to, or replaced, while it is held.
+        #expect(move { try? Data("other".utf8).write(to: b) }?.reason == .alreadyExists)
+        #expect(try Data(contentsOf: b) == Data("other".utf8))
+        #expect(move()?.reason == .alreadyExists)
+        try fs.removeItem(b)
+        #expect(move { try? fs.removeItem(b); try? fs.createFile(b).close() }?.reason == .alreadyExists)
+        #expect(fs.exists(b))
+        try fs.removeItem(b)
+        // The move itself fails: the placeholder goes.
+        #expect(move { try? fs.removeItem(a) }?.message == "\(path("a")) not found." && !fs.exists(b))
+        try Data("new".utf8).write(to: a)
+        #expect(move() == nil && !fs.exists(a))
+        #expect(try Data(contentsOf: b) == Data("new".utf8))
+
+        try fs.createDirectory(root.appending(path: "dir"))
+        try FileManager.default.createSymbolicLink(atPath: path("link"), withDestinationPath: path("b"))
+        for name in ["dir", "link"] { #expect(move(name, "c") != nil && !fs.exists(root.appending(path: "c"))) }
+    }
+
     @Test func modificationDateIsSet() throws {
         defer { cleanup() }
         let file = root.appending(path: "f.txt")

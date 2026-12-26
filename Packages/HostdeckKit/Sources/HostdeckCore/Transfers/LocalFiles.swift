@@ -78,7 +78,8 @@ public protocol LocalFileSystem: Sendable {
     /// one, which is never followed) fails with reason `.alreadyExists`.
     func createFile(_ url: URL) throws(LocalFileError) -> LocalFileWriter
     /// Renames within the same volume. `replacing`: an existing file at `to` is replaced
-    /// atomically; otherwise an existing item is an error.
+    /// atomically; otherwise an existing item is an error. Where the volume cannot refuse to replace one by
+    /// itself (exFAT), that works for regular files only.
     func moveItem(_ from: URL, to: URL, replacing: Bool) throws(LocalFileError)
     func removeItem(_ url: URL) throws(LocalFileError)
     /// Whether something (also a broken symlink) is at `url`.
@@ -232,7 +233,36 @@ public struct RealLocalFileSystem: LocalFileSystem {
             : renamex_np(source, destination, UInt32(RENAME_EXCL))
         guard result == 0 else {
             let code = errno
+            if !replacing, code == ENOTSUP { return try Self.moveOverPlaceholder(source, destination) }
             throw Self.error(code, code == ENOENT ? source : destination)
+        }
+    }
+
+    /// A move that replaces nothing, for volumes that do not know `RENAME_EXCL`: an empty file takes the name first,
+    /// which only works when it is free, and the file is then moved over that one. Folders and links are refused with
+    /// the volume's own error: a folder cannot go over a file, and no caller needs it there.
+    /// `whileHeld` runs in between (tests).
+    static func moveOverPlaceholder(_ source: String, _ destination: String,
+                                    whileHeld: () -> Void = {}) throws(LocalFileError) {
+        var st = stat()
+        guard lstat(source, &st) == 0 else { throw error(errno, source) }
+        guard st.st_mode & S_IFMT == S_IFREG else { throw error(ENOTSUP, destination) }
+        let fd = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw error(errno, destination) }
+        // Open until the end, so that no other file gets its number.
+        defer { Darwin.close(fd) }
+        /// Nobody has written to it or put something else in its place.
+        func isOurs() -> Bool {
+            var ours = stat(), there = stat()
+            return fstat(fd, &ours) == 0 && lstat(destination, &there) == 0 && there.st_mode & S_IFMT == S_IFREG
+                && there.st_dev == ours.st_dev && there.st_ino == ours.st_ino && there.st_size == 0
+        }
+        whileHeld()
+        guard isOurs() else { throw error(EEXIST, destination) }
+        guard rename(source, destination) == 0 else {
+            let code = errno
+            if isOurs() { unlink(destination) }
+            throw error(code, code == ENOENT ? source : destination)
         }
     }
 
