@@ -325,7 +325,6 @@ final class TransferProgress: Sendable {
         var goesThroughMac = false
         var notice: String?
         var peakUndrained = 0
-        var dataConnectionsFail = false
     }
 
     private let state = Mutex(State())
@@ -406,14 +405,6 @@ final class TransferProgress: Sendable {
             s.doneFiles += 1
             s.totalBytes += transferred - planned
         }
-    }
-
-    /// A file has used up its attempts because no data got through, and none has been transferred since: the next
-    /// ones do not wait as long.
-    var dataConnectionsFail: Bool { state.withLock { $0.dataConnectionsFail } }
-
-    func setDataConnectionsFail(_ value: Bool) {
-        state.withLock { $0.dataConnectionsFail = value }
     }
 
     /// The file went through completely.

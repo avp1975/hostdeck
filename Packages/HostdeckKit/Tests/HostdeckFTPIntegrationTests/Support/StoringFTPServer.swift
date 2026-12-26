@@ -27,6 +27,14 @@ final class StoringFTPServer: Sendable {
         var isLasting = false
     }
 
+    /// What else the server does not do.
+    struct Refusals: Sendable {
+        var deleting = false
+        var reading = false
+        /// After so many `STOR` it ends every connection at the next command.
+        var commandsAfterStores: Int?
+    }
+
     private struct State {
         var files: [String: Data]
         var folders: Set<String>
@@ -36,10 +44,12 @@ final class StoringFTPServer: Sendable {
     }
 
     private let state: Mutex<State>
+    private let refusals: Refusals
     private let listener: Int32
     let port: Int
 
-    init(files: [String: Data], folders: Set<String>, cuts: [Cut]) throws {
+    init(files: [String: Data], folders: Set<String>, cuts: [Cut], refusals: Refusals = Refusals()) throws {
+        self.refusals = refusals
         (listener, port) = try Self.listen()
         state = Mutex(State(files: files, folders: folders, cuts: cuts))
         Thread.detachNewThread { [self] in
@@ -75,6 +85,7 @@ final class StoringFTPServer: Sendable {
                 let line = String(decoding: pending[pending.startIndex..<end], as: UTF8.self).trimmingCharacters(in: .newlines)
                 pending = Data(pending[(end + 1)...])
                 let verb = String(line.prefix { $0 != " " }), argument = String(line.dropFirst(verb.count + 1))
+                if let most = refusals.commandsAfterStores, count("STOR") >= most { return }
                 state.withLock { $0.received.append(line) }
                 switch verb {
                 case "USER": say("331 Password")
@@ -92,6 +103,7 @@ final class StoringFTPServer: Sendable {
                 case "REST":
                     offset = Int(argument) ?? 0
                     say("350 Go on")
+                case "DELE" where refusals.deleting, "RETR" where refusals.reading: say("550 Not allowed")
                 case "DELE": say(state.withLock { $0.files.removeValue(forKey: argument) } == nil ? "550 No such file" : "250 OK")
                 case "RNFR":
                     renamed = argument

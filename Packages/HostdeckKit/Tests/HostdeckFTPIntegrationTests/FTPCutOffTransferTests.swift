@@ -23,8 +23,9 @@ import Testing
     private nonisolated static let half = 1_300_000
 
     /// `files`: on the server, which has the folders `/src` and `/dst`. Fails if the connection is taken for lost.
-    private func with(_ files: [String: Data], cuts: [Cut], _ body: (Place) async throws -> Void) async throws {
-        let server = try StoringFTPServer(files: files, folders: ["/src", "/dst"], cuts: cuts)
+    private func with(_ files: [String: Data], cuts: [Cut], refusals: StoringFTPServer.Refusals = .init(), staysConnected: Bool = true,
+                      _ body: (Place) async throws -> Void) async throws {
+        let server = try StoringFTPServer(files: files, folders: ["/src", "/dst"], cuts: cuts, refusals: refusals)
         let mac = FileManager.default.temporaryDirectory.appending(path: "hostdeck-ftp-cut-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: mac, withIntermediateDirectories: true)
         let connection = try await FTPConnection.open(
@@ -44,7 +45,7 @@ import Testing
         } catch {
             failure = error
         }
-        #expect(!isLost.withLock { $0 })
+        if staysConnected { #expect(!isLost.withLock { $0 }) }
         await connection.close()
         server.stop()
         try? FileManager.default.removeItem(at: mac)
@@ -150,8 +151,9 @@ import Testing
             let job = try await upload(place)
             #expect(job.failures.map(\.name) == ["f"])
             let message = job.failures.first?.message ?? ""
-            #expect(message == (replaces ? "The file on the server was written partially: /dst/f. " : "")
-                + "The connection for transferring the file failed: Cannot open data connection")
+            // Refused every time, the old file may be whole.
+            #expect(message == (replaces && !cut.isRefused ? Self.partly : "") + Self.words)
+            if cut.isRefused { #expect(place.server.files["/dst/f"] == (replaces ? Data("old".utf8) : nil)) }
             #expect(place.server.count("STOR") <= 5)
             if !replaces { #expect(place.server.files.isEmpty) }
         }
@@ -170,17 +172,46 @@ import Testing
         }
     }
 
-    /// The pauses are waited for once, not for each file; a file that can be transferred still is.
-    @Test func manyFilesDoNotWaitOneAfterAnother() async throws {
-        let names = (10..<30).map { "f\($0)" }
-        let cuts = names.map { Cut(path: "/dst/" + $0, reply: "425 Cannot open data connection", isRefused: true, isLasting: true) }
+    /// Each file has all its attempts, whatever became of the one before.
+    @Test func aFileGoesOnAfterAnotherGaveUp() async throws {
+        let cuts = [
+            Cut(path: "/dst/a", reply: "425 Cannot open data connection", isRefused: true, isLasting: true),
+            Cut(path: "/dst/big", after: Self.half, reply: "426 Transfer aborted"),
+            Cut(path: "/dst/big", reply: "425 Cannot open data connection", isRefused: true),
+        ]
         try await with([:], cuts: cuts) { place in
-            let job = try await upload(place, names + ["good"], Data("x".utf8))
-            #expect(job.failures.map(\.name).sorted() == names)
-            #expect(job.failures.allSatisfy { $0.message.contains("Cannot open data connection") })
-            #expect(place.server.files == ["/dst/good": Data("x".utf8)])
-            // Files that are transferred at the same time each wait.
-            #expect(place.pauses().count { $0 == .seconds(30) } < names.count / 2)
+            place.manager.maxParallelFiles = 1
+            let job = try await upload(place, ["a", "big"])
+            #expect(job.failures.map(\.name) == ["a"], "\(job.failures)")
+            #expect(place.server.files == ["/dst/big": Self.content])
+            #expect(place.server.received.filter { $0 == "STOR /dst/big" }.count == 1)
+            #expect(place.pauses().filter { $0 > .seconds(1) } == [.seconds(2), .seconds(10), .seconds(30), .seconds(2)])
+        }
+    }
+
+    // MARK: What is said about a file that stays
+
+    private nonisolated static let partly = "The file on the server was written partially: /dst/f. "
+    private nonisolated static let words = "The connection for transferring the file failed: Cannot open data connection"
+
+    /// The part of a new file cannot be removed, or not be told from somebody else's.
+    @Test(arguments: [(0, StoringFTPServer.Refusals(deleting: true)), (1000, StoringFTPServer.Refusals(reading: true))])
+    func aPartThatStaysIsReportedWithItsReason(after: Int, refusals: StoringFTPServer.Refusals) async throws {
+        let cut = Cut(path: "/dst/f", after: after, reply: "426 Cannot open data connection", isLasting: true)
+        try await with([:], cuts: [cut], refusals: refusals) { place in
+            let job = try await upload(place, ["f"], Self.content.prefix(5000))
+            #expect(job.failures.map(\.message) == [Self.partly + Self.words])
+            #expect(place.server.files == ["/dst/f": Self.content.prefix(after)])
+        }
+    }
+
+    /// The connection to the server is lost while the file that was never opened is looked for.
+    @Test func aFileThatWasNeverOpenedIsReportedAllTheSame() async throws {
+        let cut = Cut(path: "/dst/f", reply: "425 Cannot open data connection", isRefused: true, isLasting: true)
+        try await with([:], cuts: [cut], refusals: StoringFTPServer.Refusals(commandsAfterStores: 4), staysConnected: false) { place in
+            let job = try await upload(place)
+            #expect(job.failures.map(\.message) == [Self.words])
+            #expect(place.server.count("STOR") == 4)
         }
     }
 

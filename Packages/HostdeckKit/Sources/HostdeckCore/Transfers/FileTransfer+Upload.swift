@@ -514,6 +514,11 @@ extension FileTransfer {
                                _ state: UploadState) async -> (Result, Leftover?) {
         let result = failure.result
         func report() { if result == .failed { progress.fail(display, failure.message) } }
+        func reportPartial() {
+            guard case .remote(.dataConnectionFailed) = failure else { return progress.fail(display, Self.partialMessage(path)) }
+            // The connection to the server is in order, so nothing else shows why the file was given up.
+            if state.opened { progress.fail(display, Self.partialMessage(path) + ". " + failure.message) } else { report() }
+        }
         if case .targetChanged = failure {
             report()
             return (result, nil)
@@ -523,10 +528,7 @@ extension FileTransfer {
             return (result, nil)
         }
         guard state.isNew else {
-            var text = Self.partialMessage(path)
-            // Why it was given up: the connection to the server is in order, so nothing else shows it.
-            if case .remote(.dataConnectionFailed) = failure { text += ". " + failure.message }
-            progress.fail(display, text)
+            reportPartial()
             return (result, nil)
         }
 
@@ -554,8 +556,8 @@ extension FileTransfer {
         }.value
         uploadPaths.endRemoval(claim)
         switch removal {
-        case .success(let text?):
-            progress.fail(display, text)
+        case .success(.some):
+            reportPartial()
         case .success(nil), .failure(.notFound):
             report()
         case .failure(let error):
@@ -564,7 +566,7 @@ extension FileTransfer {
                 return (result, (PasteLeftover(path: path, kind: .upload(part), job: job), calls.number))
             }
             // An open that nobody answered says nothing about a file.
-            if state.opened || !isLost { progress.fail(display, Self.partialMessage(path)) }
+            if state.opened || !isLost { reportPartial() } else { report() }
         }
         return (result, nil)
     }
