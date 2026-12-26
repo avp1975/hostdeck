@@ -516,7 +516,7 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
         #expect(comparison.unreadable.first?.side == .server)
         #expect(comparison.unreadable.first?.name == (folder.isEmpty ? "srv" : folder))
         #expect(comparison.unreadable.first?.message
-            == "The server's list has lines that Hostdeck does not understand, so nothing is deleted here.")
+            == "The server did not list this folder completely, or in a way Hostdeck does not understand, so nothing is deleted here.")
     }
 
     private static let hidden = "The server may hide files whose names begin with a dot, so they are not deleted here."

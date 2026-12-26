@@ -114,7 +114,8 @@ struct FTPListingTests {
 
     /// A line that is not understood may be a file; one that names no entry, or a header, is not.
     @Test(arguments: [
-        ([odd], true), (["garbage"], true), ([odd + " ."], true), (["-rw-r--r-- 1 u g 5 Nov 31 10:15 bad.txt"], true),
+        ([odd], true), (["garbage"], true), ([odd + " ."], true), (["lrwxrwxrwx 1 ann domain users 1 Dec 20 10:12 here -> ."], true),
+        (["-rw-r--r-- 1 u g 5 Nov 31 10:15 bad.txt"], true),
         ([], false), (["", "total 48", "drwxr-xr-x 2 u g 4096 Nov 20 10:15 .", "drwxr-xr-x 2 u g 4096 Nov 20 10:15 .."], false),
     ])
     func leftOutOfAList(_ more: [String], _ isIncomplete: Bool) {
@@ -124,13 +125,32 @@ struct FTPListingTests {
     }
 
     @Test(arguments: [
-        (["type=file;size=1"], true), (["type=file;size=1; .."], true), (["type=dir; .."], false), (["size=1; lost.txt"], true),
+        (["type=file;size=1"], true), (["type=file;size=1; .."], true), (["type=dir; .."], false), (["type=OS.unix=slink:My Files;size=2; .."], true),
+        (["type=OS.unix=slink:a; b;size=20;modify=20261121093005; lost.txt"], true), (["size=1; lost.txt"], true),
         (["type=cdir; .", "type=pdir; ..", "type=cdir; /d", ""], false),
     ])
     func leftOutOfAnMLSD(_ more: [String], _ isIncomplete: Bool) {
         let listing = FTPListing.parseMLSD(lines(["type=file;size=1; ok.txt"] + more), folder: "/", codec: utf8)
         #expect(listing.items.map(\.name) == ["ok.txt"])
         #expect(listing.isIncomplete == isIncomplete)
+    }
+
+    /// The facts may have spaces in them, and so may the name; the name may have anything else as well.
+    @Test(arguments: [
+        ("type=OS.unix=slink:My Files;size=20;modify=20261121093005; x.txt", "x.txt"),
+        ("type=OS.unix=slink:/a b/c d;size=20; x; y z.txt", "x; y z.txt"),
+        ("type=file;UNIX.group=domain users;size=20; x.txt", "x.txt"),
+        ("type=file;size=20; a = b; c.txt", "a = b; c.txt"), ("type=file;size=20; a;b.txt", "a;b.txt"),
+        ("type=file;size=20;  x", " x"), ("type=file;size=20 a b.txt", "a b.txt"),
+    ])
+    func whereTheFactsEnd(_ line: String, _ name: String) {
+        let listing = FTPListing.parseMLSD(lines([line]), folder: "/d", codec: utf8)
+        #expect(listing.items.map(\.name) == [name])
+        #expect(listing.items.first?.size == 20)
+        #expect(!listing.isIncomplete)
+        let reply = " " + line.replacingOccurrences(of: name, with: "/d/" + name)
+        #expect(FTPListing.parseMLSTFacts(text: reply, path: "/d/" + name) == listing.items.first)
+        #expect(FTPListing.parseMLSTFacts(Data(reply.utf8), path: "/d/" + name, codec: utf8) == listing.items.first)
     }
 
     @Test func cp1251NamesDecoded() {

@@ -101,7 +101,7 @@ final class FTPFileSystem: RemoteFileSystem {
         var wasCutOff = false
         while true {
             var refusal: FTPReply?
-            let answer: [Data]?
+            let answer: (lines: [Data], isTruncated: Bool)?
             do throws(RemoteError) {
                 answer = try await Self.download(bareRetry ? .list : command, path, on: control, refusal: &refusal)
             } catch {
@@ -118,28 +118,30 @@ final class FTPFileSystem: RemoteFileSystem {
                 await control.useListCommand(command)
                 continue
             }
-            guard let lines = answer else {
+            guard let (lines, isTruncated) = answer else {
                 if wasCutOff { throw .other(Self.cutOffListing) }
                 wasCutOff = true
                 continue
             }
             if command != .mlsd { learned.withLock { $0.readWithLIST = true } }
             await control.settleCodec(sample: lines)
-            let listing = switch command {
+            var listing = switch command {
             case .mlsd: FTPListing.parseMLSD(lines, folder: path, codec: control.codec)
             case .listAll, .list: FTPListing.parseLIST(lines, folder: path, codec: control.codec, now: Date())
             }
             // Not an empty folder: a listing format Hostdeck does not read.
             if listing.items.isEmpty, listing.isIncomplete { throw .other(Self.unparseableListing) }
+            if isTruncated { listing.isIncomplete = true }
             return listing
         }
     }
 
     /// `MLSD path`; `LIST` takes its argument as a file pattern (`[`, `*`, `?`), so for it the folder is entered with
     /// `CWD` and listed without one. `refusal`: the server's reply when it refused the listing command itself (not
-    /// set when `CWD` was refused). nil: the data connection failed on the way.
+    /// set when `CWD` was refused). nil: the data connection failed on the way. `isTruncated`: the server says that it
+    /// has more than it sent.
     private static func download(_ command: FTPListCommand, _ path: String, on control: any FTPControlling,
-                                 refusal: inout FTPReply?) async throws(RemoteError) -> [Data]? {
+                                 refusal: inout FTPReply?) async throws(RemoteError) -> (lines: [Data], isTruncated: Bool)? {
         if command != .mlsd {
             let cwd = try await control.command("CWD", path)
             guard isPositive(cwd) else {
@@ -187,7 +189,8 @@ final class FTPFileSystem: RemoteFileSystem {
         if data.isEmpty, command != .mlsd, saysFailed(final.text) {
             throw .serverRefused(action: .list, path: path, reply: unreadable)
         }
-        return data.split(separator: 0x0A).map { Data($0) }
+        // Pure-FTPd ends a list at a number of files that is set there: "226 Output truncated to 10000 matches".
+        return (data.split(separator: 0x0A).map { Data($0) }, final.text.lowercased().contains("truncated"))
     }
 
     private static var unreadable: String { loc("no permission to view") }
@@ -218,8 +221,8 @@ final class FTPFileSystem: RemoteFileSystem {
         return try await withControl { control throws(RemoteError) in try await stat(path, on: control) }
     }
 
-    /// `MLST` when the server has it; else `SIZE` + `MDTM` (a file), else `CWD` (a folder), else the entry in the
-    /// parent's listing; `.notFound` when none of them finds it.
+    /// `MLST` when the server has it, with `SIZE` for a file whose size it does not tell; else `SIZE` + `MDTM` (a file),
+    /// else `CWD` (a folder), else the entry in the parent's listing; `.notFound` when none of them finds it.
     private func stat(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> RemoteItem {
         let name = Self.name(path)
         if name == "/" { return RemoteItem(path: "/", name: "/", kind: .directory) }
@@ -228,8 +231,12 @@ final class FTPFileSystem: RemoteFileSystem {
             if reply.code == 550 { throw .notFound(path: path) }
             if reply.code == 250, let facts = reply.lines.first(where: { $0.lowercased().contains("type=") }),
                let item = FTPListing.parseMLSTFacts(text: facts, path: path) {
-                guard case .symlink = item.kind else { return item }
-                return try await linkTarget(item, on: control)
+                if case .symlink = item.kind { return try await linkTarget(item, on: control) }
+                guard item.kind == .file, item.size == nil, await control.features.size else { return item }
+                let size = try await control.command("SIZE", path)
+                var file = item
+                file.size = size.code == 213 ? UInt64(size.text) : nil
+                return file
             }
         }
         if let file = try await fileFacts(path, on: control) { return file }

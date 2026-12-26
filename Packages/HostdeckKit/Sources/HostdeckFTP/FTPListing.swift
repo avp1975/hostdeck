@@ -20,9 +20,9 @@ enum FTPListing {
         if text.allSatisfy(\.isWhitespace) { return true }
         let words = text.split(separator: " ")
         if words.count == 2, words[0] == "total", Int(words[1]) != nil { return true }
-        // Not a file whose name is, or ends, like that.
-        let isFile = text.first == "-" || text.contains("type=file;")
-        if !isFile, text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
+        // Not a file whose name is, or ends, like that, nor a link that leads there.
+        let isOther = text.first == "-" || text.first == "l" || (text.contains("type=") && !text.contains("type=dir;"))
+        if !isOther, text.hasSuffix(" .") || text.hasSuffix(" ..") { return true }
         return text.contains("type=cdir;") || text.contains("type=pdir;")
     }
 
@@ -216,15 +216,37 @@ enum FTPListing {
     /// The item of an `MLST` reply line for `path`, from its facts alone: the name in the line is not read (the
     /// reply is text already, and `path` says it).
     static func parseMLSTFacts(text line: String, path: String) -> RemoteItem? {
-        let trimmed = line.drop { $0 == " " }
-        guard let space = trimmed.firstIndex(of: " ") else { return nil }
-        return item(facts: String(trimmed[..<space]), name: RemotePath.lastName(path), path: path)
+        guard let (facts, _) = split(Array(line.drop { $0 == " " }.utf8)) else { return nil }
+        return item(facts: facts, name: RemotePath.lastName(path), path: path)
+    }
+
+    /// Facts and name are separated by the first `; `. A fact may have spaces in it: the target of a link, the name of
+    /// a group. Some servers leave out the last `;`, so without any `; ` the facts end at the first space.
+    ///
+    /// nil also when there are facts in what would be the name, as after a link target with a `; ` in it: the name is
+    /// not known then.
+    private static func split(_ b: [UInt8]) -> (facts: String, name: ArraySlice<UInt8>)? {
+        let semicolon = UInt8(ascii: ";"), space = UInt8(ascii: " ")
+        func end(of b: ArraySlice<UInt8>) -> Int? {
+            b.indices.first { b[$0] == space && $0 > b.startIndex && b[$0 - 1] == semicolon }
+        }
+        guard let at = end(of: b[...]) ?? b.firstIndex(of: space) else { return nil }
+        let name = b[(at + 1)...]
+        if let more = end(of: name) {
+            let looksLikeFacts = name[..<more].split(separator: semicolon).contains { part in
+                guard let equals = part.firstIndex(of: UInt8(ascii: "=")), equals > part.startIndex else { return false }
+                return part[..<equals].allSatisfy {
+                    isalnum(Int32($0)) != 0 || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_")
+                }
+            }
+            if looksLikeFacts { return nil }
+        }
+        return (String(decoding: b[..<at], as: UTF8.self), name)
     }
 
     private static func parseFacts(_ b: [UInt8], folder: String, path: String?, codec: FTPNameCodec) -> RemoteItem? {
-        guard let sp = b.firstIndex(of: 0x20) else { return nil }
-        let facts = String(decoding: b[..<sp], as: UTF8.self)
-        var rawName = codec.decode(Data(b[(sp + 1)...]))
+        guard let (facts, name) = split(b) else { return nil }
+        var rawName = codec.decode(Data(name))
         if path != nil, let slash = rawName.utf8.lastIndex(of: 0x2F), rawName.utf8.count > 1 {
             rawName = String(rawName[rawName.utf8.index(after: slash)...])
         }

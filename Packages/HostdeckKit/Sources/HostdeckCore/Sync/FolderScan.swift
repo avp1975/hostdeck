@@ -94,7 +94,7 @@ struct FolderScan: Sendable {
         folders[index].isIncomplete = found.isIncomplete
         folders[index].mayHideDotNames = found.mayHideDotNames
         if found.isIncomplete {
-            note(relative, loc("The server's list has lines that Hostdeck does not understand, so nothing is deleted here."))
+            note(relative, loc("The server did not list this folder completely, or in a way Hostdeck does not understand, so nothing is deleted here."))
         }
         for (name, message) in found.unreadable { note(relative + [name], message) }
         return inner

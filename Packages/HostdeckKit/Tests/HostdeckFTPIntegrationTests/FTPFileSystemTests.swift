@@ -734,6 +734,85 @@ struct FTPFileSystemScriptedTests {
         await data.stop()
     }
 
+    /// The server ends the list at a number of files, and only its closing reply says so.
+    @Test(arguments: ["MLSD /x", "LIST -a"], ["226 Output truncated to 10000 matches", "226-Options: -a\r\n226 OUTPUT TRUNCATED", "226 3 matches total"])
+    func aListThatTheServerCutShort(_ command: String, _ reply: String) async throws {
+        let isMLSD = command.hasPrefix("MLSD")
+        let data = try await ScriptedTCPServer.start(
+            reply: isMLSD ? "type=file;size=1;modify=20261121100000; b.txt\r\n" : "-rw-r--r-- 1 u u 1 Nov 21 10:00 b.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n\(isMLSD ? " MLSD\r\n" : "")211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case command: "150 Here it comes\r\n\(reply)\r\n"
+                case "CWD /x": "250 OK\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        let listing = try await fs.contents(of: "/x")
+        #expect(listing.isIncomplete == reply.lowercased().contains("truncated"))
+        #expect(try await fs.list("/x").map(\.name) == ["b.txt"])
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `x.txt` is a link on the server, to "My Files". On the Mac it is a folder with something in it.
+    @Test func aLinkToANameWithASpaceIsNotMissing() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "hostdeck-link-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appending(path: "x.txt"), withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: root.appending(path: "x.txt/inner"))
+        try Data("a".utf8).write(to: root.appending(path: "old"))
+        let data = try await ScriptedTCPServer.start(reply: "type=file;size=1;modify=20261121100000; b.txt\r\n"
+            + "type=OS.unix=slink:My Files;size=20;modify=20261121100000; x.txt\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLSD\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(data.port)|)\r\n"
+                case "MLSD /x": "150 Here it comes\r\n226 Done\r\n"
+                case "CWD /x/x.txt": "250 OK\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        let comparison = try await FolderComparison.compare(mac: root, server: "/x", direction: .toMac, skip: SkipRules(""),
+                                                            local: RealLocalFileSystem(), fs: fs, listsSeveral: false)
+        #expect(comparison.entries.map { $0.relative.joined(separator: "/") } == ["b.txt", "old"])
+        #expect(comparison.entries.map(\.action) == [.add, .delete])
+        #expect(comparison.leftOut.map(\.name) == ["x.txt"])
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+    }
+
+    /// `MLST` need not tell the size. A server without `SIZE` is not asked for it.
+    @Test(arguments: [true, false]) func aSizeThatMLSTLacks(hasSize: Bool) async throws {
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLST\r\n\(hasSize ? " SIZE\r\n" : "")211 End\r\n") { line in
+                switch line {
+                case "MLST /a.txt": "250-Listing\r\n type=file;modify=20261121100000; /a.txt\r\n250 End\r\n"
+                case "MLST /b.txt": "250-Listing\r\n type=file;size=7;modify=20261121100000; /b.txt\r\n250 End\r\n"
+                case "MLST /d": "250-Listing\r\n type=dir;modify=20261121100000; /d\r\n250 End\r\n"
+                case "SIZE /a.txt": "213 5\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        let item = try await fs.stat("/a.txt")
+        #expect(item.size == (hasSize ? 5 : nil))
+        #expect(item.kind == .file && item.modified == FTPTime.parseMDTM("20261121100000"))
+        #expect(try await fs.stat("/b.txt").size == 7)
+        #expect(try await fs.stat("/d").kind == .directory)
+        #expect(scripted.received.filter { $0.hasPrefix("SIZE") } == (hasSize ? ["SIZE /a.txt"] : []))
+        await pool.close()
+        await scripted.stop()
+    }
+
     /// Whatever the command, a server can be set up to keep such names to itself. One that is seen shows that it does not.
     @Test(arguments: ["MLSD", "LIST -a", "LIST"], [nil, ".htaccess", "..."] as [String?])
     func dotNamesThatAreNotSeen(_ command: String, _ name: String?) async throws {

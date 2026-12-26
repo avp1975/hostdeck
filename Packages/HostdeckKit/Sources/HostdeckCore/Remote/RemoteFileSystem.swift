@@ -286,6 +286,8 @@ public protocol RemoteFolders: AnyObject, Sendable {
 }
 
 extension RemoteFolders {
+    /// Says that nothing is missing. One that only passes on what another file system lists has to implement this itself
+    /// and pass on what that one says, or files that are there would be taken for missing.
     public func contents(of path: String) async throws(RemoteError) -> RemoteListing { RemoteListing(items: try await list(path)) }
     public func file(behind path: String) async throws(RemoteError) -> RemoteItem { try await stat(path) }
 }
