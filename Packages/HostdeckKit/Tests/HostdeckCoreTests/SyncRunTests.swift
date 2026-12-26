@@ -1,0 +1,969 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import HostdeckCore
+
+private let changed = "Changed after the comparison, so it was left as it is."
+private let nothingDeleted = "Nothing was deleted, because not everything was transferred."
+private let maybeElsewhere = "It may still be in the other folder, so it was not deleted."
+private let bothWays: [SyncDirection] = [.toServer, .toMac]
+
+private final class Box<Value: Sendable>: Sendable {
+    private let state: Mutex<Value>
+    init(_ value: Value) { state = Mutex(value) }
+    var value: Value { state.withLock { $0 } }
+    @discardableResult func change<T: Sendable>(_ body: @Sendable (inout Value) -> T) -> T { state.withLock { body(&$0) } }
+}
+
+/// `/mac` on a disk and `/srv` on a server, and transfers whose clock and connection the test holds.
+@MainActor
+private final class Rig {
+    let fs = FakeFileSystem()
+    let local = InMemoryLocalFileSystem()
+    let manager: TransferManager
+    let trashed = Box<[String]>([])
+    let clock = Box(ContinuousClock.now)
+    let questions = ConflictScript { _ in (.replace, true) }
+    let trashError = Box<LocalFileError?>(nil)
+    private let isUp = Box(true)
+    static let route = ServerRoute(to: Server(name: "s", host: "one.example", user: "u"), via: [])
+    static let other = ServerRoute(to: Server(name: "t", host: "two.example", user: "u"), via: [])
+
+    init(parallel: Int = 3) {
+        let fs = fs, isUp = isUp, clock = clock
+        manager = TransferManager(fileSystem: { () async throws(RemoteError) -> RemoteFileSystem in
+            guard isUp.value else { throw .connectionLost }
+            return fs
+        }, local: local, maxParallelFiles: parallel, localPaths: LocalPathRegistry())
+        manager.connectionRestored(to: Self.route)
+        manager.timing.sleep = { _ in try Task.checkCancellation() }
+        manager.timing.closing = .milliseconds(200)
+        manager.timing.now = { clock.value }
+        questions.install(on: manager)
+        local.addDirectory("/mac")
+        fs.setListing("/srv", [])
+    }
+
+    func onMac(_ path: String, _ text: String, at time: Double = 1000) {
+        local.addFile("/mac/\(path)", Data(text.utf8), modified: Date(timeIntervalSince1970: time))
+    }
+
+    func onServer(_ path: String, _ text: String, at time: Double = 1000) {
+        var folder = "/srv"
+        for name in path.split(separator: "/").dropLast() {
+            let inner = "\(folder)/\(name)"
+            if fs.listing(inner) == nil {
+                fs.setListing(folder, (fs.listing(folder) ?? []) + [FakeFileSystem.dir(inner)])
+                fs.setListing(inner, [])
+            }
+            folder = inner
+        }
+        fs.put(path, text, at: time)
+    }
+
+    func on(_ isMac: Bool, _ path: String, _ text: String, at time: Double = 1000) {
+        if isMac { onMac(path, text, at: time) } else { onServer(path, text, at: time) }
+    }
+    func onSource(_ direction: SyncDirection, _ path: String, _ text: String, at time: Double = 1000) {
+        on(direction == .toServer, path, text, at: time)
+    }
+    func onDestination(_ direction: SyncDirection, _ path: String, _ text: String, at time: Double = 1000) {
+        on(direction == .toMac, path, text, at: time)
+    }
+
+    func textOnServer(_ path: String) -> String? { fs.content(at: "/srv/\(path)").map { String(decoding: $0, as: UTF8.self) } }
+    func textOnMac(_ path: String) -> String? { local.content("/mac/\(path)").map { String(decoding: $0, as: UTF8.self) } }
+    func text(_ direction: SyncDirection, _ path: String) -> String? {
+        direction == .toServer ? textOnServer(path) : textOnMac(path)
+    }
+
+    func compare(_ direction: SyncDirection = .toServer, skip: String = "") async throws -> FolderComparison {
+        try await manager.compare(mac: fileURL("/mac"), server: "/srv", direction: direction, skip: SkipRules(skip)) { _ in }
+    }
+
+    /// `without`: entries that are not chosen, by their paths.
+    func start(_ comparison: FolderComparison, without: [String] = []) -> TransferJob {
+        let trashed = trashed, trashError = trashError, local = local
+        let chosen = comparison.entries.filter { !without.contains($0.relative.joined(separator: "/")) }.map(\.id)
+        return manager.synchronize(comparison, chosen: Set(chosen), mac: fileURL("/mac"), server: "/srv") { url in
+            if let error = trashError.value { throw error }
+            trashed.change { $0.append(url.path(percentEncoded: false)) }
+            try local.removeItem(url)
+        }
+    }
+
+    @discardableResult
+    func run(_ comparison: FolderComparison, without: [String] = []) async -> TransferJob {
+        let job = start(comparison, without: without)
+        #expect(await waitDone(job))
+        #expect(questions.questions.isEmpty)
+        #expect(fs.openReaders == 0 && fs.openWriters == 0)
+        #expect(local.allPaths.allSatisfy { !$0.hasSuffix(".hostdeck-download") })
+        return job
+    }
+
+    func lose() {
+        isUp.change { $0 = false }
+        manager.connectionLost()
+    }
+
+    func restore(to route: ServerRoute? = nil) {
+        isUp.change { $0 = true }
+        manager.connectionRestored(to: route)
+    }
+
+    /// The connection stops answering at `call`, and is lost then.
+    func dropAt(_ call: String) {
+        fs.onCall = { fs, made in if made == call { fs.onCall = nil; fs.freeze() } }
+    }
+    func dropped() async {
+        #expect(await waitUntil { self.fs.stuckCalls > 0 })
+        lose()
+        fs.thaw()
+        fs.failStuck()
+    }
+}
+
+extension FakeFileSystem {
+    fileprivate func put(_ path: String, _ text: String, at time: Double) {
+        setContent(Data(text.utf8), at: "/srv/\(path)")
+        update("/srv/\(path)") { $0.modified = Date(timeIntervalSince1970: time) }
+    }
+}
+
+@MainActor private func messages(_ job: TransferJob) -> [String] { job.failures.map { "\($0.name): \($0.message)" } }
+
+@MainActor @Suite(.english, .timeLimit(.minutes(2))) struct SyncRunTests {
+    // MARK: What is done
+
+    @Test(arguments: bothWays) func oneFolderBecomesLikeTheOther(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        rig.onSource(direction, "new/deep/a", "a", at: 1500)
+        rig.onSource(direction, "changed", "longer", at: 2000)
+        rig.onSource(direction, "same", "s")
+        rig.onSource(direction, "kept/x", "x")
+        rig.onDestination(direction, "changed", "old", at: 1000)
+        rig.onDestination(direction, "same", "s")
+        rig.onDestination(direction, "kept/x", "x")
+        rig.onDestination(direction, "kept/y", "y")
+        rig.onDestination(direction, "old/deep/b", "b")
+        rig.onDestination(direction, "old/c", "c")
+        rig.fs.update("/srv/changed") { $0.permissions = Permissions(mode: 0o640) }
+        let comparison = try await rig.compare(direction)
+        let job = await rig.run(comparison)
+
+        #expect(job.isSync)
+        #expect(job.title == (direction == .toServer ? "Synchronizing “mac” to /srv" : "Synchronizing “srv” to /mac"))
+        #expect(job.state == .finished)
+        #expect(job.failures.isEmpty)
+        #expect(job.transferredFiles == 2)
+        #expect(job.fileCount == 2)
+        #expect(job.deletedFiles == 3)
+        #expect(job.verdict == .done)
+        #expect(!job.isIndeterminate)
+        #expect(rig.text(direction, "new/deep/a") == "a")
+        #expect(rig.text(direction, "changed") == "longer")
+        for gone in ["kept/y", "old/deep/b", "old/c"] { #expect(rig.text(direction, gone) == nil) }
+        #expect(rig.text(direction, "kept/x") == "x")
+        if direction == .toServer {
+            #expect(rig.fs.item(at: "/srv/old") == nil)
+            #expect(rig.fs.calls(.rmdir) == ["rmdir /srv/old/deep", "rmdir /srv/old"])
+            #expect(rig.fs.calls(.remove).count == 3)
+            #expect(rig.fs.calls(.delete).isEmpty)
+            #expect(rig.fs.item(at: "/srv/new/deep/a")?.modified == Date(timeIntervalSince1970: 1500))
+            #expect(rig.fs.item(at: "/srv/changed")?.modified == Date(timeIntervalSince1970: 2000))
+            #expect(rig.fs.item(at: "/srv/changed")?.permissions == Permissions(mode: 0o640))
+        } else {
+            #expect(!rig.local.exists("/mac/old"))
+            #expect(rig.trashed.value == ["/mac/kept/y", "/mac/old/c", "/mac/old/deep/b"])
+            #expect(rig.local.modified("/mac/changed") == Date(timeIntervalSince1970: 2000))
+            #expect(rig.fs.calls(.remove).isEmpty && rig.fs.calls(.write).isEmpty)
+        }
+        let again = try await rig.compare(direction)
+        #expect(again.entries.isEmpty)
+        #expect(again.unchanged == 4)
+    }
+
+    @Test(arguments: bothWays) func whatIsNotChosenStays(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        for name in ["a", "b"] { rig.onSource(direction, name, "new \(name)", at: 2000) }
+        rig.onDestination(direction, "b", "old")
+        for name in ["c", "d"] { rig.onDestination(direction, "old/\(name)", name) }
+        let job = await rig.run(try await rig.compare(direction), without: ["b", "old/d"])
+        #expect(job.failures.isEmpty)
+        #expect(rig.text(direction, "a") == "new a")
+        #expect(rig.text(direction, "b") == "old")
+        #expect(rig.text(direction, "old/c") == nil)
+        #expect(rig.text(direction, "old/d") == "d")
+        #expect(job.deletedFiles == 1)
+    }
+
+    /// Blocked entries are never done, and do not hold up deleting; a file that is newer there is replaced when chosen.
+    @Test func blockedAndNewer() async throws {
+        let rig = Rig()
+        rig.onMac("mixed", "file")
+        rig.onServer("mixed/x", "x")
+        rig.onMac("newer", "mine", at: 1000)
+        rig.onServer("newer", "theirs", at: 5000)
+        rig.onServer("gone", "g")
+        rig.local.addDirectory("/elsewhere")
+        rig.local.addSymlink("/mac/link", to: "/elsewhere")
+        let comparison = try await rig.compare()
+        #expect(comparison.entries.count == 3 && comparison.leftOut.count == 1)
+        let job = await rig.run(comparison)
+        #expect(job.failures.isEmpty)
+        #expect(rig.textOnServer("newer") == "mine")
+        #expect(rig.textOnServer("mixed/x") == "x")
+        #expect(rig.textOnServer("gone") == nil)
+    }
+
+    /// Nothing else than what was compared is done, however the folders were given.
+    @Test func otherFoldersThanThoseCompared() async throws {
+        let rig = Rig()
+        rig.onMac("a", "a")
+        rig.onServer("gone", "g")
+        rig.fs.setListing("/other", [])
+        let comparison = try await rig.compare(), all = Set(comparison.entries.map(\.id))
+        for (mac, server) in [("/mac", "/other"), ("/else", "/srv")] {
+            let job = rig.manager.synchronize(comparison, chosen: all, mac: fileURL(mac), server: server) { _ in }
+            #expect(await waitDone(job))
+            #expect(job.state == .failed(changed))
+        }
+        let otherTab = Rig()
+        otherTab.onMac("a", "a")
+        otherTab.onServer("gone", "g")
+        #expect(await otherTab.run(comparison).state == .failed("Connection lost"))
+        #expect(otherTab.textOnServer("gone") == "g")
+        #expect(rig.fs.calls(.write).isEmpty && rig.fs.calls(.remove).isEmpty)
+    }
+
+    // MARK: Folders
+
+    @Test(arguments: bothWays, [false, true]) func foldersThatAreMissing(_ direction: SyncDirection, appears: Bool) async throws {
+        let rig = Rig()
+        rig.onSource(direction, "x/y/file", "f")
+        if direction == .toServer {
+            rig.local.addDirectory("/mac/e/empty")
+        } else {
+            rig.fs.setListing("/srv", (rig.fs.listing("/srv") ?? []) + [FakeFileSystem.dir("/srv/e")])
+            rig.fs.setListing("/srv/e", [FakeFileSystem.dir("/srv/e/empty")])
+            rig.fs.setListing("/srv/e/empty", [])
+        }
+        let comparison = try await rig.compare(direction)
+        if appears {
+            rig.onDestination(direction, "x/y/theirs", "t")
+            // Right before it would be made.
+            rig.fs.onCall = { fs, call in
+                guard call == "mkdir /srv/e" else { return }
+                fs.setListing("/srv", (fs.listing("/srv") ?? []) + [FakeFileSystem.dir("/srv/e")])
+                fs.setListing("/srv/e", [])
+            }
+        }
+        let job = await rig.run(comparison)
+        #expect(job.failures.isEmpty)
+        #expect(rig.text(direction, "x/y/file") == "f")
+        #expect(rig.text(direction, "x/y/theirs") == (appears ? "t" : nil))
+        #expect(direction == .toServer ? rig.fs.listing("/srv/e/empty") != nil : rig.local.exists("/mac/e/empty"))
+    }
+
+    /// A link that has taken the place of a folder leads to files that nobody compared.
+    @Test(arguments: bothWays) func aLinkInThePlaceOfAFolder(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        rig.onSource(direction, "sub/new", "n")
+        rig.onSource(direction, "sub/changed", "longer", at: 2000)
+        rig.onSource(direction, "keep", "k")
+        rig.onDestination(direction, "sub/changed", "old")
+        rig.onDestination(direction, "gone/g", "g")
+        for entries in [["sub/new", "sub/changed"], ["gone/g"]] {
+            let comparison = try await rig.compare(direction)
+            for name in ["sub", "gone"] {
+                if direction == .toServer {
+                    rig.fs.update("/srv/\(name)") { $0.kind = .symlink(target: .directory) }
+                } else if rig.local.exists("/mac/\(name)"), !rig.local.exists("/real/\(name)") {
+                    rig.local.addDirectory("/real")
+                    try rig.local.moveItem(fileURL("/mac/\(name)"), to: fileURL("/real/\(name)"), replacing: false)
+                    rig.local.addSymlink("/mac/\(name)", to: "/real/\(name)")
+                }
+            }
+            let others = comparison.entries.map { $0.relative.joined(separator: "/") }.filter { !entries.contains($0) }
+            let job = await rig.run(comparison, without: others)
+            #expect(Set(messages(job).map { String($0.split(separator: ":")[1].dropFirst()) }) == [changed])
+            #expect(job.transferredFiles == 0 && job.deletedFiles == 0)
+            if direction == .toServer { for name in ["sub", "gone"] { rig.fs.update("/srv/\(name)") { $0.kind = .directory } } } else {
+                for name in ["sub", "gone"] {
+                    try rig.local.removeItem(fileURL("/mac/\(name)"))
+                    try rig.local.moveItem(fileURL("/real/\(name)"), to: fileURL("/mac/\(name)"), replacing: false)
+                }
+            }
+        }
+        #expect(rig.text(direction, "gone/g") == "g")
+        #expect(rig.text(direction, "sub/changed") == "old")
+        #expect(rig.text(direction, "sub/new") == nil)
+    }
+
+    /// The same on a real disk, where a path leads through the link.
+    @Test func aLinkInThePlaceOfAFolderOnTheDisk() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "hostdeck-sync-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let mac = root.appending(path: "mac"), moved = root.appending(path: "moved"), sub = mac.appending(path: "sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        for name in ["changed", "gone"] { try Data("old".utf8).write(to: sub.appending(path: name)) }
+        let fs = FakeFileSystem(), trashed = Box(0)
+        fs.setListing("/srv", [FakeFileSystem.dir("/srv/sub")])
+        fs.setListing("/srv/sub", [])
+        fs.put("sub/changed", "longer", at: 2000)
+        let manager = TransferManager(fileSystem: { () async throws(RemoteError) in fs }, local: RealLocalFileSystem(),
+                                      maxParallelFiles: 1, localPaths: LocalPathRegistry())
+        let comparison = try await manager.compare(mac: mac, server: "/srv", direction: .toMac, skip: SkipRules("")) { _ in }
+        #expect(comparison.entries.count == 2)
+        try FileManager.default.moveItem(at: sub, to: moved)
+        try FileManager.default.createSymbolicLink(at: sub, withDestinationURL: moved)
+        for entry in comparison.entries {
+            let job = manager.synchronize(comparison, chosen: [entry.id], mac: mac, server: "/srv") { _ in trashed.change { $0 += 1 } }
+            #expect(await waitDone(job))
+            #expect(messages(job) == ["\(entry.destination.joined(separator: "/")): \(changed)"])
+        }
+        #expect(trashed.value == 0)
+        for name in ["changed", "gone"] { #expect(try Data(contentsOf: moved.appending(path: name)) == Data("old".utf8)) }
+    }
+
+    /// The source has `kept`, though empty; `partly` still has something that is skipped.
+    @Test(arguments: bothWays) func foldersThatStay(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        rig.onSource(direction, "a", "a")
+        rig.onDestination(direction, "a", "a")
+        if direction == .toServer { rig.local.addDirectory("/mac/kept") } else {
+            rig.fs.setListing("/srv", (rig.fs.listing("/srv") ?? []) + [FakeFileSystem.dir("/srv/kept")])
+            rig.fs.setListing("/srv/kept", [])
+        }
+        rig.onDestination(direction, "kept/x", "x")
+        rig.onDestination(direction, "partly/in/y", "y")
+        rig.onDestination(direction, "partly/z.log", "z")
+        let job = await rig.run(try await rig.compare(direction, skip: "*.log"))
+        #expect(job.failures.isEmpty)
+        #expect(job.deletedFiles == 2)
+        let has: (String) -> Bool = { direction == .toServer ? rig.fs.listing("/srv/\($0)") != nil : rig.local.exists("/mac/\($0)") }
+        #expect(has("kept"))
+        #expect(has("partly"))
+        #expect(!has("partly/in"))
+        #expect(rig.text(direction, "partly/z.log") == "z")
+        // Nobody is even asked to remove a folder that has something in it.
+        #expect(rig.fs.calls(.rmdir) == (direction == .toServer ? ["rmdir /srv/partly/in"] : []))
+    }
+
+    // MARK: Changed after the comparison
+
+    enum Change: CaseIterable { case size, date, gone, folder }
+
+    @Test(arguments: bothWays, Change.allCases)
+    func aFileThatChangedIsLeftAlone(_ direction: SyncDirection, _ change: Change) async throws {
+        for path in ["added", "replaced", "deleted"] {
+            let rig = Rig()
+            rig.onSource(direction, "added", "new")
+            rig.onSource(direction, "replaced", "longer", at: 2000)
+            rig.onDestination(direction, "replaced", "old")
+            rig.onDestination(direction, "deleted", "del")
+            rig.onDestination(direction, "other", "o")
+            let comparison = try await rig.compare(direction)
+            if path == "added", change == .gone { continue }
+            var expected: String?
+            switch change {
+            case .size: rig.onDestination(direction, path, "theirs!"); expected = "theirs!"
+            case .date: rig.onDestination(direction, path, "old", at: 1001); expected = "old"
+            case .gone: if direction == .toServer { rig.fs.vanish("/srv/\(path)") } else { try rig.local.removeItem(fileURL("/mac/\(path)")) }
+            case .folder:
+                if direction == .toServer {
+                    rig.fs.vanish("/srv/\(path)")
+                    rig.onServer("\(path)/in", "i")
+                } else {
+                    rig.local.addDirectory("/mac/\(path)")
+                    rig.onMac("\(path)/in", "i")
+                }
+            }
+            let job = await rig.run(comparison)
+            #expect(job.state == .finished)
+            #expect(rig.text(direction, path) == expected)
+            if change == .folder { #expect(rig.text(direction, "\(path)/in") == "i") }
+            let name = direction == .toServer ? "srv" : "mac"
+            if path == "deleted" {
+                #expect(messages(job) == ["deleted: \(changed)"])
+                #expect(job.deletedFiles == 1)
+                #expect(rig.text(direction, "other") == nil)
+            } else {
+                #expect(messages(job) == ["\(path): \(changed)", "\(name): \(nothingDeleted)"])
+                #expect(job.deletedFiles == 0)
+                #expect(rig.text(direction, "other") == "o")
+                #expect(rig.text(direction, "deleted") == "del")
+                #expect(job.transferredFiles == 1)
+            }
+            // No other name either.
+            #expect(rig.fs.listing("/srv")?.contains { $0.name.contains(" 2") } == false)
+            #expect(job.savedAside.isEmpty)
+        }
+    }
+
+    /// The file on the Mac changes, or appears, while the download is on its way.
+    @Test(arguments: [false, true]) func changedDuringTheDownload(isNew: Bool) async throws {
+        let rig = Rig(), local = rig.local
+        rig.onServer("a", "longer", at: 2000)
+        if !isNew { rig.onMac("a", "old") }
+        rig.onMac("gone", "g")
+        let comparison = try await rig.compare(.toMac)
+        rig.fs.onCall = { _, call in
+            if call == "read /srv/a" { local.addFile("/mac/a", Data("edited".utf8), modified: Date(timeIntervalSince1970: 3000)) }
+        }
+        let job = await rig.run(comparison)
+        #expect(messages(job) == ["a: \(changed)", "mac: \(nothingDeleted)"])
+        #expect(rig.textOnMac("a") == "edited")
+        #expect(rig.textOnMac("gone") == "g")
+        #expect(job.savedAside.isEmpty)
+        #expect(rig.local.allPaths.filter { $0.hasPrefix("/mac/") } == ["/mac/a", "/mac/gone"])
+    }
+
+    /// Nobody can change a file in this very moment without being noticed: the move itself refuses to replace.
+    @Test func aNewFileAppearsAtTheLastMoment() async throws {
+        let rig = Rig(), local = rig.local
+        rig.onServer("a", "a")
+        let comparison = try await rig.compare(.toMac)
+        local.setBeforeMove { to in local.addFile(to, Data("theirs".utf8)) }
+        #expect(messages(await rig.run(comparison)) == ["a: \(changed)"])
+        #expect(rig.textOnMac("a") == "theirs")
+    }
+
+    @Test(arguments: [9, 11]) func aLookIsAtMostTenSecondsOld(seconds: Int) async throws {
+        let rig = Rig(parallel: 1), clock = rig.clock
+        for name in ["a", "b"] {
+            rig.onMac(name, "longer", at: 2000)
+            rig.onServer(name, "old")
+        }
+        let comparison = try await rig.compare()
+        rig.fs.clearCalls()
+        // While `b` waits for its turn.
+        rig.fs.onCall = { fs, call in
+            guard call == "write /srv/a" else { return }
+            clock.change { $0 += .seconds(seconds) }
+            fs.put("b", "theirs", at: 1000)
+        }
+        let job = await rig.run(comparison)
+        #expect(rig.fs.calls(.list).count == (seconds == 9 ? 1 : 2))
+        #expect(messages(job) == (seconds == 9 ? [] : ["b: \(changed)"]))
+        #expect(rig.textOnServer("b") == (seconds == 9 ? "longer" : "theirs"))
+    }
+
+    @Test func deletionsLookAgainToo() async throws {
+        let rig = Rig(), clock = rig.clock
+        rig.onMac("keep", "k")
+        for name in ["a", "b"] { rig.onServer(name, "old") }
+        let comparison = try await rig.compare()
+        rig.fs.onCall = { fs, call in
+            guard call == "remove /srv/a" else { return }
+            clock.change { $0 += .seconds(11) }
+            fs.put("b", "theirs", at: 1000)
+        }
+        let job = await rig.run(comparison, without: ["keep"])
+        #expect(messages(job) == ["b: \(changed)"])
+        #expect(rig.textOnServer("b") == "theirs")
+        #expect(job.deletedFiles == 1)
+        #expect(job.verdict == .partial)
+    }
+
+    /// Of a link on the server the file behind it is written over, so that is the one that must not have changed.
+    @Test(arguments: [false, true]) func aLinkOnTheServer(changes: Bool) async throws {
+        let rig = Rig()
+        rig.onMac("a", "longer", at: 2000)
+        rig.onServer("a", "old")
+        rig.fs.makeLink("/srv/a", targetDate: Date(timeIntervalSince1970: 1000))
+        let comparison = try await rig.compare()
+        if changes { rig.fs.setTargetDate("/srv/a", Date(timeIntervalSince1970: 1001)) }
+        let job = await rig.run(comparison)
+        #expect(messages(job) == (changes ? ["a: \(changed)"] : []))
+        #expect(rig.textOnServer("a") == (changes ? "old" : "longer"))
+        #expect(rig.fs.item(at: "/srv/a")?.kind == .symlink(target: .file))
+    }
+
+    /// As in every download the link is replaced, not the file it leads to.
+    @Test(arguments: [false, true]) func aLinkOnTheMac(isSync: Bool) async throws {
+        let rig = Rig()
+        rig.onServer("a", "longer", at: 2000)
+        rig.local.addFile("/elsewhere", Data("old".utf8), modified: Date(timeIntervalSince1970: 1000))
+        rig.local.addSymlink("/mac/a", to: "/elsewhere")
+        if isSync {
+            #expect(await rig.run(try await rig.compare(.toMac)).failures.isEmpty)
+        } else {
+            #expect(await waitDone(rig.manager.download([rig.fs.item(at: "/srv/a")!], to: fileURL("/mac"))))
+        }
+        #expect(rig.textOnMac("a") == "longer")
+        #expect(rig.local.content("/elsewhere") == Data("old".utf8))
+    }
+
+    /// Another transfer of the app is about to put a file there.
+    @Test func aPlaceThatAnotherDownloadHolds() async throws {
+        let rig = Rig()
+        rig.onServer("a", "a")
+        rig.onServer("big", "b")
+        rig.onMac("gone", "g")
+        let comparison = try await rig.compare(.toMac)
+        rig.fs.setDelay(.read, "/srv/big", .seconds(30))
+        rig.onServer("sub/a", "other")
+        rig.fs.setDelay(.read, "/srv/sub/a", .seconds(30))
+        let other = rig.manager.download([rig.fs.item(at: "/srv/sub/a")!], to: fileURL("/mac"))
+        #expect(await waitUntil { rig.fs.openReaders == 1 })
+        let job = rig.start(comparison, without: ["big"])
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["a: \(changed)", "mac: \(nothingDeleted)"])
+        other.cancel()
+        #expect(await waitDone(other))
+    }
+
+    // MARK: Names that a listing does not show
+
+    enum Hiding: CaseIterable { case incomplete, dotNames }
+
+    @Test(arguments: Hiding.allCases, [false, true]) func aHiddenFileIsAskedFor(_ hiding: Hiding, isThere: Bool) async throws {
+        let rig = Rig()
+        rig.fs.createsExclusively = false
+        if hiding == .incomplete { rig.fs.makeIncomplete("/srv") } else { rig.fs.hidesDotNames = true }
+        rig.onMac(".env", "mine")
+        rig.onMac("plain", "p")
+        let comparison = try await rig.compare()
+        rig.fs.onCall = { fs, call in if isThere, call == "stat /srv/.env" { fs.put(".env", "theirs", at: 1) } }
+        let job = await rig.run(comparison)
+        #expect(messages(job) == (isThere ? [".env: \(changed)"] : []))
+        #expect(rig.textOnServer(".env") == (isThere ? "theirs" : "mine"))
+        #expect(rig.textOnServer("plain") == "p")
+        #expect(rig.fs.calls(.stat).sorted() == (hiding == .incomplete ? ["stat /srv/.env", "stat /srv/plain"] : ["stat /srv/.env"]))
+    }
+
+    @Test func aHiddenFolderIsFound() async throws {
+        let rig = Rig()
+        rig.fs.hidesDotNames = true
+        rig.onMac(".well-known/a", "a")
+        let comparison = try await rig.compare()
+        rig.fs.setError(.mkdir, "/srv/.well-known", .alreadyExists(path: "/srv/.well-known"))
+        rig.fs.onCall = { fs, call in
+            guard call == "mkdir /srv/.well-known" else { return }
+            fs.setListing("/srv", [FakeFileSystem.dir("/srv/.well-known")])
+            fs.setListing("/srv/.well-known", [])
+        }
+        #expect(await rig.run(comparison).failures.isEmpty)
+        #expect(rig.textOnServer(".well-known/a") == "a")
+    }
+
+    /// The server takes `readme` and `README`, which has appeared since, for one file.
+    @Test(arguments: [false, true]) func aNameInAnotherLetterCase(exclusive: Bool) async throws {
+        let rig = Rig()
+        rig.fs.ignoresCase = true
+        rig.fs.createsExclusively = exclusive
+        rig.onMac("readme", "mine")
+        rig.onServer("gone", "g")
+        let comparison = try await rig.compare()
+        rig.onServer("README", "theirs")
+        let job = await rig.run(comparison)
+        #expect(messages(job) == ["readme: \(changed)", "srv: \(nothingDeleted)"])
+        #expect(rig.textOnServer("README") == "theirs")
+        #expect(rig.fs.listing("/srv")?.map(\.name).sorted() == ["README", "gone"])
+        #expect(rig.fs.calls(.remove).isEmpty)
+    }
+
+    /// The Mac's disk keeps letter case apart. The server may, too, or take the second file for the first one.
+    @Test(arguments: [false, true]) func twoNewFilesThatDifferInLetterCase(ignoresCase: Bool) async throws {
+        let rig = Rig()
+        rig.fs.ignoresCase = ignoresCase
+        rig.fs.createsExclusively = false
+        rig.onMac("a.txt", "small")
+        rig.onMac("A.txt", "LARGE")
+        let comparison = try await rig.compare()
+        #expect(comparison.entries.map(\.action) == [.add, .add])
+        rig.fs.clearCalls()
+        // One after the other: between the server's look for a name and the upload another file could get in.
+        let openAtOnce = Box(0)
+        for name in ["a.txt", "A.txt"] { rig.fs.setDelay(.write, "/srv/\(name)", .milliseconds(100)) }
+        rig.fs.onCall = { fs, call in
+            guard call.hasPrefix("write ") else { return }
+            let writers = fs.openWriters
+            openAtOnce.change { $0 = max($0, writers) }
+        }
+        let job = await rig.run(comparison)
+        #expect(messages(job).count == (ignoresCase ? 1 : 0))
+        #expect(rig.fs.calls(.write).count == 2)
+        #expect(openAtOnce.value == 0)
+        if ignoresCase {
+            #expect(["small", "LARGE"].contains(rig.textOnServer("a.txt")))
+            #expect(rig.fs.listing("/srv")?.count == 1)
+        } else {
+            #expect(rig.textOnServer("a.txt") == "small")
+            #expect(rig.textOnServer("A.txt") == "LARGE")
+        }
+    }
+
+    // MARK: Whether the source has it after all
+
+    enum Reappearance: CaseIterable { case file, folder, otherCase, folderGone, folderEmpty }
+
+    @Test(arguments: bothWays, Reappearance.allCases)
+    func nothingIsDeletedThatTheSourceMayHave(_ direction: SyncDirection, _ what: Reappearance) async throws {
+        let rig = Rig()
+        rig.onSource(direction, "keep", "k")
+        rig.onDestination(direction, "keep", "k")
+        rig.onDestination(direction, "sub/x", "x")
+        let comparison = try await rig.compare(direction)
+        #expect(comparison.entries.map(\.action) == [.delete])
+        switch what {
+        case .file: rig.onSource(direction, "sub/x", "back")
+        case .folder: rig.onSource(direction, "sub", "a file now")
+        case .otherCase: rig.onSource(direction, "SUB", "a file now")
+        case .folderGone:
+            if direction == .toServer { try rig.local.removeItem(fileURL("/mac")) } else { rig.fs.setError(.list, "/srv", .notFound(path: "/srv")) }
+        case .folderEmpty:
+            // As when a disk was ejected.
+            if direction == .toServer { try rig.local.removeItem(fileURL("/mac/keep")) } else { rig.fs.vanish("/srv/keep") }
+        }
+        let job = await rig.run(comparison)
+        #expect(messages(job) == ["sub/x: \(maybeElsewhere)"])
+        #expect(rig.text(direction, "sub/x") == "x")
+        #expect(job.deletedFiles == 0)
+        #expect(job.verdict == .failed)
+    }
+
+    @Test(arguments: [RemoteError.permissionDenied(action: .list, path: "/srv/x", user: "u"), .other("?"), .timeout, .tooManyConnections])
+    func anUnclearAnswerOfTheSource(_ error: RemoteError) async throws {
+        let rig = Rig()
+        rig.onServer("keep", "k")
+        for name in ["x", "y"] { rig.onMac(name, name) }
+        let comparison = try await rig.compare(.toMac)
+        rig.fs.setError(.missing, "/srv/x", error)
+        let job = await rig.run(comparison, without: ["keep"])
+        #expect(job.state == .finished)
+        #expect(messages(job) == ["x: \(maybeElsewhere)"])
+        #expect(rig.trashed.value == ["/mac/y"])
+    }
+
+    /// The Mac does not say that the file is not there, only that it cannot tell.
+    @Test func aDiskThatCannotTell() async throws {
+        let rig = Rig()
+        rig.onMac("keep", "k")
+        rig.onMac("sub/z", "z")
+        rig.onServer("keep", "k")
+        rig.onServer("sub/x", "x")
+        rig.onServer("sub/z", "z")
+        let comparison = try await rig.compare()
+        rig.local.setListError("/mac/sub", LocalFileError("No access."))
+        #expect(messages(await rig.run(comparison)) == ["sub/x: \(maybeElsewhere)"])
+        #expect(rig.textOnServer("sub/x") == "x")
+    }
+
+    /// A folder that the source does not have is asked for once, and again after ten seconds.
+    @Test func aMissingFolderIsAskedForOnce() async throws {
+        let rig = Rig(), clock = rig.clock, trashed = rig.trashed
+        rig.onServer("keep", "k")
+        for name in ["a", "b", "c", "d"] { rig.onMac("old/deep/\(name)", name) }
+        let comparison = try await rig.compare(.toMac)
+        rig.fs.clearCalls()
+        let isLater = Box(false)
+        rig.local.setAfterAttributes { _ in
+            guard trashed.value.count == 2, !isLater.change({ was in defer { was = true }; return was }) else { return }
+            clock.change { $0 += .seconds(11) }
+        }
+        let job = await rig.run(comparison, without: ["keep"])
+        #expect(job.failures.isEmpty)
+        #expect(job.deletedFiles == 4)
+        #expect(rig.fs.calls(.missing) == ["missing /srv/old", "missing /srv/old"])
+        #expect(!rig.local.exists("/mac/old"))
+        #expect(rig.local.exists("/mac"))
+    }
+
+    /// Folders without any file are as good as nothing.
+    @Test(arguments: [false, true]) func anEmptySourceDeletesNothing(hasFolder: Bool) async throws {
+        let rig = Rig()
+        if hasFolder { rig.local.addDirectory("/mac/empty") }
+        rig.onServer("a", "a")
+        let comparison = try await rig.compare()
+        #expect(comparison.sourceIsEmpty)
+        #expect(messages(await rig.run(comparison, without: ["empty"])) == ["a: \(maybeElsewhere)"])
+        #expect(rig.textOnServer("a") == "a")
+    }
+
+    // MARK: Dates
+
+    @Test(arguments: [nil, RemoteError.permissionDenied(action: .write, path: "/srv/a", user: "u"), .timeout])
+    func aDateThatCannotBeSet(_ error: RemoteError?) async throws {
+        let rig = Rig()
+        rig.onMac("a", "a")
+        rig.onServer("gone", "g")
+        if let error { rig.fs.setError(.date, "/srv/a", error) } else { rig.fs.setsDates = false }
+        let job = await rig.run(try await rig.compare())
+        #expect(job.failures.isEmpty)
+        #expect(job.transferredFiles == 1)
+        #expect(job.deletedFiles == 1)
+        #expect(rig.fs.calls(.date).count == 1)
+    }
+
+    @Test func anOrdinaryUploadSetsNoDate() async throws {
+        let rig = Rig()
+        rig.onMac("a", "a")
+        #expect(await waitDone(rig.manager.upload([fileURL("/mac/a")], to: "/srv")))
+        #expect(rig.textOnServer("a") == "a")
+        #expect(rig.fs.calls(.date).isEmpty)
+    }
+
+    /// The file is edited while it is sent: the date must be the one of what was sent, so that it shows as changed.
+    @Test func theDateIsThatOfWhatWasSent() async throws {
+        let rig = Rig(), local = rig.local
+        rig.onMac("a", "before", at: 1000)
+        let comparison = try await rig.compare()
+        rig.fs.onCall = { _, call in
+            if call == "date /srv/a" { local.addFile("/mac/a", Data("after!".utf8), modified: Date(timeIntervalSince1970: 5000)) }
+        }
+        #expect(await rig.run(comparison).failures.isEmpty)
+        #expect(rig.fs.item(at: "/srv/a")?.modified == Date(timeIntervalSince1970: 1000))
+        #expect(try await rig.compare().entries.map(\.action) == [.replace])
+    }
+
+    // MARK: When something goes wrong
+
+    @Test(arguments: bothWays) func aFailedTransferHoldsUpAllDeletions(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        for name in ["a", "b"] { rig.onSource(direction, name, name) }
+        for name in ["x", "y"] { rig.onDestination(direction, name, name) }
+        let comparison = try await rig.compare(direction)
+        rig.fs.setError(direction == .toServer ? .write : .read, "/srv/a", .other("No."))
+        let job = await rig.run(comparison)
+        #expect(job.state == .finished)
+        #expect(messages(job) == ["a: No.", "\(direction == .toServer ? "srv" : "mac"): \(nothingDeleted)"])
+        #expect(rig.text(direction, "b") == "b")
+        #expect(job.deletedFiles == 0)
+        for name in ["x", "y"] { #expect(rig.text(direction, name) == name) }
+        // Without any deletion there is nothing to say about it.
+        let second = try await rig.compare(direction)
+        #expect(messages(await rig.run(second, without: ["x", "y"])) == ["a: No."])
+    }
+
+    @Test func anInterruptedUploadGoesOnAndGetsItsDate() async throws {
+        let rig = Rig(), content = Data((0..<5_000_000).map { UInt8(truncatingIfNeeded: ($0 &* 31) ^ ($0 >> 8)) })
+        rig.local.addFile("/mac/big", content, modified: Date(timeIntervalSince1970: 1234))
+        rig.onServer("gone", "g")
+        let comparison = try await rig.compare()
+        rig.fs.freeze(after: 3_000_000, .write, "/srv/big")
+        let job = rig.start(comparison)
+        await rig.dropped()
+        #expect(job.state == .waiting)
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty)
+        #expect(rig.fs.content(at: "/srv/big") == content)
+        #expect(rig.fs.bytesWritten == content.count)
+        #expect(rig.fs.item(at: "/srv/big")?.modified == Date(timeIntervalSince1970: 1234))
+        #expect(job.deletedFiles == 1)
+    }
+
+    /// The connection goes while the server is being looked at: what is there now was not made by this upload, even if
+    /// it is empty like a file that was just opened.
+    @Test func lostDuringTheLook() async throws {
+        let rig = Rig()
+        rig.onMac("a", "mine")
+        let comparison = try await rig.compare()
+        rig.dropAt("list /srv")
+        let job = rig.start(comparison)
+        await rig.dropped()
+        rig.onServer("a", "")
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["a: \(changed)"])
+        #expect(rig.textOnServer("a") == "")
+        #expect(rig.fs.calls(.write).isEmpty)
+    }
+
+    /// The question to open the file got lost, and somebody changed or removed the file meanwhile.
+    @Test(arguments: [false, true]) func lostWhileOpening(isGone: Bool) async throws {
+        let rig = Rig()
+        rig.onMac("a", "longer", at: 2000)
+        rig.onServer("a", "old")
+        let comparison = try await rig.compare()
+        rig.dropAt("write /srv/a")
+        let job = rig.start(comparison)
+        await rig.dropped()
+        if isGone { rig.fs.vanish("/srv/a") } else { rig.onServer("a", "theirs") }
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["a: \(changed)"])
+        #expect(rig.textOnServer("a") == (isGone ? nil : "theirs"))
+    }
+
+    @Test(arguments: bothWays) func lostBetweenTransfersAndDeletions(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        rig.onSource(direction, "a", "a")
+        for name in ["x", "y"] { rig.onDestination(direction, name, name) }
+        let comparison = try await rig.compare(direction)
+        rig.dropAt(direction == .toServer ? "remove /srv/x" : "missing /srv/x")
+        let job = rig.start(comparison)
+        await rig.dropped()
+        #expect(job.state == .waiting)
+        #expect(rig.text(direction, "a") == "a")
+        rig.onDestination(direction, "y", "edited")
+        rig.fs.clearCalls()
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(job.state == .finished)
+        #expect(messages(job) == ["y: \(changed)"])
+        #expect(rig.text(direction, "x") == nil)
+        #expect(rig.text(direction, "y") == "edited")
+        #expect(job.deletedFiles == 1)
+        #expect(rig.fs.calls(.list).contains("list /srv"))
+    }
+
+    /// The server has deleted the file, and only its answer was lost.
+    @Test func theAnswerToADeletionIsLost() async throws {
+        let rig = Rig()
+        rig.onMac("keep", "k")
+        rig.onServer("x", "x")
+        let comparison = try await rig.compare()
+        rig.dropAt("remove /srv/x")
+        let job = rig.start(comparison, without: ["keep"])
+        await rig.dropped()
+        rig.fs.vanish("/srv/x")
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(job.failures.isEmpty)
+        #expect(job.deletedFiles == 1)
+    }
+
+    @Test(arguments: bothWays) func anotherServerAfterTheDrop(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        rig.onSource(direction, "a", "a")
+        rig.onDestination(direction, "a", "a")
+        for name in ["x", "y"] { rig.onDestination(direction, name, name) }
+        let comparison = try await rig.compare(direction)
+        rig.dropAt(direction == .toServer ? "remove /srv/x" : "missing /srv/x")
+        let job = rig.start(comparison)
+        await rig.dropped()
+        rig.fs.clearCalls()
+        rig.restore(to: Rig.other)
+        #expect(await waitDone(job))
+        #expect(job.state == .failed("Connection lost"))
+        #expect(job.deletedFiles == 0)
+        // The comparison is of no use any more, either.
+        #expect(await rig.run(comparison).state == .failed("Connection lost"))
+        #expect(rig.fs.calls.isEmpty)
+        for name in ["x", "y"] { #expect(rig.text(direction, name) == name) }
+    }
+
+    /// A file that has not begun yet when the tab gets another server does not go there, nor come from there.
+    @Test(arguments: bothWays) func anotherServerBeforeAFileBegins(_ direction: SyncDirection) async throws {
+        let rig = Rig(parallel: 1), another = UUID()
+        rig.onSource(direction, "a", "longer", at: 2000)
+        rig.onDestination(direction, "a", "old")
+        let comparison = try await rig.compare(direction)
+        #expect(await rig.manager.slots.acquire(small: false, job: another))
+        let job = rig.start(comparison)
+        #expect(await waitUntil { job.state == .running })
+        rig.lose()
+        rig.restore(to: Rig.other)
+        rig.fs.clearCalls()
+        rig.manager.slots.release(small: false)
+        #expect(await waitDone(job))
+        #expect(job.state == .failed("Connection lost"))
+        #expect(rig.text(direction, "a") == "old")
+        #expect(rig.fs.calls(.write).isEmpty && rig.fs.calls(.read).isEmpty)
+        #expect(await rig.run(comparison).state == .failed("Connection lost"))
+        #expect(rig.text(direction, "a") == "old")
+    }
+
+    @Test func theTabGetsAnotherServerWhileComparing() async throws {
+        let rig = Rig()
+        rig.onMac("a", "a")
+        rig.onServer("sub/x", "x")
+        rig.dropAt("list /srv/sub")
+        let comparing = spawn { _ = try await rig.compare() }
+        await rig.dropped()
+        rig.restore(to: Rig.other)
+        #expect(await comparing.value == .connectionLost)
+    }
+
+    @Test(arguments: bothWays) func stoppedWhileDeleting(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        rig.onSource(direction, "keep", "k")
+        for name in ["a", "b", "c"] { rig.onDestination(direction, "old/\(name)", name) }
+        let comparison = try await rig.compare(direction)
+        rig.dropAt(direction == .toServer ? "remove /srv/old/b" : "missing /srv/old")
+        let job = rig.start(comparison, without: ["keep"])
+        #expect(await waitUntil { rig.fs.stuckCalls > 0 })
+        job.cancel()
+        rig.lose()
+        rig.fs.thaw()
+        rig.fs.failStuck()
+        #expect(await waitDone(job))
+        #expect(job.state == .cancelled)
+        #expect(job.deletedFiles == (direction == .toServer ? 1 : 0))
+        #expect(rig.text(direction, "old/c") == "c")
+        #expect(rig.fs.calls(.rmdir).isEmpty)
+    }
+
+    /// A deletion that is under way when the job is stopped is waited for, and counted.
+    @Test func aDeletionUnderWayIsCounted() async throws {
+        let rig = Rig(), job = Box<TransferJob?>(nil)
+        rig.onMac("keep", "k")
+        for name in ["a", "b", "c"] { rig.onServer(name, name) }
+        let comparison = try await rig.compare()
+        rig.fs.setDelay(.remove, "/srv/b", .milliseconds(1))
+        rig.fs.onCall = { _, call in
+            guard call == "remove /srv/b" else { return }
+            DispatchQueue.main.sync { MainActor.assumeIsolated { job.value?.cancel() } }
+        }
+        let started = rig.start(comparison, without: ["keep"])
+        job.change { $0 = started }
+        #expect(await waitDone(started))
+        #expect(started.state == .cancelled)
+        #expect(started.deletedFiles == 2)
+        #expect(rig.fs.listing("/srv")?.map(\.name) == ["c"])
+    }
+
+    @Test func stoppedWhileTransferring() async throws {
+        let rig = Rig()
+        rig.onMac("a", "a")
+        rig.onServer("x", "x")
+        let comparison = try await rig.compare()
+        rig.fs.setDelay(.write, "/srv/a", .seconds(30))
+        let job = rig.start(comparison)
+        #expect(await waitUntil { rig.fs.openWriters == 1 })
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(job.state == .cancelled)
+        #expect(messages(job) == ["srv: \(nothingDeleted)"])
+        #expect(rig.textOnServer("x") == "x")
+    }
+
+    @Test func theTrashRefuses() async throws {
+        let rig = Rig()
+        rig.onServer("keep", "k")
+        rig.onMac("old/x", "x")
+        rig.trashError.change { $0 = LocalFileError("No Trash here.") }
+        let job = await rig.run(try await rig.compare(.toMac), without: ["keep"])
+        #expect(messages(job) == ["old/x: No Trash here."])
+        #expect(rig.textOnMac("old/x") == "x")
+        #expect(job.deletedFiles == 0)
+    }
+
+    @Test func theServerRefusesToDelete() async throws {
+        let rig = Rig()
+        rig.onMac("keep", "k")
+        for name in ["x", "y"] { rig.onServer(name, name) }
+        let comparison = try await rig.compare()
+        rig.fs.setError(.remove, "/srv/x", .other("No."))
+        let job = await rig.run(comparison, without: ["keep"])
+        #expect(messages(job) == ["x: No."])
+        #expect(job.deletedFiles == 1)
+        #expect(job.verdict == .partial)
+    }
+
+    @Test func foldersReadSoFarAreTold() async throws {
+        let rig = Rig(), told = Box<[Int]>([])
+        for number in 0..<20 { rig.onMac("\(number)/a", "a") }
+        _ = try await rig.manager.compare(mac: fileURL("/mac"), server: "/srv", direction: .toServer, skip: SkipRules("")) { count in
+            told.change { $0.append(count) }
+        }
+        #expect(told.value.last == 22)
+        #expect(told.value == told.value.sorted())
+        rig.lose()
+        await #expect(throws: RemoteError.connectionLost) { _ = try await rig.compare() }
+    }
+}

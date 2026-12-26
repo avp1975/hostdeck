@@ -166,6 +166,10 @@ extension FileTransfer {
                 try await fs.chmod(path, Permissions(mode: permissions & 0o777))
             }
         }
+        // That of the file that was sent. Without it the copy counts as newer, which is no difference.
+        if settled != nil, let date = state.source?.modified {
+            _ = try? await remote(calls) { fs throws(RemoteError) in try await fs.setModified(path, date) }
+        }
     }
 
     // MARK: Opening
@@ -178,9 +182,17 @@ extension FileTransfer {
         let wasAsked = state.asked
         state.asked = true
         state.writer = nil
+        // Right before every try, as a file may wait long for its turn.
+        let check: SyncTransfer? = if case .first = start { settled } else { nil }
+        let gate = OpeningGate(isOpen: check == nil), number = calls.number
         do throws(RemoteError) {
             let writer = try await opened(calls, &holdsSlot) { fs throws(RemoteError) in
-                try await fs.openWrite(path, mode: mode, permissions: permissions)
+                if let check {
+                    gate.close()
+                    try await check.look(fs, number)
+                    guard gate.open() else { throw .cancelled }
+                }
+                return try await fs.openWrite(path, mode: mode, permissions: permissions)
             }
             state.opened = true
             state.sent = SentRecord()
@@ -190,7 +202,8 @@ extension FileTransfer {
         } catch {
             // `.cancelled` means that the server was not asked (see `RemoteFileSystem.openWrite`; earlier tries, if
             // any, were refused by the server), and any other answer that it did nothing.
-            if !error.isInterruption(goingOn: true) { state.asked = wasAsked }
+            if !error.isInterruption(goingOn: true) || !gate.lock() { state.asked = wasAsked }
+            if settled != nil, case .alreadyExists = error { throw .changedSinceComparison }
             throw .remote(error)
         }
     }
@@ -249,7 +262,7 @@ extension FileTransfer {
     /// made over an earlier connection.
     private func startFirst(_ path: String, _ calls: TransferCalls,
                             _ state: inout UploadState) async throws(Failure) -> UploadStart {
-        if !state.isNew, let replaced, replaced.connection != calls.number {
+        if settled == nil, !state.isNew, let replaced, replaced.connection != calls.number {
             try await lookAtReplaced(replaced, path, calls, &state, isFresh: false)
         }
         return .first
@@ -265,6 +278,7 @@ extension FileTransfer {
         }
         switch answer {
         case .unchanged: break
+        case .changed where settled != nil, .gone where settled != nil: throw .changedSinceComparison
         case .changed: throw .targetChanged
         case .gone: state.isNew = true
         }
@@ -560,9 +574,11 @@ extension FileTransfer {
             // The connection to the server is in order, so nothing else shows why the file was given up.
             if state.opened || state.emptied { progress.fail(display, Self.partialMessage(path) + ". " + failure.message) } else { report() }
         }
-        if case .targetChanged = failure {
+        switch failure {
+        case .targetChanged, .changedSinceComparison:
             report()
             return (result, nil)
+        case .remote, .local: break
         }
         guard state.asked, let calls = state.calls else {
             report()
@@ -613,6 +629,32 @@ extension FileTransfer {
     }
 
     private var sourceURL: URL { URL(filePath: source, directoryHint: .notDirectory) }
+}
+
+/// Tells whether a question that comes after a look was asked, or never will be, when the look may go on unwatched.
+final class OpeningGate: Sendable {
+    private enum State { case closed, open, locked }
+    private let state: Mutex<State>
+
+    init(isOpen: Bool) { state = Mutex(isOpen ? .open : .closed) }
+
+    func close() { state.withLock { if $0 == .open { $0 = .closed } } }
+
+    /// false: too late, nobody waits for it any more.
+    func open() -> Bool {
+        state.withLock {
+            if $0 == .closed { $0 = .open }
+            return $0 == .open
+        }
+    }
+
+    /// For good, unless it is open. Returns whether it is.
+    func lock() -> Bool {
+        state.withLock {
+            if $0 == .closed { $0 = .locked }
+            return $0 == .open
+        }
+    }
 }
 
 /// A writer whose transfer was cut off or is done. How much the server confirmed is only certain once it is closed.

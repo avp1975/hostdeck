@@ -13,6 +13,8 @@ struct TransferPlan: Sendable {
         var modified: Date?
         /// Local POSIX permissions (upload only).
         var permissions: UInt16?
+        /// What becomes of a file at the destination is settled, and nobody is asked.
+        var settled: SyncTransfer?
     }
 
     var entries: [Entry] = []

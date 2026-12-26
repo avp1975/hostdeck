@@ -14,6 +14,8 @@ struct TransferTiming: Sendable {
     var closing: Duration = .seconds(5)
     /// Waits for `pauses` and `sizeCheck` (tests do not).
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// The clock that says how old a look at a folder is.
+    var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
 }
 
 /// Counts the attempts that brought nothing.
@@ -290,6 +292,31 @@ final class TransferLink: Sendable {
     }
 }
 
+extension TransferLink {
+    /// Does `work` over whatever connection the tab has, and all of it again on the next one when it was cut off. When
+    /// no attempt is left, it ends with the call's own error: a folder that always times out concerns only itself.
+    /// `since`: the number of a connection to the server that is meant; `.connectionLost` once the tab has another one.
+    func repeating<T: Sendable>(
+        since first: Int? = nil, _ work: @escaping @Sendable (RemoteFileSystem, Int) async throws(RemoteError) -> T
+    ) async throws(RemoteError) -> T {
+        var attempts = TransferAttempts(timing)
+        var failed: Int?
+        var pause = Duration.zero
+        while true {
+            let (number, fs) = try await connection(after: failed, pause: pause)
+            if let first, !isSameServer(as: first) { throw .connectionLost }
+            do throws(RemoteError) {
+                return try await call(on: number) { () async throws(RemoteError) in try await work(fs, number) }
+            } catch {
+                if Task.isCancelled { throw .cancelled }
+                guard error.isInterruption(goingOn: failed != nil), let next = attempts.interrupted() else { throw error }
+                failed = number
+                pause = next
+            }
+        }
+    }
+}
+
 /// One connection, used by one file for one call after another.
 final class TransferCalls: Sendable {
     let link: TransferLink
@@ -357,27 +384,16 @@ final class LinkedFolders: RemoteFolders {
         try await repeating { fs throws(RemoteError) in try await fs.mkdir(path) }
     }
 
-    /// When no attempt is left, the call's own error: a folder that always times out concerns only itself.
     private func repeating<T: Sendable>(
         _ work: @escaping @Sendable (RemoteFileSystem) async throws(RemoteError) -> T
     ) async throws(RemoteError) -> T {
-        var attempts = TransferAttempts(link.timing)
-        var failed: Int?
-        var pause = Duration.zero
-        while true {
-            let (number, fs) = try await link.connection(after: failed, pause: pause)
-            do throws(RemoteError) {
-                let answer = try await link.call(on: number) { () async throws(RemoteError) in try await work(fs) }
-                answered.withLock { $0 = number }
-                if !fs.listsExactDates { gotInexactDates.withLock { $0 = true } }
-                return answer
-            } catch {
-                if Task.isCancelled { throw .cancelled }
-                guard error.isInterruption(goingOn: failed != nil), let next = attempts.interrupted() else { throw error }
-                failed = number
-                pause = next
-            }
+        let (answer, number, isExact) = try await link.repeating { fs, number async throws(RemoteError) in
+            let answer = try await work(fs)
+            return (answer, number, fs.listsExactDates)
         }
+        answered.withLock { $0 = number }
+        if !isExact { gotInexactDates.withLock { $0 = true } }
+        return answer
     }
 }
 

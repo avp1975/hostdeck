@@ -57,6 +57,15 @@ public struct FolderComparison: Sendable {
     /// No file was found in the source: deleting would take everything.
     public let sourceIsEmpty: Bool
 
+    /// What was compared, and over which connection of which tab: nothing else may be changed because of it.
+    struct Origin: Sendable {
+        var tab: UUID
+        var connection: Int
+        var mac: URL
+        var server: String
+    }
+    var origin: Origin?
+
     /// Reads both folders and compares them. `listsSeveral`: the server lists many folders at once at no cost.
     /// `progress` gets the number of folders read so far on both sides, in rising order. It is called under a lock that
     /// both sides need, so it must return at once.

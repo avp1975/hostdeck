@@ -48,6 +48,8 @@ struct FileTransfer: Sendable {
     let server: UploadPaths.Server
     /// Hands over a partial new file that could not be removed from the server.
     let leave: @MainActor @Sendable (PasteLeftover, _ connection: Int) -> Void
+    /// The file is one of a comparison: nothing is written over what was not compared, and its date goes with it.
+    let settled: SyncTransfer?
 
     @concurrent
     func run() async -> Result {
@@ -91,6 +93,8 @@ struct FileTransfer: Sendable {
         case local(LocalFileError)
         /// What is at the target now is not (only) what this upload wrote: nothing touches it.
         case targetChanged
+        /// What is at the target is not what was compared: nothing was written.
+        case changedSinceComparison
 
         var result: Result {
             switch self {
@@ -105,6 +109,7 @@ struct FileTransfer: Sendable {
             case .remote(let error): error.userMessage
             case .local(let error): error.message
             case .targetChanged: FileTransfer.changedMessage
+            case .changedSinceComparison: SyncRun.changedMessage
             }
         }
     }

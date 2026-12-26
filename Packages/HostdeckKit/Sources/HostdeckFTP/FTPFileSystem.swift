@@ -262,6 +262,47 @@ final class FTPFileSystem: RemoteFileSystem {
         return item
     }
 
+    /// The reply 550 to a question by name also means that the answer is refused, and a listing may lack something. Only
+    /// both together are certain: 550 (or a server that knows no such question) and a listing of the folder that is
+    /// complete and does not have the name. If the folder cannot be listed, it may be missing itself.
+    func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool {
+        try Self.requireAbsolute(path)
+        return try await withControl { control throws(RemoteError) in
+            var path = path, known = parent
+            while path != "/" {
+                guard try await isUnknown(path, on: control) else { return false }
+                let folder = RemotePath.parent(path)
+                do throws(RemoteError) {
+                    let listing = if let known { known } else { try await listing(folder, on: control) }
+                    return Self.lacks(Self.name(path), listing, control.codec)
+                } catch {
+                    guard case .serverRefused = error else { throw error }
+                }
+                path = folder
+                known = nil
+            }
+            return false
+        }
+    }
+
+    /// The server, asked for `path` by name, does not say that something is there, nor anything else that is unclear.
+    private func isUnknown(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> Bool {
+        if await control.features.mlst {
+            let code = try await control.command("MLST", path).code
+            guard Self.notUnderstood.contains(code) else { return code == 550 }
+        }
+        let code = try await control.command("SIZE", path).code
+        return code == 550 || Self.notUnderstood.contains(code)
+    }
+
+    /// Whether a folder with this listing certainly has nothing called `name`, in whatever letter case.
+    private static func lacks(_ name: String, _ listing: RemoteListing, _ codec: FTPNameCodec) -> Bool {
+        guard !listing.isIncomplete else { return false }
+        if name.utf8.first == UInt8(ascii: "."), !listing.items.contains(where: \.isHidden) { return false }
+        let isNamed = isNamed(name, codec)
+        return !listing.items.contains { isNamed($0) || $0.name.lowercased() == name.lowercased() }
+    }
+
     /// `SIZE` and `MDTM` (UTC): a regular file (or a link to one) has a size.
     private func fileFacts(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> RemoteItem? {
         let size = try await control.command("SIZE", path)

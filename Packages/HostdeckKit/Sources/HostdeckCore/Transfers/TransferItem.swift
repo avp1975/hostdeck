@@ -135,6 +135,10 @@ public final class TransferJob: Identifiable {
     public private(set) var doneFiles = 0
     /// Files that were really transferred (not skipped, not failed).
     public private(set) var transferredFiles = 0
+    /// The job makes one folder like another (`TransferManager.synchronize`).
+    public let isSync: Bool
+    /// Files that such a job has deleted at the destination.
+    public private(set) var deletedFiles = 0
     /// When the job was created, and when it reached a final state (done, failed, cancelled).
     public let startedAt: Date
     public private(set) var finishedAt: Date?
@@ -181,16 +185,17 @@ public final class TransferJob: Identifiable {
 
     @ObservationIgnored private let now: @Sendable () -> Date
 
-    init(direction: TransferDirection, title: String, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(direction: TransferDirection, title: String, isSync: Bool = false, now: @escaping @Sendable () -> Date = { Date() }) {
         self.direction = direction
         self.title = title
+        self.isSync = isSync
         self.now = now
         self.startedAt = now()
     }
 
     /// How the finished job reads: see `TransferVerdict`.
     public var verdict: TransferVerdict {
-        TransferVerdict(errorCount: errors.count, transferredFiles: transferredFiles)
+        TransferVerdict(errorCount: errors.count, transferredFiles: transferredFiles + deletedFiles)
     }
 
     /// Stops the job: transfers stop between blocks, streams are closed, partial files cleaned
@@ -285,6 +290,7 @@ public final class TransferJob: Identifiable {
         if fileCount != snapshot.fileCount { fileCount = snapshot.fileCount }
         if doneFiles != snapshot.doneFiles { doneFiles = snapshot.doneFiles }
         if transferredFiles != snapshot.transferredFiles { transferredFiles = snapshot.transferredFiles }
+        if deletedFiles != snapshot.deletedFiles { deletedFiles = snapshot.deletedFiles }
         if currentName != snapshot.currentName { currentName = snapshot.currentName }
         if isIndeterminate != snapshot.isIndeterminate { isIndeterminate = snapshot.isIndeterminate }
         if goesThroughMac != snapshot.goesThroughMac { goesThroughMac = snapshot.goesThroughMac }
@@ -323,6 +329,7 @@ final class TransferProgress: Sendable {
         var fileCount: Int
         var doneFiles: Int
         var transferredFiles: Int
+        var deletedFiles: Int
         var currentName: String?
         var isIndeterminate: Bool
         var goesThroughMac: Bool
@@ -337,6 +344,7 @@ final class TransferProgress: Sendable {
         var fileCount = 0
         var doneFiles = 0
         var transferredFiles = 0
+        var deletedFiles = 0
         var nextFileID = 0
         var active: [(id: Int, name: String)] = []
         var failures: [(name: String, message: String)] = []
@@ -353,7 +361,8 @@ final class TransferProgress: Sendable {
     func snapshot(failuresFrom index: Int, savedAsideFrom asideIndex: Int = 0) -> Snapshot {
         state.withLock { s in
             Snapshot(totalBytes: s.totalBytes, doneBytes: s.doneBytes, fileCount: s.fileCount,
-                     doneFiles: s.doneFiles, transferredFiles: s.transferredFiles, currentName: s.active.last?.name,
+                     doneFiles: s.doneFiles, transferredFiles: s.transferredFiles, deletedFiles: s.deletedFiles,
+                     currentName: s.active.last?.name,
                      isIndeterminate: s.isIndeterminate, goesThroughMac: s.goesThroughMac,
                      notice: s.notice, newFailures: Array(s.failures.dropFirst(index)),
                      newSavedAside: Array(s.savedAside.dropFirst(asideIndex)))
@@ -436,6 +445,10 @@ final class TransferProgress: Sendable {
     /// The file went through completely.
     func fileTransferred() {
         state.withLock { $0.transferredFiles += 1 }
+    }
+
+    func fileDeleted() {
+        state.withLock { $0.deletedFiles += 1 }
     }
 
     /// A file that is not transferred at all (skipped, or its folder failed).

@@ -102,6 +102,18 @@ public final class SFTPFileSystem: RemoteFileSystem {
             permissions: attributes.permissions.map(Self.permissions))
     }
 
+    /// `SSH_FX_NO_SUCH_FILE` is a clear answer.
+    public func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool {
+        let name = ExactText(Self.lastComponent(path))
+        if let parent, parent.items.contains(where: { ExactText($0.name) == name }) { return false }
+        do {
+            _ = try await stat(path)
+            return false
+        } catch .notFound {
+            return true
+        }
+    }
+
     /// `SSH_FXP_STAT` follows links.
     public func file(behind path: String) async throws(RemoteError) -> RemoteItem {
         try Self.requireAbsolute(path)

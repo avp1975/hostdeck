@@ -147,7 +147,7 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
 
     // LocalFileSystem
 
-    private static func notFound(_ path: String) -> LocalFileError { LocalFileError("\(path) not found.") }
+    private static func notFound(_ path: String) -> LocalFileError { LocalFileError("\(path) not found.", reason: .notFound) }
 
     func list(_ url: URL) throws(LocalFileError) -> [String] {
         let path = try resolvedDirectory(Self.key(url))
@@ -329,6 +329,16 @@ final class InMemoryLocalFileSystem: LocalFileSystem {
                 s.nodes[key] = nil
                 s.directoryModes[key] = nil
             }
+        }
+    }
+
+    func removeEmptyFolder(_ url: URL) throws(LocalFileError) {
+        let path = Self.key(url)
+        try state.withLock { s throws(LocalFileError) in
+            guard case .directory? = s.nodes[path], !s.nodes.keys.contains(where: { $0.hasPrefix(path + "/") }) else {
+                throw LocalFileError("\(path) is not an empty folder.")
+            }
+            s.nodes[path] = nil
         }
     }
 

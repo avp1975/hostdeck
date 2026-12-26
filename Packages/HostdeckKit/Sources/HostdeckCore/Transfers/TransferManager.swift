@@ -41,15 +41,15 @@ public final class TransferManager {
         set { slots.setLimit(newValue) }
     }
     /// The connection, for uploads and downloads.
-    @ObservationIgnored private let link: TransferLink
+    @ObservationIgnored let link: TransferLink
     /// For pastes, which ask once.
     @ObservationIgnored private let fileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
     /// The server of the last connection.
     @ObservationIgnored private var route: ServerRoute?
-    @ObservationIgnored private let uploadPaths: UploadPaths
+    @ObservationIgnored let uploadPaths: UploadPaths
     /// Where uploads go, for `uploadPaths`.
-    @ObservationIgnored private var server: UploadPaths.Server { route.map { .route($0) } ?? .unknown(id) }
-    @ObservationIgnored private let id = UUID()
+    @ObservationIgnored var server: UploadPaths.Server { route.map { .route($0) } ?? .unknown(id) }
+    @ObservationIgnored let id = UUID()
     /// The pauses of interrupted uploads and downloads.
     @ObservationIgnored var timing: TransferTiming {
         get { link.timing }
@@ -59,9 +59,9 @@ public final class TransferManager {
     @ObservationIgnored private let cleanupFileSystem: @MainActor () async throws(RemoteError) -> RemoteFileSystem
     /// The turns that pastes take at the server's files; nil: none (see `PasteEngine.turns`).
     @ObservationIgnored var pasteTurns: PasteTurns?
-    @ObservationIgnored private let local: LocalFileSystem
+    @ObservationIgnored let local: LocalFileSystem
     @ObservationIgnored let slots: TransferSlots
-    @ObservationIgnored private let localPaths: LocalPathRegistry
+    @ObservationIgnored let localPaths: LocalPathRegistry
     /// Held while a paste opens a file to read and one to write (`RemoteFileSystem.openToCopy`).
     @ObservationIgnored private let pairOpening = TransferSlots(1, small: 1)
     /// Called with the folder in which an item with a temporary name was taken care of (`leaveRenamed`).
@@ -381,7 +381,7 @@ public final class TransferManager {
         return job
     }
 
-    private func start(_ job: TransferJob, _ work: TransferEngine.Work) {
+    func start(_ job: TransferJob, _ work: TransferEngine.Work) {
         let link = link
         let engine = TransferEngine(
             work: work, job: job, local: local, localPaths: localPaths, slots: slots, link: link, uploadPaths: uploadPaths,
@@ -394,7 +394,7 @@ public final class TransferManager {
         start(job) { isOpen ? await engine.run() : .connectionLost }
     }
 
-    private func start(_ job: TransferJob, _ run: @escaping @Sendable () async -> TransferEngine.Outcome) {
+    func start(_ job: TransferJob, _ run: @escaping @Sendable () async -> TransferEngine.Outcome) {
         // What an earlier job learned about the server may no longer hold.
         if activeCount == 0 { slots.restoreSmallLimit(evenConfirmed: true) }
         jobs.append(job)
@@ -440,6 +440,8 @@ struct TransferEngine: Sendable {
         var exactName: String?
         /// `download(_:toExactURL:)`: what an existing item at the destination gets.
         var exactPolicy: ExistingItemPolicy = .replace
+        /// `synchronize`: what is done, and the looks that are taken before it.
+        var sync: SyncRun?
     }
 
     enum Outcome: Sendable, Equatable {
@@ -468,6 +470,7 @@ struct TransferEngine: Sendable {
 
     @concurrent
     func run() async -> Outcome {
+        if let sync = work.sync { return await synchronize(sync) }
         let fs: LinkedFolders
         do throws(RemoteError) {
             fs = try await LinkedFolders(link)
@@ -511,7 +514,7 @@ struct TransferEngine: Sendable {
 
     private static func key(_ relative: some Collection<String>) -> String { relative.joined(separator: "/") }
 
-    private func execute(_ plan: TransferPlan, destination: TransferDestination, direction: TransferDirection,
+    func execute(_ plan: TransferPlan, destination: TransferDestination, direction: TransferDirection,
                          fs: LinkedFolders) async -> Outcome {
         let replacedFiles = ReplacedFiles()
         var lost = false
@@ -544,7 +547,7 @@ struct TransferEngine: Sendable {
 
                 if entry.isFolder {
                     do throws(RemoteError) {
-                        try await destination.makeFolder(relative)
+                        if let sync = work.sync { try await sync.makeFolder(relative) } else { try await destination.makeFolder(relative) }
                     } catch .connectionLost {
                         lost = true
                         break entries
@@ -565,7 +568,18 @@ struct TransferEngine: Sendable {
                 var replaced: ExistingItem?
                 var answered = false
                 var decision: ConflictDecision? = exact ? (work.exactPolicy == .replace ? .replace : .keepBoth) : nil
-                do throws(RemoteError) {
+                settling: do throws(RemoteError) {
+                    if let settled = entry.settled {
+                        replaced = settled.replaced
+                        replace = replaced != nil
+                        // Another transfer holds the name.
+                        guard destination.reserve(in: folder, name, replace: replace) else {
+                            progress.fail(display, SyncRun.changedMessage)
+                            progress.skipFile(planned: planned)
+                            continue entries
+                        }
+                        break settling
+                    }
                     let original = try await destination.resolvedName(of: relative)
                     // Another transfer may take the name between the check and the reservation:
                     // then it is checked again (with the decision already made, if any).
@@ -639,11 +653,17 @@ struct TransferEngine: Sendable {
                     replacedFiles: replacedFiles, plannedSize: entry.size, modified: entry.modified, permissions: entry.permissions,
                     link: link, local: local, progress: progress, slots: slots,
                     small: small, job: job, localPaths: localPaths, avoidPlainTemporary: temporaryClash,
-                    uploadPaths: uploadPaths, server: server, leave: leave)
+                    uploadPaths: uploadPaths, server: server, leave: leave, settled: entry.settled)
+                // The server may take this name and that of an earlier file for one, and does not refuse to write over it:
+                // once that file is there, it shows.
+                while entry.settled?.hasSimilar == true, !fs.createsExclusively, let result = await group.next() {
+                    pending -= 1
+                    if result == .connectionLost { lost = true }
+                }
                 // The slot is taken only now, so this job waits in line with at most one file; a
                 // finished or raised limit wakes it.
                 let held = await slots.acquire(small: small, job: job.id)
-                if !held || progress.stop != nil || Task.isCancelled {
+                if !held || lost || progress.stop != nil || Task.isCancelled {
                     if held { slots.release(small: small) }
                     if case .local(let url) = transfer.target { localPaths.releaseFinal(url) }
                     cancelled = true

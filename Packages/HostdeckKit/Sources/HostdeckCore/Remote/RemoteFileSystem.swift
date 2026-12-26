@@ -341,6 +341,11 @@ public protocol RemoteFileSystem: RemoteFolders {
     /// After an error neither is open. At most one call at a time on a connection.
     func openToCopy(_ source: String, to copy: String,
                     permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter)
+    /// true only when it is certain that nothing is at `path`, also no link that leads nowhere: for those who delete
+    /// something elsewhere because it is not here. false when there is something and when the server's answer leaves
+    /// room for doubt, which `stat` may take for `.notFound`. An error says nothing either way.
+    /// `parent`: what is in the folder of `path`, if that was just listed; else it is listed when that is needed.
+    func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool
     /// Removes one file or symlink (not a directory), e.g. a partial upload.
     func remove(_ path: String) async throws(RemoteError)
     /// Removes a folder with nothing in it; the server refuses any other.
@@ -353,6 +358,8 @@ extension RemoteFileSystem {
     public var listsExactDates: Bool { true }
     public var renameRefusesTaken: Bool { false }
     public var onlyAppends: Bool { false }
+    /// Never certain, unless the file system says otherwise.
+    public func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool { false }
 
     public func openToCopy(_ source: String, to copy: String,
                            permissions: Permissions?) async throws(RemoteError) -> (RemoteFileReader, RemoteFileWriter) {

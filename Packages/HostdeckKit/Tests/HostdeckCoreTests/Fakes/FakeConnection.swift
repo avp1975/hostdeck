@@ -600,7 +600,7 @@ struct PathMap<Value>: ExpressibleByDictionaryLiteral {
 }
 
 final class FakeFileSystem: RemoteFileSystem {
-    enum Op: String, Sendable { case home, list, stat, target, realpath, mkdir, rename, delete, chmod, date, read, write, remove, rmdir }
+    enum Op: String, Sendable { case home, list, stat, missing, target, realpath, mkdir, rename, delete, chmod, date, read, write, remove, rmdir }
 
     private struct State {
         var home = "/home/tester"
@@ -975,6 +975,12 @@ final class FakeFileSystem: RemoteFileSystem {
             return RemoteItem(path: path, name: item.name, kind: item.kind)
         }
         return item
+    }
+
+    /// Logs `"missing <path>"`.
+    func isMissing(_ path: String, parent: RemoteListing?) async throws(RemoteError) -> Bool {
+        try await begin(.missing, path)
+        return item(at: path) == nil
     }
 
     func file(behind path: String) async throws(RemoteError) -> RemoteItem {

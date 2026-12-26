@@ -34,6 +34,8 @@ public struct LocalFileError: Error, Equatable, Sendable {
     public enum Reason: Sendable {
         /// Something is already at the path (`createFile`, `createDirectory`, `moveItem`).
         case alreadyExists
+        /// Nothing is at the path.
+        case notFound
         case other
     }
 
@@ -82,6 +84,8 @@ public protocol LocalFileSystem: Sendable {
     /// itself (exFAT), that works for regular files only.
     func moveItem(_ from: URL, to: URL, replacing: Bool) throws(LocalFileError)
     func removeItem(_ url: URL) throws(LocalFileError)
+    /// Removes a folder with nothing in it; any other, and a link to one, is an error.
+    func removeEmptyFolder(_ url: URL) throws(LocalFileError)
     /// Whether something (also a broken symlink) is at `url`.
     func exists(_ url: URL) -> Bool
     func setModificationDate(_ date: Date, for url: URL) throws(LocalFileError)
@@ -101,7 +105,7 @@ public struct RealLocalFileSystem: LocalFileSystem {
     static func error(_ code: Int32, _ path: String) -> LocalFileError {
         switch code {
         case EACCES, EPERM, EROFS: LocalFileError(loc("No access to \(path)."))
-        case ENOENT: LocalFileError(loc("\(path) not found."))
+        case ENOENT: LocalFileError(loc("\(path) not found."), reason: .notFound)
         case EEXIST, ENOTEMPTY: LocalFileError(loc("\(path) already exists."), reason: .alreadyExists)
         case ENOSPC, EDQUOT: LocalFileError(loc("Not enough disk space."))
         case EISDIR: LocalFileError(loc("\(path) is a folder."))
@@ -273,6 +277,11 @@ public struct RealLocalFileSystem: LocalFileSystem {
         } catch {
             throw Self.error(error, path)
         }
+    }
+
+    public func removeEmptyFolder(_ url: URL) throws(LocalFileError) {
+        let path = Self.path(url)
+        guard rmdir(path) == 0 else { throw Self.error(errno, path) }
     }
 
     public func exists(_ url: URL) -> Bool {

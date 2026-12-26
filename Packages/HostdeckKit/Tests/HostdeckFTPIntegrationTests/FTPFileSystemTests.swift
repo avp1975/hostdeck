@@ -734,6 +734,75 @@ struct FTPFileSystemScriptedTests {
         await data.stop()
     }
 
+    /// Whether `/d/lost.txt` is certainly not there. `names`: how the server answers a question for it by name; `list`:
+    /// what is listed in `/d`, nil when that is refused; `closing`: the reply after the list; `folder`: whether `/d` is there.
+    private func isMissing(knows: String = "MLST", names: String = "550 No such file", list: String? = "type=file;size=1; b.txt\r\n",
+                           closing: String = "226 Done", folder: Bool = true, path: String = "/d/lost.txt",
+                           parent: RemoteListing? = nil) async throws -> (answer: Bool, asked: [String]) {
+        let data = try await ScriptedTCPServer.start(reply: list ?? "")
+        let root = try await ScriptedTCPServer.start(reply: folder ? "type=dir; d\r\n" : "type=dir; e\r\n")
+        let scripted = try await ScriptedTCPServer.start(
+            greeting: "220 Hi\r\n",
+            respond: Self.script(feat: "211-Features:\r\n EPSV\r\n MLSD\r\n \(knows)\r\n211 End\r\n") { line in
+                switch line {
+                case "EPSV": "229 Entering Extended Passive Mode (|||\(folder ? data.port : root.port)|)\r\n"
+                case "MLSD /d": list == nil || !folder ? "550 Permission denied\r\n" : "150 Here it comes\r\n\(closing)\r\n"
+                case "MLSD /": "150 Here it comes\r\n226 Done\r\n"
+                case "MLST /d": folder ? "250-Listing\r\n type=dir; /d\r\n250 End\r\n" : "550 No such file\r\n"
+                case _ where line.hasPrefix("\(knows) "): "\(names)\r\n"
+                default: "500 ?\r\n"
+                }
+            })
+        let (fs, pool) = try await fileSystem(scripted)
+        let answer = try await fs.isMissing(path, parent: parent)
+        await pool.close()
+        await scripted.stop()
+        await data.stop()
+        await root.stop()
+        return (answer, scripted.received)
+    }
+
+    @Test func certainlyMissing() async throws {
+        #expect(try await isMissing().answer)
+        // The text of a 550 says nothing: the listing does.
+        #expect(try await isMissing(names: "550 Permission denied").answer)
+        #expect(try await !isMissing(names: "550 Permission denied", list: "type=file;size=1; lost.txt\r\n").answer)
+        #expect(try await !isMissing(list: "type=file;size=1; LOST.txt\r\n").answer)
+        // There, or not a clear answer.
+        for reply in ["250-Listing\r\n type=file;size=1; /d/lost.txt\r\n250 End", "450 Busy", "553 Not allowed", "530 Not logged in"] {
+            #expect(try await !isMissing(names: reply).answer, "\(reply)")
+        }
+    }
+
+    @Test func aListingThatIsNotCompleteIsNotCertain() async throws {
+        #expect(try await !isMissing(list: "type=file;size=1; b.txt\r\ngarbage\r\n").answer)
+        #expect(try await !isMissing(list: nil).answer)
+        #expect(try await !isMissing(closing: "226 Output truncated to 10000 matches").answer)
+        #expect(try await !isMissing(path: "/d/.env").answer)
+        #expect(try await isMissing(list: "type=file;size=1; .other\r\n", path: "/d/.env").answer)
+    }
+
+    /// Without `MLST` a file is asked for with `SIZE`, and without that there is only the listing.
+    @Test func missingWithoutMLST() async throws {
+        let bySize = try await isMissing(knows: "SIZE")
+        #expect(bySize.answer && bySize.asked.contains("SIZE /d/lost.txt") && !bySize.asked.contains { $0.hasPrefix("MLST") })
+        #expect(try await !isMissing(knows: "SIZE", names: "213 5").answer)
+        #expect(try await !isMissing(knows: "SIZE", list: "type=dir; lost.txt\r\n").answer)
+        #expect(try await isMissing(knows: "REST").answer)
+        #expect(try await !isMissing(knows: "REST", list: "type=file; lost.txt\r\n").answer)
+    }
+
+    @Test func aMissingFolderHasNothing() async throws {
+        #expect(try await isMissing(folder: false).answer)
+    }
+
+    @Test func aListingAtHandIsUsed() async throws {
+        let item = RemoteItem(path: "/d/b.txt", name: "b.txt", kind: .file)
+        let known = try await isMissing(parent: RemoteListing(items: [item]))
+        #expect(known.answer && !known.asked.contains { $0.hasPrefix("MLSD") })
+        #expect(try await !isMissing(parent: RemoteListing(items: [item], isIncomplete: true)).answer)
+    }
+
     /// The server ends the list at a number of files, and only its closing reply says so.
     @Test(arguments: ["MLSD /x", "LIST -a"], ["226 Output truncated to 10000 matches", "226-Options: -a\r\n226 OUTPUT TRUNCATED", "226 3 matches total",
                                                 "226 Sortie tronqu\u{E9}e \u{E0} 10000", "226 Salida truncada a 10000", "226 Output TRONCATO a 10000",

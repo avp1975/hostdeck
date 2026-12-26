@@ -150,6 +150,38 @@ import Testing
         }
     }
 
+    /// Only an empty folder goes, and never what a link leads to.
+    @Test func onlyEmptyFoldersAreRemoved() throws {
+        defer { cleanup() }
+        let full = root.appending(path: "full"), empty = full.appending(path: "empty"), file = full.appending(path: "f")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: file)
+        try FileManager.default.createSymbolicLink(atPath: path("link"), withDestinationPath: path("full/empty"))
+        for url in [full, file, root.appending(path: "link"), root.appending(path: "none")] {
+            #expect(throws: LocalFileError.self) { try fs.removeEmptyFolder(url) }
+        }
+        #expect(fs.exists(file) && fs.exists(empty) && fs.exists(root.appending(path: "link")))
+        try fs.removeEmptyFolder(empty)
+        #expect(!fs.exists(empty))
+    }
+
+    /// "Not found" is told apart from every other failure.
+    @Test func whatIsNotFoundIsSaid() throws {
+        defer { cleanup() }
+        let locked = root.appending(path: "locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path(percentEncoded: false))
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path(percentEncoded: false)) }
+        for (name, isMissing) in [("none", true), ("locked/f", false)] {
+            do {
+                _ = try fs.attributes(root.appending(path: name))
+                Issue.record("no error for \(name)")
+            } catch {
+                #expect((error.reason == .notFound) == isMissing, "\(name)")
+            }
+        }
+    }
+
     @Test func createFileIsExclusiveAndNeverFollowsLinks() throws {
         defer { cleanup() }
         let fresh = root.appending(path: "new.bin")
@@ -193,7 +225,7 @@ import Testing
         // A plain Bool: on a mismatch the test would look for the difference of two long files, for minutes.
         let same = read == data.dropFirst(offset)
         #expect(same)
-        #expect(throws: LocalFileError("\(path("none")) not found.")) {
+        #expect(throws: LocalFileError("\(path("none")) not found.", reason: .notFound)) {
             try fs.openRead(root.appending(path: "none"), from: UInt64(offset))
         }
     }

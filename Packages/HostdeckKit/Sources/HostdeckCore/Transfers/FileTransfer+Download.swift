@@ -26,6 +26,10 @@ extension FileTransfer {
     }
 
     func download(to url: URL, planned: inout Int64, transferred: inout UInt64, holdsSlot: inout Bool) async -> Result {
+        if let settled, !settled.mayBePlaced() {
+            progress.fail(display, SyncRun.changedMessage)
+            return .failed
+        }
         var state = DownloadState()
         var attempts = TransferAttempts(link.timing)
         defer {
@@ -103,6 +107,7 @@ extension FileTransfer {
     /// next to it under a free name.
     private func putInPlace(_ temporary: URL, _ url: URL) throws(LocalFileError) {
         if let finished = try? local.attributes(temporary) { localPaths.noteLanding(finished, at: url) }
+        if let settled { return try settled.place(temporary, at: url) }
         guard replace else { return try local.moveItem(temporary, to: url, replacing: false) }
         if local.exists(url) {
             let known = localPaths.landed(at: url) + [replaced?.onMac].compactMap(\.self)

@@ -206,3 +206,7 @@
 "The server did not list this folder completely, or in a way Hostdeck does not understand, so nothing is deleted here." = "Сервер показав цю папку не повністю або так, що Hostdeck не все розуміє, тому тут нічого не видаляється.";
 "The server does not say how large the file is." = "Сервер не повідомляє розмір файлу.";
 "The server may hide files whose names begin with a dot, so they are not deleted here." = "Сервер може приховувати файли, назви яких починаються з крапки, тому тут вони не видаляються.";
+"Changed after the comparison, so it was left as it is." = "Змінено після порівняння, тому залишено як є.";
+"Nothing was deleted, because not everything was transferred." = "Нічого не видалено, бо передано не все.";
+"It may still be in the other folder, so it was not deleted." = "Можливо, це ще є в іншій папці, тому не видалено.";
+"Synchronizing “%@” to %@" = "Синхронізація «%@» до %@";
