@@ -79,7 +79,8 @@ private extension TransferDirection {
 /// One job in the transfer list: direction, title, progress with ✕ while it runs or waits for the
 /// connection, and why a file started over; its outcome ("Done", "Cancelled", the error in red),
 /// then what did not go through ("Not transferred", red)
-/// and what was left out by rule ("Skipped", grey: links to folders, special files).
+/// and what was left out by rule ("Skipped", grey: links to folders, special files). Downloads that did not replace
+/// a file edited meanwhile are listed at any time.
 struct TransferRow: View {
     let job: TransferJob
 
@@ -103,6 +104,10 @@ struct TransferRow: View {
                     progress
                 } else {
                     outcome
+                }
+                if !job.savedAside.isEmpty {
+                    EntryList(title: String(localized: "Saved under another name, as the file on this Mac has changed: \(job.savedAside.count)"),
+                              entries: job.savedAside, isError: false)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -257,6 +262,7 @@ private struct EntryList: View {
         } label: {
             Text(title)
                 .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(isError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
         }
     }

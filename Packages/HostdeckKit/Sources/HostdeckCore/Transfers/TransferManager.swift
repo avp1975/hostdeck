@@ -16,7 +16,8 @@ import Synchronization
 /// on error or cancel) and replace with `.overwrite` (never delete + create; an interrupted
 /// replacement is reported as «The file on the server was written partially: <path>»). Downloads write
 /// `<name>.hostdeck-download` next to the destination and rename it when complete (the temporary
-/// file is removed on error or cancel). An error in one file does not stop the others.
+/// file is removed on error or cancel). A file on this Mac that has changed since the decision to
+/// replace it stays, and the download takes the next free name (`TransferJob.savedAside`). An error in one file does not stop the others.
 ///
 /// When the connection is lost, uploads and downloads wait (`.waiting`) and go on over the tab's next one: files
 /// that are done stay done, a file that was under way goes on where it stopped (`FileTransfer`). A job ends as
@@ -933,6 +934,8 @@ struct ExistingItem: Sendable {
     var behind: RemoteItem?
     /// The connection the listing came over.
     var connection: Int?
+    /// The item on the Mac; nil for one on the server, and for a name that only another download has taken so far.
+    var onMac: LocalItemAttributes?
 }
 
 extension ExistingItem {
@@ -1303,7 +1306,7 @@ final class LocalDestination: TransferDestination {
         case .directory, .symlink(target: .directory?):
             return ExistingItem(isFolder: true)
         default:
-            return ExistingItem(isFolder: false, size: attributes.size, modified: attributes.modified)
+            return ExistingItem(isFolder: false, size: attributes.size, modified: attributes.modified, onMac: attributes)
         }
     }
 
@@ -1337,6 +1340,8 @@ final class LocalPathRegistry: Sendable {
         var finals = 0
         /// A temporary file is being written at this path.
         var temporary = false
+        /// The files that downloads have moved, or are about to move, to this path.
+        var landed: [LocalItemAttributes] = []
     }
 
     private let entries = Mutex<[String: Entry]>([:])
@@ -1375,6 +1380,16 @@ final class LocalPathRegistry: Sendable {
             e[key] = Entry(temporary: true)
             return true
         }
+    }
+
+    /// A download moves the finished file `item` to `url`, which it has reserved.
+    func noteLanding(_ item: LocalItemAttributes, at url: URL) {
+        entries.withLock { $0[Self.key(url)]?.landed.append(item) }
+    }
+
+    /// All such files, as long as a download still wants to go there.
+    func landed(at url: URL) -> [LocalItemAttributes] {
+        entries.withLock { $0[Self.key(url)]?.landed ?? [] }
     }
 
     func releaseFinal(_ url: URL) {

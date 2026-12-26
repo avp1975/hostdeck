@@ -13,6 +13,8 @@ extension FileTransfer {
         /// The end differs from the beginning in its connection: the file is looked at once more when it is complete.
         var wentOn = false
         var repeated = false
+        /// The server was asked for the file more than once from its start.
+        var startedOver = false
         /// Why the file starts over; said once the server sends it again.
         var notice: String?
     }
@@ -38,7 +40,6 @@ extension FileTransfer {
             if error.result == .failed { progress.fail(display, error.message) }
             return error.result
         }
-        if let modified { try? local.setModificationDate(modified, for: url) }
         return .done
     }
 
@@ -85,11 +86,62 @@ extension FileTransfer {
             start = .fromStart
         }
         guard let temporary = state.temporary else { return }
+        // After a start over the file is not the one that was listed.
+        let date = state.original?.modified ?? (state.startedOver ? nil : modified)
+        if let date { try? local.setModificationDate(date, for: temporary) }
         do {
-            try local.moveItem(temporary, to: url, replacing: replace)
+            try putInPlace(temporary, url)
         } catch {
             throw .local(error)
         }
+    }
+
+    // MARK: Its place
+
+    /// Moves the finished file to `url`. What is there is only replaced while it is still the file that the person has
+    /// decided to replace, or one that another download has put there since. Otherwise it stays, and the download goes
+    /// next to it under a free name.
+    private func putInPlace(_ temporary: URL, _ url: URL) throws(LocalFileError) {
+        if let finished = try? local.attributes(temporary) { localPaths.noteLanding(finished, at: url) }
+        guard replace else { return try local.moveItem(temporary, to: url, replacing: false) }
+        if local.exists(url) {
+            let known = localPaths.landed(at: url) + [replaced?.onMac].compactMap(\.self)
+            guard let now = try? local.attributes(url), known.contains(where: { Self.isSame(now, $0) }) else {
+                return try saveNextTo(url, temporary)
+            }
+            return try local.moveItem(temporary, to: url, replacing: true)
+        }
+        do {
+            try local.moveItem(temporary, to: url, replacing: false)
+        } catch where error.reason == .alreadyExists {
+            try saveNextTo(url, temporary)
+        }
+    }
+
+    private func saveNextTo(_ url: URL, _ temporary: URL) throws(LocalFileError) {
+        let folder = url.deletingLastPathComponent()
+        var tries = 0
+        while true {
+            let name = UniqueName.next(for: url.lastPathComponent) { candidate in
+                let other = folder.appending(component: candidate, directoryHint: .notDirectory)
+                // Its own name is held by this download.
+                return localPaths.isHeld(other) || local.exists(other)
+            }
+            let free = folder.appending(component: name, directoryHint: .notDirectory)
+            tries += 1
+            guard localPaths.reserveFinal(free, sharing: false) else { continue }
+            defer { localPaths.releaseFinal(free) }
+            do {
+                try local.moveItem(temporary, to: free, replacing: false)
+            } catch where error.reason == .alreadyExists && tries < 100 {
+                continue
+            }
+            return progress.noteSavedAside(display, loc("The file on this Mac has changed since “Replace” was chosen, so it stays as it is. The download is called “\(name)”."))
+        }
+    }
+
+    private static func isSame(_ now: LocalItemAttributes, _ before: LocalItemAttributes) -> Bool {
+        now.kind == before.kind && now.size == before.size && now.modified == before.modified
     }
 
     // MARK: Where to start
@@ -178,7 +230,8 @@ extension FileTransfer {
     private func openFromStart(_ calls: TransferCalls, _ state: inout DownloadState,
                                _ holdsSlot: inout Bool) async throws(Failure) -> RemoteFileReader {
         state.original = nil
-        if max(state.size ?? 0, plannedSize) >= Self.smallestToGoOn {
+        state.startedOver = state.temporary != nil
+        if state.startedOver || max(state.size ?? 0, plannedSize) >= Self.smallestToGoOn {
             // Looked at before it is opened: a change after that shows.
             do throws(Failure) {
                 state.original = try await item(at: source, calls)

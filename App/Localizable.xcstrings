@@ -3715,6 +3715,16 @@
         }
       }
     },
+    "Saved under another name, as the file on this Mac has changed: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Збережено під іншою назвою, бо файл на цьому Mac змінився: %lld"
+          }
+        }
+      }
+    },
     "Saving…" : {
       "localizations" : {
         "uk" : {

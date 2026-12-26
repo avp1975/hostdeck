@@ -147,6 +147,10 @@ public final class TransferJob: Identifiable {
     /// What the job has left on the server and is still to be removed there.
     private var remains: [(id: UUID, name: String, message: String)] = []
 
+    /// Downloaded files that could not have their names because the file on this Mac had changed since "Replace" was
+    /// chosen; the message says what they are called.
+    public private(set) var savedAside: [(name: String, message: String)] = []
+
     /// Why a file had to be sent from its start again ("Started over: …"); the latest one.
     public private(set) var notice: String?
 
@@ -273,7 +277,7 @@ public final class TransferJob: Identifiable {
 
     /// Copies the counters into the observed properties (only what changed).
     func publish() {
-        let snapshot = progress.snapshot(failuresFrom: reported.count)
+        let snapshot = progress.snapshot(failuresFrom: reported.count, savedAsideFrom: savedAside.count)
         let total = UInt64(max(snapshot.totalBytes, 0))
         let done = UInt64(max(snapshot.doneBytes, 0))
         if totalBytes != total { totalBytes = total }
@@ -286,6 +290,7 @@ public final class TransferJob: Identifiable {
         if goesThroughMac != snapshot.goesThroughMac { goesThroughMac = snapshot.goesThroughMac }
         if notice != snapshot.notice { notice = snapshot.notice }
         if !snapshot.newFailures.isEmpty { reported.append(contentsOf: snapshot.newFailures) }
+        if !snapshot.newSavedAside.isEmpty { savedAside.append(contentsOf: snapshot.newSavedAside) }
         updateSpeed(done)
     }
 
@@ -323,6 +328,7 @@ final class TransferProgress: Sendable {
         var goesThroughMac: Bool
         var notice: String?
         var newFailures: [(name: String, message: String)]
+        var newSavedAside: [(name: String, message: String)]
     }
 
     private struct State {
@@ -334,6 +340,7 @@ final class TransferProgress: Sendable {
         var nextFileID = 0
         var active: [(id: Int, name: String)] = []
         var failures: [(name: String, message: String)] = []
+        var savedAside: [(name: String, message: String)] = []
         var stop: Stop?
         var isIndeterminate = false
         var goesThroughMac = false
@@ -343,12 +350,12 @@ final class TransferProgress: Sendable {
 
     private let state = Mutex(State())
 
-    func snapshot(failuresFrom index: Int) -> Snapshot {
+    func snapshot(failuresFrom index: Int, savedAsideFrom asideIndex: Int = 0) -> Snapshot {
         state.withLock { s in
             Snapshot(totalBytes: s.totalBytes, doneBytes: s.doneBytes, fileCount: s.fileCount,
                      doneFiles: s.doneFiles, transferredFiles: s.transferredFiles, currentName: s.active.last?.name,
                      isIndeterminate: s.isIndeterminate, goesThroughMac: s.goesThroughMac,
-                     notice: s.notice, newFailures: index < s.failures.count ? Array(s.failures[index...]) : [])
+                     notice: s.notice, newFailures: Array(s.failures.dropFirst(index)), newSavedAside: Array(s.savedAside.dropFirst(asideIndex)))
         }
     }
 
@@ -379,6 +386,10 @@ final class TransferProgress: Sendable {
 
     func fail(_ name: String, _ message: String) {
         state.withLock { $0.failures.append((name, message)) }
+    }
+
+    func noteSavedAside(_ name: String, _ message: String) {
+        state.withLock { $0.savedAside.append((name, message)) }
     }
 
     /// Fewer when a file goes on from an earlier position.

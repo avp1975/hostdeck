@@ -57,7 +57,9 @@
 "The file keeps changing — save it in the editor again." = "The file keeps changing — save it in the editor again.";
 "The file on the server was written partially: %@" = "The file on the server was written partially: %@";
 "The file on the server changed while the connection was lost." = "The file on the server changed while the connection was lost.";
-"Started over: the file on the server changed" = "Started over: the file on the server changed";
+"The file on this Mac has changed since “Replace” was chosen, so it stays as it is. The download is called “%@”." = "The file on this Mac has changed since “Replace” was chosen, so it stays as it is. The download is called “%@”.";
+"Started over: the file on the server changed" = "The file on this Mac has changed since “Replace” was chosen, so it stays as it is. The download is called “%@”." = "The file on this Mac has changed since “Replace” was chosen, so it stays as it is. The download is called “%@”.";
+"Started over: the file on the server changed";
 "Started over: the file on this Mac changed" = "Started over: the file on this Mac changed";
 "Started over: the server cannot continue a file" = "Started over: the server cannot continue a file";
 "The connection for the file was cut off, so the file may be incomplete." = "The connection for the file was cut off, so the file may be incomplete.";

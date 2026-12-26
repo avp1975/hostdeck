@@ -1546,3 +1546,111 @@ private let cannotNotice = "Started over: the server cannot continue a file"
         await #expect(throws: RemoteError.connectionLost) { try await link.connection(after: nil) }
     }
 }
+
+// MARK: - What downloads leave on this Mac
+
+@MainActor extension TransferResumeTests {
+    private func keptMessage(_ name: String) -> String {
+        "The file on this Mac has changed since \u{201C}Replace\u{201D} was chosen, so it stays as it is. The download is called \u{201C}\(name)\u{201D}."
+    }
+
+    private func replacingRig() -> Rig {
+        let rig = Rig()
+        rig.local.addFile("/dl/big.bin", Data("old".utf8))
+        ConflictScript { _ in (.replace, false) }.install(on: rig.manager)
+        return rig
+    }
+
+    /// The same size with a new date, a new size with the same date, and a link in its place.
+    @Test(arguments: [0, 1, 2]) func aMacFileEditedMeanwhileStays(change: Int) async {
+        let rig = replacingRig()
+        rig.local.addFile("/dl/big 2.bin", Data("two".utf8))
+        let job = await rig.interruptedDownload()
+        let edited = Data((change == 0 ? "new" : "edited").utf8)
+        switch change {
+        case 0: rig.local.addFile("/dl/big.bin", edited, modified: Date(timeIntervalSince1970: 1_700_000_000.000_001))
+        case 1: rig.local.addFile("/dl/big.bin", edited)
+        default:
+            rig.local.addFile("/dl/other", edited)
+            rig.local.addSymlink("/dl/big.bin", to: "/dl/other")
+        }
+        rig.restore()
+        await rig.finish(job)
+        #expect(rig.local.content(change == 2 ? "/dl/other" : "/dl/big.bin") == edited)
+        #expect(rig.local.content("/dl/big 2.bin") == Data("two".utf8))
+        #expect(rig.local.content("/dl/big 3.bin") == bigNoise)
+        #expect(rig.local.modified("/dl/big 3.bin") == Date(timeIntervalSince1970: 1000))
+        #expect(rig.temporaries.isEmpty)
+        #expect(job.transferredFiles == 1 && job.verdict == .done)
+        #expect(job.savedAside.map(\.name) == ["big.bin"] && job.savedAside.map(\.message) == [keptMessage("big 3.bin")])
+    }
+
+    /// Also when the connection was never lost, and while the question was open.
+    @Test(arguments: [false, true]) func aMacFileEditedDuringAnyDownloadStays(whileAsked: Bool) async {
+        let rig = Rig(), local = rig.local, edited = Data("edited".utf8)
+        local.addFile("/dl/big.bin", Data("old".utf8))
+        ConflictScript { _ in
+            if whileAsked { local.addFile("/dl/big.bin", edited) }
+            return (.replace, false)
+        }.install(on: rig.manager)
+        if !whileAsked { rig.fs.onCall = { _, call in if call == "read /srv/big.bin" { local.addFile("/dl/big.bin", edited) } } }
+        let job = rig.download()
+        await rig.finish(job)
+        #expect(local.content("/dl/big.bin") == edited)
+        #expect(local.content("/dl/big 2.bin") == bigNoise)
+        #expect(job.savedAside.map(\.message) == [keptMessage("big 2.bin")])
+    }
+
+    /// In a folder, only the file concerned.
+    @Test func aFolderKeepsOnlyWhatChanged() async {
+        let rig = Rig(parallel: 1)
+        rig.fs.setListing("/srv", [FakeFileSystem.dir("/srv/site")])
+        rig.fs.setListing("/srv/site", [])
+        for name in ["a", "b", "c"] {
+            rig.fs.setContent(Data(("server " + name).utf8), at: "/srv/site/" + name)
+            rig.local.addFile("/dl/site/" + name, Data("old".utf8))
+        }
+        ConflictScript { _ in (.replace, true) }.install(on: rig.manager)
+        let local = rig.local
+        rig.fs.onCall = { _, call in if call == "read /srv/site/b" { local.addFile("/dl/site/b", Data("edited".utf8)) } }
+        let job = rig.manager.download(rig.fs.listing("/srv")!, to: fileURL("/dl"))
+        await rig.finish(job)
+        #expect(["a", "b", "b 2", "c"].map { local.content("/dl/site/" + $0).map { String(decoding: $0, as: UTF8.self) } }
+                == ["server a", "edited", "server b", "server c"])
+        #expect(job.savedAside.map(\.name) == ["site/b"])
+    }
+
+    @Test func aMacFileThatIsGoneGivesItsName() async {
+        let rig = replacingRig()
+        let job = await rig.interruptedDownload()
+        try? rig.local.removeItem(fileURL("/dl/big.bin"))
+        rig.restore()
+        await rig.finish(job)
+        #expect(rig.downloaded == bigNoise && job.savedAside.isEmpty)
+        #expect(!rig.local.exists("/dl/big 2.bin"))
+    }
+
+    /// Two downloads were told to replace the same file: what the first one has put there is no edit of the person's.
+    @Test func twoDownloadsReplaceTheSameFile() async {
+        let rig = replacingRig()
+        let first = await rig.interruptedDownload()
+        rig.restore()
+        let second = rig.manager.download([rig.fs.item(at: "/srv/big.bin")!], to: fileURL("/dl"))
+        await rig.finish(first)
+        await rig.finish(second)
+        #expect(rig.downloaded == bigNoise && first.savedAside.isEmpty && second.savedAside.isEmpty)
+        #expect(!rig.local.exists("/dl/big 2.bin"))
+    }
+
+    /// A file that started over has the date of the version that was downloaded in the end, a small one too.
+    @Test(arguments: [2_500_000, 900_000]) func theDateIsThatOfTheDownloadedFile(size: Int) async {
+        let rig = Rig(), other = noise(size + 100, seed: 2)
+        let job = await rig.interruptedDownload(noise(size), after: size / 2)
+        rig.fs.setContent(other, at: "/srv/big.bin")
+        rig.fs.update("/srv/big.bin") { $0.modified = Date(timeIntervalSince1970: 5000) }
+        rig.restore()
+        await rig.finish(job)
+        #expect(rig.downloaded == other)
+        #expect(rig.local.modified("/dl/big.bin") == Date(timeIntervalSince1970: 5000))
+    }
+}

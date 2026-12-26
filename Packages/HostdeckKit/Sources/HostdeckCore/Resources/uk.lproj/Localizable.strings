@@ -57,6 +57,7 @@
 "The file keeps changing — save it in the editor again." = "Файл постійно змінюється — збережіть його в редакторі ще раз.";
 "The file on the server was written partially: %@" = "Файл на сервері записано частково: %@";
 "The file on the server changed while the connection was lost." = "Файл на сервері змінився, поки не було з’єднання.";
+"The file on this Mac has changed since “Replace” was chosen, so it stays as it is. The download is called “%@”." = "Файл на цьому Mac змінився після того, як ви вибрали «Замінити», тому він лишається як є. Завантажений файл має назву «%@».";
 "Started over: the file on the server changed" = "Почато спочатку: файл на сервері змінився";
 "Started over: the file on this Mac changed" = "Почато спочатку: файл на цьому Mac змінився";
 "Started over: the server cannot continue a file" = "Почато спочатку: сервер не може продовжити файл";
