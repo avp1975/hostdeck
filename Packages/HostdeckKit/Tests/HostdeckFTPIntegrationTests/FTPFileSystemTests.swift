@@ -663,12 +663,15 @@ struct FTPFileSystemScriptedTests {
         let before = scripted.received
         #expect(try await !fs.setModified("/a.txt", Self.date))
         #expect(scripted.received == before)
+        // The next answer needs no connection: there is none to be had any more.
         await pool.close()
+        #expect(try await !fs.setModified("/b.txt", Self.date))
         await scripted.stop()
     }
 
-    /// `FEAT` names `MFMT`, but the server does not know it: asked once, whatever connection comes next.
-    @Test(arguments: [500, 502]) func mfmtUnknownAfterAll(code: Int) async throws {
+    /// `FEAT` names `MFMT`, but the server does not know it: asked once, whatever connection comes next. `202` is
+    /// positive, yet it says that nothing was done.
+    @Test(arguments: [202, 500, 502, 504]) func mfmtUnknownAfterAll(code: Int) async throws {
         let scripted = try await ScriptedTCPServer.start(greeting: "220 Hi\r\n", respond: Self.script(feat: Self.withMFMT) { _ in
             "\(code) Unknown command\r\n"
         })

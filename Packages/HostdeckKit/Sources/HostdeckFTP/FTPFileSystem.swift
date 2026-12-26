@@ -430,18 +430,23 @@ final class FTPFileSystem: RemoteFileSystem {
         try await control.command("SITE", "CHMOD \(p.octalString) \(path)")
     }
 
-    /// `MFMT`, when `FEAT` names it. A server that does not know it all the same is not asked again.
+    /// `MFMT`, when `FEAT` names it. A server without it, or one that names it and does not know it, is remembered:
+    /// later calls answer without a connection.
     func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
         try Self.requireAbsolute(path)
         guard let time = FTPTime.formatMFMT(date), !learned.withLock({ $0.doesNotKnowMFMT }) else { return false }
         return try await withControl { control throws(RemoteError) in
-            guard await control.features.mfmt else { return false }
-            let reply = try await control.command("MFMT", "\(time) \(path)")
-            switch reply.code {
-            case 200..<300: return true
-            case 500, 502:
+            guard await control.features.mfmt else {
                 learned.withLock { $0.doesNotKnowMFMT = true }
                 return false
+            }
+            let reply = try await control.command("MFMT", "\(time) \(path)")
+            switch reply.code {
+            // `202`: not implemented, though the reply is a positive one.
+            case 202, 500, 502, 504:
+                learned.withLock { $0.doesNotKnowMFMT = true }
+                return false
+            case 200..<300: return true
             default: throw .serverRefused(action: .write, path: path, reply: reply.text)
             }
         }
