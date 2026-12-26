@@ -106,6 +106,7 @@
 "Still in the old place: %@" = "На старому місці залишилося: %@";
 "Not copied: links cannot be copied through this Mac." = "Не скопійовано: посилання не можна копіювати через цей Mac.";
 "“%@” stays in its old place: the copy on the server is not the same." = "«%@» залишається на старому місці: копія на сервері відрізняється.";
+"The replaced file “%@” may still be on the server as “%@”." = "Замінений файл «%1$@», можливо, досі є на сервері під назвою «%2$@».";
 "The replaced file “%@” was kept as “%@”." = "Замінений файл «%1$@» збережено як «%2$@».";
 "“%@” still has this name." = "«%@» досі має цю назву.";
 "No answer came from the server: the item may have its old or its new name." = "Сервер не відповів: об’єкт може мати стару або нову назву.";

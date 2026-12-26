@@ -963,7 +963,7 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
     }
 
     /// A move replaces `a.txt`; the connection goes at the rename that gives the new file its name.
-    private func replaceWithALostAnswer(renamed: Bool) async throws -> (FakeFileSystem, TransferManager, TransferJob) {
+    private func replaceWithALostAnswer(renamed: Bool, route: ServerRoute? = nil) async throws -> (FakeFileSystem, TransferManager, TransferJob) {
         let fs = makeServer()
         fs.setContent(Data("old".utf8), at: "/dst/a.txt")
         fs.update("/src/a.txt") { $0.modified = Date(timeIntervalSince1970: 1_000_000) }
@@ -973,6 +973,7 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
             fs.onCall = { fs, call in if call == "rename /src/a.txt -> /dst/a.txt" { fs.disconnected = true } }
         }
         let manager = makeManager(fs)
+        manager.connectionRestored(to: route)
         ConflictScript { _ in (.replace, false) }.install(on: manager)
         let job = manager.paste([item("/src/a.txt")], to: "/dst", move: true, via: nil)
         #expect(await waitDone(job))
@@ -1003,6 +1004,68 @@ private func item(_ path: String, _ kind: RemoteItemKind = .file) -> RemoteItem 
         #expect(await waitUntil { manager.leftovers.isEmpty })
         #expect(names(fs, "/dst") == ["a.txt"] && fs.content(at: "/dst/a.txt") == Data("aaaa".utf8))
         #expect(!names(fs, "/src").contains("a.txt") && job.failures.isEmpty)
+    }
+
+    private func route(_ host: String) -> ServerRoute {
+        ServerRoute(to: Server(name: "", host: host, port: 22, user: "u", auth: .password), via: [])
+    }
+
+    /// The tab is connected to another server: the old file is out of reach, which its row says.
+    @Test func setAsideFileIsNotLookedForOnAnotherServer() async throws {
+        let (fs, manager, job) = try await replaceWithALostAnswer(renamed: false, route: route("a"))
+        let aside = try #require(manager.leftovers.first?.path)
+        manager.connectionLost()
+        fs.disconnected = false
+        fs.clearCalls()
+        manager.connectionRestored(to: route("b"))
+        #expect(manager.leftovers.isEmpty && manager.hiddenItems.isEmpty)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(fs.calls.isEmpty)
+        #expect(job.failures.map(\.name) == ["a.txt"])
+        #expect(job.failures.map(\.message)
+                == ["The replaced file \u{201C}a.txt\u{201D} may still be on the server as \u{201C}\(RemotePath.lastName(aside))\u{201D}."])
+    }
+
+    /// The other server comes between two attempts: it is not asked, and the report comes once.
+    @Test func setAsideFileAndAnotherServerBetweenTheAttempts() async throws {
+        let (fs, manager, job) = try await replaceWithALostAnswer(renamed: false, route: route("a"))
+        let aside = try #require(manager.leftovers.first?.path)
+        fs.setError(.stat, aside, .other("busy"))
+        fs.setError(.rename, aside, .other("busy"))
+        manager.leftoverPause = .milliseconds(150)
+        manager.connectionLost()
+        fs.disconnected = false
+        fs.clearCalls()
+        manager.connectionRestored(to: route("a"))
+        #expect(await waitUntil { !fs.calls.isEmpty })
+        try await Task.sleep(for: .milliseconds(50))
+        manager.connectionLost()
+        manager.connectionRestored(to: route("b"))
+        fs.clearCalls()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(fs.calls.isEmpty && manager.leftovers.isEmpty && job.failures.count == 1)
+    }
+
+    /// The paste notices the lost connection only when the tab is connected to another server.
+    @Test func setAsideFileThatIsLeftTooLate() async throws {
+        let fs = makeServer(), other = makeServer(), current = Mutex(fs)
+        fs.setContent(Data("old".utf8), at: "/dst/a.txt")
+        let manager = TransferManager(fileSystem: { () async throws(RemoteError) in current.withLock { $0 } },
+                                      local: InMemoryLocalFileSystem())
+        ConflictScript { _ in (.replace, false) }.install(on: manager)
+        manager.connectionRestored(to: route("a"))
+        fs.onCall = { fs, call in if call == "rename /src/a.txt -> /dst/a.txt" { fs.freeze() } }
+        let job = manager.paste([item("/src/a.txt")], to: "/dst", move: true, via: nil)
+        #expect(await waitUntil { fs.calls.contains("rename /src/a.txt -> /dst/a.txt") })
+        manager.connectionLost()
+        current.withLock { $0 = other }
+        manager.connectionRestored(to: route("b"))
+        other.clearCalls()
+        fs.disconnected = true
+        fs.failStuck()
+        #expect(await waitDone(job))
+        #expect(await waitUntil { job.failures.contains { $0.message.hasPrefix("The replaced file") } })
+        #expect(manager.leftovers.isEmpty && other.calls.isEmpty)
     }
 
     /// Something takes the name between setting the old file aside and the rename. Also on a server

@@ -85,6 +85,15 @@ struct PasteLeftover: Sendable {
         }
     }
 
+    /// What to say about the person's own item when the tab goes to another server, where it is out of reach.
+    var outOfReachMessage: String? {
+        switch kind {
+        case .renamed(let item): item.stillMisnamedMessage
+        case .setAside: loc("The replaced file “\(name)” may still be on the server as “\(RemotePath.lastName(path))”.")
+        case .unfinished, .replaced, .upload: nil
+        }
+    }
+
     /// Does nothing when it is gone already. Returns what the person must know, if anything.
     @concurrent
     func clear(on fs: RemoteFileSystem) async throws(RemoteError) -> String? {

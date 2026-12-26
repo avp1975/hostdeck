@@ -166,8 +166,8 @@ public final class TransferManager {
             // Stopped before the link has the new connection, so none of them gets it.
             for job in jobs where !job.direction.isPaste { job.stop(.connectionLost) }
             for leftover in leftovers { if let part = leftover.upload { uploadPaths.forget(part.claim) } }
-            for leftover in leftovers { if let item = leftover.misnamed { report(leftover, item.stillMisnamedMessage) } }
-            leftovers.removeAll { $0.upload != nil || $0.misnamed != nil }
+            for leftover in leftovers { if let text = leftover.outOfReachMessage { report(leftover, text) } }
+            leftovers.removeAll { $0.upload != nil || $0.outOfReachMessage != nil }
         }
         link.restored(sameServer: isSame)
         for job in jobs { job.connectionRestored() }
@@ -181,14 +181,15 @@ public final class TransferManager {
         link.close()
     }
 
-    /// Takes over what an upload over connection number `connection` left on the server. The job says so until it is
-    /// removed.
+    /// Takes over what an upload or a paste over connection number `connection` left on the server. The job of an upload
+    /// says so until it is removed.
     private func leave(_ leftover: PasteLeftover, _ connection: Int) {
         if leftover.upload?.wasOpened == true {
             leftover.job.noteRemains(leftover.id, leftover.name, FileTransfer.partialMessage(leftover.path))
         }
         guard link.isSameServer(as: connection) else {
             if let part = leftover.upload { uploadPaths.forget(part.claim) }
+            if let text = leftover.outOfReachMessage { report(leftover, text) }
             return
         }
         leftovers.append(leftover)
@@ -252,7 +253,7 @@ public final class TransferManager {
                 }
             }
             // Another server by now: that was reported.
-            if leftover.misnamed != nil, !leftovers.contains(where: { $0.id == leftover.id }) { return true }
+            if leftover.outOfReachMessage != nil, !leftovers.contains(where: { $0.id == leftover.id }) { return true }
             defer { if let part = leftover.upload { uploadPaths.endRemoval(part.claim, again: !isCleared) } }
             do throws(RemoteError) {
                 let text = try await leftover.clear(on: try await cleanupFileSystem())
@@ -360,15 +361,13 @@ public final class TransferManager {
                 : loc("Copying \(items.count) objects to \(folder)")
         }
         let job = TransferJob(direction: move ? .move : .copy, title: title)
+        let connection = link.number
         let engine = PasteEngine(
             items: items, folder: folder, move: move, copier: copier, job: job, slots: slots,
             pairOpening: pairOpening, sizeInterval: copySizeInterval, turns: pasteTurns,
             ask: { [weak self] question in await self?.ask(question) ?? nil },
             // Not weak: what is left is removed even when the tab goes. The job lets go when it ends.
-            leave: { leftover in
-                self.leftovers.append(leftover)
-                self.removeLeftovers()
-            })
+            leave: { leftover in self.leave(leftover, connection) })
         let provider = fileSystem
         start(job) { @MainActor in
             do throws(RemoteError) {
