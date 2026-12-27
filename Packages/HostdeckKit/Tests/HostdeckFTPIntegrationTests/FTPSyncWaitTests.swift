@@ -22,7 +22,7 @@ extension FTPConnectionPool {
         let limit: Int
         let mac: URL
         let manager: TransferManager
-        let later = Mutex(Duration.zero)
+        nonisolated let later = Mutex(Duration.zero)
 
         init(limit: Int, folders: Set<String>, _ refusals: StoringFTPServer.Refusals) async throws {
             self.limit = limit
@@ -69,7 +69,7 @@ extension FTPConnectionPool {
         }
 
         /// After more than ten seconds any look is too old.
-        func passTime(_ seconds: Int = 11) { later.withLock { $0 += .seconds(seconds) } }
+        nonisolated func passTime(_ seconds: Int = 11) { later.withLock { $0 += .seconds(seconds) } }
 
         /// When the server gets `command`, every connection is asked for by somebody who goes first: whoever needs one
         /// after that command has to wait until `give()`.
@@ -132,10 +132,10 @@ extension FTPConnectionPool {
     }
 
     /// Somebody else gets the connections after the look at the folder and before the upload.
-    private func anUploadWaits(_ place: Place, _ seconds: Int) async throws {
+    private func anUploadWaits(_ place: Place, _ seconds: Int, look: String = "MLSD /srv") async throws {
         try place.onMac("a", "longer")
         let comparison = try await place.compare()
-        let taken = place.takeConnections(at: "MLSD /srv")
+        let taken = place.takeConnections(at: look)
         let job = place.start(comparison)
         #expect(await place.until { await place.pool.isBusy(place.limit) && taken.count == place.limit })
         place.server.put("/srv/a", "theirs", at: Date(timeIntervalSince1970: 3000))
@@ -174,6 +174,115 @@ extension FTPConnectionPool {
             #expect(await place.until { !job.isActive })
             #expect(job.transferredFiles == 3 && job.failures.isEmpty)
             await editor.give()
+        }
+    }
+
+    // MARK: The question about one file
+
+    /// The connection is there at once, and the look at the folder is a second old: the file itself is asked for.
+    @Test(arguments: [false, true], [false, true]) func aChangeRightAfterTheLook(isDeletion: Bool, isLink: Bool) async throws {
+        try await with(1) { place in
+            for name in ["a", "b"] { try twoSides(place, name, isDeletion) }
+            try place.onMac("keep", "k", at: 1000)
+            place.server.put("/srv/keep", "k", at: Date(timeIntervalSince1970: 1000))
+            let comparison = try await place.compare(), looks = place.server.count("MLSD")
+            let first = isDeletion ? "DELE /srv/a" : "STOR /srv/a", server = place.server
+            server.onCommand { line in
+                guard line == first else { return }
+                if isLink {
+                    server.makeLink("/srv/b")
+                } else {
+                    server.put("/srv/b", "theirs", at: Date(timeIntervalSince1970: 3000))
+                }
+                place.passTime(1)
+            }
+            let job = place.start(comparison)
+            #expect(await place.until { !job.isActive })
+            #expect(messages(job) == ["b: \(changed)"])
+            #expect(place.server.text("/srv/b") == (isLink ? "old" : "theirs"))
+            #expect(place.server.text("/srv/a") == (isDeletion ? nil : "longer"))
+            #expect(place.server.count("MLSD") == looks + 1)
+        }
+    }
+
+    private func twoSides(_ place: Place, _ name: String, _ isDeletion: Bool) throws {
+        if !isDeletion { try place.onMac(name, "longer") }
+        place.server.put("/srv/\(name)", "old", at: Date(timeIntervalSince1970: 1000))
+    }
+
+    /// `isBusy`: somebody else asks for the connections all the time, so each file waits.
+    @Test(arguments: [SyncAction.add, .replace, .delete], [false, true])
+    func oneQuestionForEachFile(action: SyncAction, isBusy: Bool) async throws {
+        try await with(2) { place in
+            try place.onMac("keep", "k", at: 1000)
+            place.server.put("/srv/keep", "k", at: Date(timeIntervalSince1970: 1000))
+            for index in 0..<300 {
+                if action != .delete { try place.onMac("f\(index)", "longer") }
+                if action != .add { place.server.put("/srv/f\(index)", "old", at: Date(timeIntervalSince1970: 1000)) }
+            }
+            let comparison = try await place.compare()
+            #expect(comparison.entries.count == 300 && comparison.entries.allSatisfy { $0.action == action })
+            let looks = place.server.count("MLSD"), questions = place.server.count("MLST")
+            let pool = place.pool, others = (0..<(isBusy ? 4 : 0)).map { _ in
+                Task {
+                    while !Task.isCancelled {
+                        let lease = try await pool.lease()
+                        try? await Task.sleep(for: .microseconds(200))
+                        await lease.release(broken: false)
+                    }
+                }
+            }
+            let job = place.start(comparison)
+            #expect(await place.until { !job.isActive })
+            for other in others { other.cancel() }
+            #expect(job.failures.isEmpty)
+            #expect((action == .delete ? job.deletedFiles : job.transferredFiles) == 300)
+            #expect(place.server.count("MLSD") - looks <= 9)
+            #expect(place.server.count("MLST") - questions == 300)
+        }
+    }
+
+    /// The listing tells more of the date than the answer about the file does.
+    @Test(arguments: [false, true]) func fractionsOfASecond(isDeletion: Bool) async throws {
+        var refusals = StoringFTPServer.Refusals()
+        refusals.listsFractions = true
+        #expect(try await transfersOne(refusals, isDeletion).isEmpty)
+    }
+
+    /// Permission to ask may be missing: that is no answer. A server that does not know the question is listed instead.
+    @Test(arguments: [false, true]) func noAnswerAboutTheFile(isDeletion: Bool) async throws {
+        var refusals = StoringFTPServer.Refusals()
+        refusals.names = .refused
+        #expect(try await transfersOne(refusals, isDeletion) == ["a: \(changed)"])
+        refusals.names = .unknown
+        #expect(try await transfersOne(refusals, isDeletion).isEmpty)
+        refusals.hasFacts = false
+        #expect(try await transfersOne(refusals, isDeletion).isEmpty)
+    }
+
+    /// The failures of replacing or deleting one file that nobody has changed.
+    private func transfersOne(_ refusals: StoringFTPServer.Refusals, _ isDeletion: Bool) async throws -> [String] {
+        var failures: [String] = []
+        try await with(1, refusals) { place in
+            try twoSides(place, "a", isDeletion)
+            try place.onMac("keep", "k", at: 1000)
+            place.server.put("/srv/keep", "k", at: Date(timeIntervalSince1970: 1000))
+            let job = place.start(try await place.compare())
+            #expect(await place.until { !job.isActive })
+            failures = messages(job)
+            #expect(place.server.text("/srv/a") == (!failures.isEmpty ? "old" : isDeletion ? nil : "longer"))
+        }
+        return failures
+    }
+
+    /// Without that question the folder is listed again after a wait. `isKnown`: the server only says that it has it.
+    @Test(arguments: [1, 2], [false, true]) func aServerThatCannotBeAskedAboutAFile(limit: Int, isKnown: Bool) async throws {
+        var refusals = StoringFTPServer.Refusals()
+        refusals.names = .unknown
+        refusals.hasFacts = isKnown
+        try await with(limit, refusals) { place in
+            place.server.put("/srv/a", "old", at: Date(timeIntervalSince1970: 1000))
+            try await anUploadWaits(place, 1, look: isKnown ? "MLSD /srv" : "LIST -a")
         }
     }
 

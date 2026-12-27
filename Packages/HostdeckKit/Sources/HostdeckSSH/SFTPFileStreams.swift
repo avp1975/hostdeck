@@ -420,11 +420,16 @@ extension SFTPFileSystem {
         }
         do {
             // With the lease in hand: getting one may take a new SFTP session.
-            if let precondition { try await precondition(SFTPHeldClient(self, lease)) }
+            var known: SFTPFileAttributes?
+            if let precondition {
+                let held = SFTPHeldClient(self, lease)
+                try await precondition(held)
+                known = held.lastAskedFor(path)
+            }
             var stat: SFTPFileAttributes?
             if check != .none {
                 do {
-                    stat = try await lease.client.getAttributes(at: path)
+                    stat = if let known { known } else { try await lease.client.getAttributes(at: path) }
                 } catch let status as SFTPMessage.Status where status.errorCode == .noSuchFile && check == .regularIfExists {
                     stat = nil
                 }

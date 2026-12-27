@@ -51,9 +51,12 @@ struct SyncTransfer: Sendable {
 /// is not the one that was compared is neither written over nor deleted.
 ///
 /// A folder is listed again when the last look at it is older than `freshness`, came over an earlier connection, or when
-/// another upload of the app has begun or ended there since. When the connection that a change is made over had to be
-/// waited for, however shortly, only looks count that were taken with it in hand. A path counts only while each folder in it
-/// is a real one: a link that has taken its place leads somewhere else.
+/// another upload of the app has begun or ended there since. A path counts only while each folder in it is a real one: a
+/// link that has taken its place leads somewhere else.
+///
+/// Right before a file is replaced or deleted the server is asked for that one file as well, where it can be. Where it
+/// cannot, and the connection that the change is made over had to be waited for, however shortly, only looks at the folder
+/// count that were taken with the connection in hand.
 final class SyncRun: Sendable {
     static var changedMessage: String { loc("Changed after the comparison, so it was left as it is.") }
     static var maybeElsewhereMessage: String { loc("It may still be in the other folder, so it was not deleted.") }
@@ -68,6 +71,8 @@ final class SyncRun: Sendable {
         /// It is held for a change that follows, so nobody else's call may be waited for: that call may need this very
         /// connection.
         var isHeld = false
+        /// Of the last look before it was obtained; 0 when it was there at once.
+        var obtained = 0
         /// Only looks after this one count.
         var after = 0
     }
@@ -79,6 +84,8 @@ final class SyncRun: Sendable {
     let local: LocalFileSystem
     private let mac: URL, server: String
     private let sourceIsEmpty: Bool
+    /// The dates of the server's listings can be compared with those that it gives for single files.
+    private let hasExactDates: Bool
     /// The connection of the comparison: another server gets nothing.
     private let since: Int
     private let localPaths: LocalPathRegistry
@@ -141,6 +148,7 @@ final class SyncRun: Sendable {
         transfers = entries.filter { $0.action == .add || $0.action == .replace || $0.action == .newerAtDestination }
         deletions = entries.filter { $0.action == .delete }
         sourceIsEmpty = comparison.sourceIsEmpty
+        hasExactDates = !comparison.comparesSizesOnly
         since = origin.connection
         self.mac = mac
         self.server = server
@@ -168,7 +176,8 @@ final class SyncRun: Sendable {
 
     /// A connection that is held for a change, right after it was obtained.
     fileprivate func held(_ fs: any RemoteLooks, _ number: Int) -> Connection {
-        Connection(fs: fs, number: number, isHeld: true, after: fs.hadToWait ? state.withLock { $0.serial } : 0)
+        let obtained = fs.hadToWait ? state.withLock { $0.serial } : 0
+        return Connection(fs: fs, number: number, isHeld: true, obtained: obtained, after: obtained)
     }
 
     private func isFresh(_ at: ContinuousClock.Instant) -> Bool { at.duration(to: link.timing.now()) <= Self.freshness }
@@ -274,13 +283,16 @@ final class SyncRun: Sendable {
     /// the app is about to change it. That of `entry` itself has claimed the path already.
     /// `hasSimilar`: the look must show an earlier file of this job, too.
     func mayBeWritten(_ entry: SyncEntry, _ connection: Connection, hasSimilar: Bool) async throws(RemoteError) -> Bool {
-        guard let name = entry.destination.last,
-              let folder = try await folder(Array(entry.destination.dropLast()), connection, anew: hasSimilar) else { return false }
+        guard let name = entry.destination.last else { return false }
         let path = path(entry.destination)
         if entry.action != .add {
-            guard try await isAsCompared(entry, folder, connection) else { return false }
+            guard try await isAsCompared(entry, connection, anew: hasSimilar) else { return false }
         } else {
-            guard folder[name].isEmpty else { return false }
+            var connection = connection
+            // The server is asked for the name when the file is opened, and refuses one that is there.
+            if await nameQuestion(connection) != .none { connection.after = 0 }
+            guard let folder = try await folder(Array(entry.destination.dropLast()), connection, anew: hasSimilar),
+                  folder[name].isEmpty else { return false }
             if folder.mayLack(name) || folder.hasSimilar(name) {
                 guard try await isFree(path, connection) else { return false }
             }
@@ -382,18 +394,56 @@ final class SyncRun: Sendable {
         }
     }
 
-    /// Dates are compared as they are listed: those of single files may be more exact.
-    private func isAsCompared(_ entry: SyncEntry, _ folder: Look, _ connection: Connection) async throws(RemoteError) -> Bool {
+    private func nameQuestion(_ connection: Connection) async -> RemoteNameQuestion {
+        hasExactDates ? await connection.fs.nameQuestion : .none
+    }
+
+    /// First as the folder is listed, then as the server says when it is asked for the file: that comes last, so that
+    /// nothing is between the answer and the change. A deletion needs a listing also where that question follows links.
+    private func isAsCompared(_ entry: SyncEntry, _ connection: Connection, isDeletion: Bool = false,
+                              anew: Bool = false) async throws(RemoteError) -> Bool {
         guard let was = entry.listed else { return false }
-        let found = folder[was.name]
-        guard found.count == 1, Self.isSame(found[0], was) else { return false }
-        if was.kind == .file, was.size != nil { return true }
-        guard let behind = entry.behind else { return false }
-        do throws(RemoteError) {
-            return Self.isSame(try await connection.fs.file(behind: path(entry.destination)), behind)
-        } catch .notFound {
-            return false
+        let question = await nameQuestion(connection), suffices = question == .exact || (question == .followsLinks && !isDeletion)
+        var first = connection
+        if suffices { first.after = 0 }
+        guard try await isListed(entry, was, first, anew) else { return false }
+        let path = path(entry.destination)
+        guard was.kind == .file, was.size != nil else {
+            guard let behind = entry.behind else { return false }
+            do throws(RemoteError) {
+                return Self.isSame(try await connection.fs.file(behind: path), behind)
+            } catch .notFound {
+                return false
+            }
         }
+        if question != .none {
+            switch try await connection.fs.named(path) {
+            case .unclear: return false
+            case .item(let now):
+                guard now.kind == .file else { return false }
+                if let isSame = Self.isSameFile(now, listed: was) { return isSame }
+            case .notUnderstood: break
+            }
+        }
+        // It did not help, so the look has to be as new as without it.
+        guard suffices, connection.obtained > 0 else { return true }
+        return try await isListed(entry, was, connection, anew)
+    }
+
+    /// Dates are compared as they are listed: those of single files may be more exact.
+    private func isListed(_ entry: SyncEntry, _ was: RemoteItem, _ connection: Connection, _ anew: Bool) async throws(RemoteError) -> Bool {
+        guard let folder = try await folder(Array(entry.destination.dropLast()), connection, anew: anew) else { return false }
+        let found = folder[was.name]
+        return found.count == 1 && Self.isSame(found[0], was)
+    }
+
+    /// nil: one of them says too little. A listing and the answer about one file may give the same date with and without
+    /// the fraction of a second, which is left out or rounded.
+    private static func isSameFile(_ now: RemoteItem, listed was: RemoteItem) -> Bool? {
+        guard let size = now.size, let wasSize = was.size, let date = now.modified, let wasDate = was.modified else { return nil }
+        guard size == wasSize else { return false }
+        let a = date.timeIntervalSince1970, b = wasDate.timeIntervalSince1970
+        return a.rounded(.down) == b.rounded(.down) || a == b.rounded() || b == a.rounded()
     }
 
     private static func isSame(_ now: RemoteItem, _ was: RemoteItem) -> Bool {
@@ -509,12 +559,14 @@ final class SyncRun: Sendable {
     }
 
     private func deleteOnServer(_ entry: SyncEntry, _ held: any RemoteHold, _ connection: Connection, _ asked: Asked) async throws(RemoteError) -> Deletion {
-        guard entry.listed?.kind == .file, let name = entry.destination.last,
-              let folder = try await folder(Array(entry.destination.dropLast()), connection) else { return .changed }
-        if asked.isSet, folder[name].isEmpty { return .deleted }
-        let path = path(entry.destination)
-        guard try await isAsCompared(entry, folder, connection), uploadCount(path) == 0 else { return .changed }
-        guard !sourceOnMacMayHave(entry.relative) else { return .maybeElsewhere }
+        guard entry.listed?.kind == .file, let name = entry.destination.last else { return .changed }
+        if asked.isSet {
+            guard let folder = try await folder(Array(entry.destination.dropLast()), connection) else { return .changed }
+            if folder[name].isEmpty { return .deleted }
+        }
+        let path = path(entry.destination), isElsewhere = sourceOnMacMayHave(entry.relative)
+        guard try await isAsCompared(entry, connection, isDeletion: true), uploadCount(path) == 0 else { return .changed }
+        guard !isElsewhere else { return .maybeElsewhere }
         if Task.isCancelled { throw .cancelled }
         let wasAsked = asked.isSet
         asked.set()

@@ -29,12 +29,20 @@ final class StoringFTPServer: Sendable {
         var change: (@Sendable (Data) -> Data)?
     }
 
+    /// What becomes of a question about one file (`MLST`).
+    enum Names { case told, refused, unknown }
+
     /// What else the server does not do.
     struct Refusals: Sendable {
         var deleting = false
         var reading = false
         /// After so many `STOR` it ends every connection at the next command.
         var commandsAfterStores: Int?
+        var names = Names.told
+        /// It says that it knows neither `MLST` nor `MLSD`, and lists with `LIST`.
+        var hasFacts = true
+        /// Listings tell a fraction of a second, unlike the answer about one file.
+        var listsFractions = false
         /// One connection too many is refused.
         var connectionsAtOnce = Int.max
         /// Files whose size it gives wrong; nil: not at all.
@@ -44,6 +52,7 @@ final class StoringFTPServer: Sendable {
     private struct State {
         var files: [String: Data]
         var dates: [String: Date] = [:]
+        var links: Set<String> = []
         /// Files whose uploads are not confirmed yet.
         var held: Set<String> = []
         var onCommand: (@Sendable (String) -> Void)?
@@ -83,6 +92,9 @@ final class StoringFTPServer: Sendable {
             $0.dates[path] = date
         }
     }
+
+    /// Somebody puts a link in the place of the file, to one that is just the same.
+    func makeLink(_ path: String) { state.withLock { _ = $0.links.insert(path) } }
 
     func text(_ path: String) -> String? { files[path].map { String(decoding: $0, as: UTF8.self) } }
     func date(_ path: String) -> Date? { state.withLock { $0.dates[path] } }
@@ -134,7 +146,7 @@ final class StoringFTPServer: Sendable {
                 switch verb {
                 case "USER": say("331 Password")
                 case "PASS": say("230 Logged in")
-                case "FEAT": say("211-Features:\r\n EPSV\r\n MLST type*;size*;\r\n REST STREAM\r\n\(hasDates ? " MFMT\r\n" : "")211 End")
+                case "FEAT": say("211-Features:\r\n EPSV\r\n\(refusals.hasFacts ? " MLST type*;size*;\r\n" : "") REST STREAM\r\n\(hasDates ? " MFMT\r\n" : "")211 End")
                 case "TYPE", "NOOP", "OPTS", "SITE": say("200 OK")
                 case "ABOR": say("226 Nothing to abort")
                 case "PWD": say("257 \"\(current)\" is the current directory")
@@ -143,6 +155,9 @@ final class StoringFTPServer: Sendable {
                     if isThere { current = argument }
                     say(isThere ? "250 OK" : "550 No such folder")
                 case "SIZE": say(size(argument).map { "213 \($0)" } ?? "550 No such file")
+                case "MLST" where refusals.names == .refused: say("550 \(argument): Permission denied")
+                case "MLST" where refusals.names == .unknown || !refusals.hasFacts: say("500 ?")
+                case "MLSD" where !refusals.hasFacts: say("500 ?")
                 case "MLST": say(facts(argument).map { "250-Here\r\n \($0) \(argument)\r\n250 End" } ?? "550 Not there")
                 case "REST":
                     offset = Int(argument) ?? 0
@@ -173,13 +188,13 @@ final class StoringFTPServer: Sendable {
                     }
                     listening = socket
                     say("229 Entering Extended Passive Mode (|||\(port)|)")
-                case "MLSD", "RETR", "STOR", "APPE":
+                case "MLSD", "LIST", "RETR", "STOR", "APPE":
                     guard let socket = listening else {
                         say("425 No data connection")
                         continue
                     }
                     listening = nil
-                    transfer(verb, argument, from: offset, over: socket, say)
+                    transfer(verb, verb == "LIST" ? current : argument, from: offset, over: socket, say)
                     offset = 0
                 case "QUIT":
                     say("221 Bye")
@@ -192,11 +207,22 @@ final class StoringFTPServer: Sendable {
 
     private func isFolder(_ path: String) -> Bool { state.withLock { path == "/" || $0.folders.contains(path) } }
 
-    private func facts(_ path: String) -> String? {
+    /// As `ls -l` has it, without the time of day.
+    private func line(_ path: String) -> String {
+        let isFolder = isFolder(path)
+        let day = (date(path) ?? Date(timeIntervalSince1970: 0)).formatted(Self.day)
+        return "\(isFolder ? "d" : "-")rw-r--r-- 1 u g \(size(path) ?? 0) \(day)"
+    }
+
+    private static let day = Date.VerbatimFormatStyle(
+        format: "\(month: .abbreviated) \(day: .twoDigits) \(year: .defaultDigits)", locale: Locale(identifier: "en_US_POSIX"),
+        timeZone: .gmt, calendar: Calendar(identifier: .gregorian))
+
+    private func facts(_ path: String, isListed: Bool = false) -> String? {
         if isFolder(path) { return "type=dir;" }
         guard files[path] != nil else { return nil }
-        let modified = hasDates ? date(path).map { "modify=\(Self.dates.string(from: $0));" } : nil
-        return "type=file;" + (size(path).map { "size=\($0);" } ?? "") + (modified ?? "")
+        let modified = hasDates ? date(path).map { "modify=\(Self.dates.string(from: $0))\(isListed && refusals.listsFractions ? ".750" : "");" } : nil
+        return (state.withLock { $0.links.contains(path) } ? "type=OS.unix=slink:/elsewhere;" : "type=file;") + (size(path).map { "size=\($0);" } ?? "") + (modified ?? "")
     }
 
     private static let dates: DateFormatter = {
@@ -216,7 +242,7 @@ final class StoringFTPServer: Sendable {
 
     private func transfer(_ verb: String, _ path: String, from offset: Int, over listening: Int32, _ say: (String) -> Void) {
         defer { close(listening) }
-        let cut = verb == "MLSD" ? nil : state.withLock { s -> Cut? in
+        let cut = verb == "MLSD" || verb == "LIST" ? nil : state.withLock { s -> Cut? in
             guard let index = s.cuts.firstIndex(where: { $0.path == path }) else { return nil }
             return s.cuts[index].isLasting ? s.cuts[index] : s.cuts.remove(at: index)
         }
@@ -228,10 +254,10 @@ final class StoringFTPServer: Sendable {
         let data = accept(listening, nil, nil)
         say("150 Go")
         switch verb {
-        case "MLSD":
+        case "MLSD", "LIST":
             let names = state.withLock { s in Array(s.files.keys) + s.folders }
                 .filter { ($0 as NSString).deletingLastPathComponent == path && $0 != "/" }
-            let lines = names.map { "\(facts($0) ?? "") \(($0 as NSString).lastPathComponent)\r\n" }
+            let lines = names.map { (verb == "MLSD" ? facts($0, isListed: true) ?? "" : line($0)) + " \(($0 as NSString).lastPathComponent)\r\n" }
             Self.sendAll(data, Data(lines.joined().utf8))
         case "RETR":
             let rest = (files[path] ?? Data()).dropFirst(offset)

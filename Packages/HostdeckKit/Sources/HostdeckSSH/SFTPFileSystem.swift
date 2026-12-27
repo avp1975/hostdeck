@@ -2,6 +2,7 @@ import Citadel
 import Foundation
 import HostdeckCore
 import NIOCore
+import Synchronization
 
 /// `RemoteFileSystem` over the connection's Citadel `SFTPClient` (SFTP v3).
 ///
@@ -131,11 +132,13 @@ public final class SFTPFileSystem: RemoteFileSystem {
     /// `SSH_FXP_STAT` follows links.
     public func file(behind path: String) async throws(RemoteError) -> RemoteItem {
         try Self.requireAbsolute(path)
-        let attributes = try await withClient(action: .list, path: path) { try await $0.getAttributes(at: path) }
-        return RemoteItem(
-            path: path, name: Self.lastComponent(path), kind: Self.kind(mode: attributes.permissions),
-            size: attributes.size, modified: attributes.accessModificationTime?.modificationTime,
-            permissions: attributes.permissions.map(Self.permissions))
+        return Self.file(try await withClient(action: .list, path: path) { try await $0.getAttributes(at: path) }, at: path)
+    }
+
+    fileprivate static func file(_ attributes: SFTPFileAttributes, at path: String) -> RemoteItem {
+        RemoteItem(path: path, name: lastComponent(path), kind: kind(mode: attributes.permissions),
+                   size: attributes.size, modified: attributes.accessModificationTime?.modificationTime,
+                   permissions: attributes.permissions.map(permissions))
     }
 
     public func realpath(_ path: String) async throws(RemoteError) -> String {
@@ -415,6 +418,8 @@ final class SFTPHeldClient: RemoteHold {
     private let fs: SFTPFileSystem
     private let client: SFTPClient
     let hadToWait: Bool
+    /// The answer to the last request, if that was for one item.
+    private let last = Mutex<(path: String, attributes: SFTPFileAttributes)?>(nil)
 
     init(_ fs: SFTPFileSystem, _ lease: SFTPLease) {
         self.fs = fs
@@ -422,23 +427,53 @@ final class SFTPHeldClient: RemoteHold {
         hadToWait = lease.hadToWait
     }
 
-    func contents(of path: String) async throws(RemoteError) -> RemoteListing { try await fs.contents(of: path) }
-    func stat(_ path: String) async throws(RemoteError) -> RemoteItem { try await fs.stat(path) }
-    func file(behind path: String) async throws(RemoteError) -> RemoteItem { try await fs.file(behind: path) }
+    func lastAskedFor(_ path: String) -> SFTPFileAttributes? {
+        last.withLock { $0 }.flatMap { ExactText($0.path) == ExactText(path) ? $0.attributes : nil }
+    }
+
+    /// The library has no `SSH_FXP_LSTAT`.
+    var nameQuestion: RemoteNameQuestion { get async { .followsLinks } }
+
+    func named(_ path: String) async throws(RemoteError) -> RemoteNamedItem {
+        do throws(RemoteError) {
+            return .item(try await file(behind: path))
+        } catch {
+            if error == .cancelled || error == .connectionLost || error == .timeout { throw error }
+            return .unclear
+        }
+    }
+
+    func contents(of path: String) async throws(RemoteError) -> RemoteListing {
+        last.withLock { $0 = nil }
+        return try await fs.contents(of: path)
+    }
+
+    func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
+        last.withLock { $0 = nil }
+        return try await fs.stat(path)
+    }
+
+    func file(behind path: String) async throws(RemoteError) -> RemoteItem {
+        last.withLock { $0 = nil }
+        let attributes = try await asking(.list, path) { try await $0.getAttributes(at: path) }
+        last.withLock { $0 = (path, attributes) }
+        return SFTPFileSystem.file(attributes, at: path)
+    }
 
     func remove(_ path: String) async throws(RemoteError) {
-        try await change(.delete, path) { try await $0.remove(at: path) }
+        try await asking(.delete, path) { try await $0.remove(at: path) }
     }
 
     func removeEmptyFolder(_ path: String) async throws(RemoteError) {
-        try await change(.delete, path) { try await $0.rmdir(at: path) }
+        try await asking(.delete, path) { try await $0.rmdir(at: path) }
     }
 
     func setModified(_ path: String, _ date: Date) async throws(RemoteError) -> Bool {
-        try await change(.write, path) { try await SFTPFileSystem.setModified(path, date, on: $0) }
+        try await asking(.write, path) { try await SFTPFileSystem.setModified(path, date, on: $0) }
     }
 
-    private func change<T: Sendable>(_ action: RemoteAction, _ path: String,
+    /// Asks the client that is held.
+    private func asking<T: Sendable>(_ action: RemoteAction, _ path: String,
                                      _ work: (SFTPClient) async throws -> T) async throws(RemoteError) -> T {
         try SFTPFileSystem.requireAbsolute(path)
         do { return try await work(client) } catch {

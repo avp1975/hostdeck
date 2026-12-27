@@ -6,13 +6,58 @@ import NIOSSH
 import Synchronization
 
 /// An SFTP server in the test process. Every path is one regular file of `size` bytes; what is
-/// written is counted and dropped. Its READ and WRITE answers can be held back.
+/// written is counted and dropped. Its READ and WRITE answers can be held back. After `keep` it has the files of one folder
+/// instead, of which it knows sizes and dates.
 final class MemorySFTPServer: SFTPDelegate {
     struct Refused: Error {}
     enum Answers { case flowing, held, failing }
 
     static let byte: UInt8 = 0x5A
     let size: Int
+    private let folder = Mutex<Folder?>(nil)
+
+    struct Kept: Equatable { var size: Int, modified: Date }
+    private struct Folder {
+        var path: String
+        var files: [String: Kept] = [:]
+        var requests: [String] = []
+        var onRequest: (@Sendable (String) -> Void)?
+    }
+
+    func keep(folder path: String) { folder.withLock { $0 = Folder(path: path) } }
+    /// `path` in the folder; nil: there is none.
+    subscript(path: String) -> Kept? {
+        get { folder.withLock { $0?.files[path] } }
+        set { folder.withLock { $0?.files[path] = newValue } }
+    }
+    /// What was asked of the folder, such as `stat /f`; `list`, `open` and `remove` are the others.
+    var folderRequests: [String] { folder.withLock { $0?.requests ?? [] } }
+    /// Called with each before it is answered.
+    func onRequest(_ body: @escaping @Sendable (String) -> Void) { folder.withLock { $0?.onRequest = body } }
+
+    /// false: no folder is kept.
+    private func note(_ request: String, _ path: String) -> Bool {
+        guard let body = folder.withLock({ folder -> (@Sendable (String) -> Void)?? in
+            folder?.requests.append("\(request) \(path)")
+            return folder.map(\.onRequest)
+        }) else { return false }
+        body?("\(request) \(path)")
+        return true
+    }
+
+    private static func attributes(_ file: Kept) -> SFTPFileAttributes {
+        var attributes = SFTPFileAttributes.none
+        attributes.size = UInt64(file.size)
+        attributes.permissions = 0o100644
+        attributes.accessModificationTime = .init(accessTime: file.modified, modificationTime: file.modified)
+        return attributes
+    }
+
+    private struct Listing: SFTPDirectoryHandle {
+        let files: [SFTPFileListing]
+        func listFiles(context: SSHContext) async throws -> [SFTPFileListing] { files }
+    }
+
     private let answers = Mutex(Answers.flowing)
     private let written = Mutex(0)
     private let opened = Mutex<[String]>([])
@@ -201,23 +246,43 @@ final class MemorySFTPServer: SFTPDelegate {
         return attributes
     }
 
-    func fileAttributes(atPath path: String, context: SSHContext) async throws -> SFTPFileAttributes { attributes }
+    func fileAttributes(atPath path: String, context: SSHContext) async throws -> SFTPFileAttributes {
+        guard note("stat", path) else { return attributes }
+        guard let file = self[path] else { throw Refused() }
+        return Self.attributes(file)
+    }
     func openFile(_ filePath: String, withAttributes: SFTPFileAttributes, flags: SFTPOpenFileFlags,
                   context: SSHContext) async throws -> SFTPFileHandle {
         opened.withLock { $0.append(filePath) }
+        if note("open", filePath) { self[filePath] = Kept(size: 0, modified: Date()) }
         return File(server: self)
     }
-    func realPath(for canonicalUrl: String, context: SSHContext) async throws -> [SFTPPathComponent] { throw Refused() }
-    func openDirectory(atPath path: String, context: SSHContext) async throws -> SFTPDirectoryHandle { throw Refused() }
+    func realPath(for canonicalUrl: String, context: SSHContext) async throws -> [SFTPPathComponent] {
+        guard folder.withLock({ $0 != nil }) else { throw Refused() }
+        return [SFTPPathComponent(filename: canonicalUrl, longname: canonicalUrl, attributes: .none)]
+    }
+    func openDirectory(atPath path: String, context: SSHContext) async throws -> SFTPDirectoryHandle {
+        guard note("list", path) else { throw Refused() }
+        return Listing(files: folder.withLock { $0?.files ?? [:] }.map { path, file in
+            let name = String(path.split(separator: "/").last ?? "")
+            return SFTPFileListing(path: [SFTPPathComponent(filename: name, longname: name, attributes: Self.attributes(file))])
+        })
+    }
     func readSymlink(atPath path: String, context: SSHContext) async throws -> [SFTPPathComponent] { throw Refused() }
-    func removeFile(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
+    func removeFile(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode {
+        guard note("remove", filePath) else { return .permissionDenied }
+        return folder.withLock { $0?.files.removeValue(forKey: filePath) } == nil ? .noSuchFile : .ok
+    }
     func createDirectory(_ filePath: String, withAttributes: SFTPFileAttributes,
                          context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
     func removeDirectory(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode { .permissionDenied }
     func setFileAttributes(to attributes: SFTPFileAttributes, atPath path: String,
                            context: SSHContext) async throws -> SFTPStatusCode {
         setstat.withLock {
-            if let date = attributes.accessModificationTime?.modificationTime { $0.dates.append(date) }
+            if let date = attributes.accessModificationTime?.modificationTime {
+                $0.dates.append(date)
+                self[path]?.modified = date
+            }
             return $0.answer
         }
     }

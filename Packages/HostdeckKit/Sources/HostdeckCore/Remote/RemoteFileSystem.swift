@@ -269,10 +269,30 @@ public struct RemoteListing: Sendable {
     }
 }
 
+/// Whether a server can be asked for one item by name, with an answer that says as much as a listing does.
+public enum RemoteNameQuestion: Sendable {
+    case none
+    /// Of a link the answer is about what it leads to, and does not say that there is a link.
+    case followsLinks
+    case exact
+}
+
+public enum RemoteNamedItem: Sendable {
+    case item(RemoteItem)
+    /// Nothing is there, or the server does not say.
+    case unclear
+    /// The server does not know the question after all.
+    case notUnderstood
+}
+
 /// What can be looked at on a server.
 public protocol RemoteLooks: AnyObject, Sendable {
     /// Of a connection that is held: it was not there at once, so what was seen before may be out of date.
     var hadToWait: Bool { get }
+    /// What `named` can do. `none` unless the file system says otherwise.
+    var nameQuestion: RemoteNameQuestion { get async }
+    /// The item called `path`, asked for with one request.
+    func named(_ path: String) async throws(RemoteError) -> RemoteNamedItem
     /// What is in a folder, for those who conclude something from what is not there. A file system that can leave something
     /// out of a listing says so here.
     func contents(of path: String) async throws(RemoteError) -> RemoteListing
@@ -284,6 +304,8 @@ public protocol RemoteLooks: AnyObject, Sendable {
 
 extension RemoteLooks {
     public var hadToWait: Bool { false }
+    public var nameQuestion: RemoteNameQuestion { get async { .none } }
+    public func named(_ path: String) async throws(RemoteError) -> RemoteNamedItem { .notUnderstood }
 }
 
 /// What `RemoteFileSystem.holding` lends: each call is made at once, without waiting for a connection.
@@ -358,6 +380,7 @@ public protocol RemoteFileSystem: RemoteFolders, RemoteHold {
     /// The same, with a look first that decides whether the file may be opened: nothing is waited for between `check` and
     /// the request to open the file, however long a connection was waited for before. What `check` throws is thrown, and
     /// then the server was not asked. `check` gets by with what it is given: another connection may never come free.
+    /// When its last question was for the file at `path`, the file is not asked for again.
     func openWrite(_ path: String, mode: WriteMode, permissions: Permissions?,
                    after check: @escaping @Sendable (any RemoteLooks) async throws(RemoteError) -> Void) async throws(RemoteError) -> RemoteFileWriter
     /// Does `body` with a connection that is held meanwhile, so that nothing is waited for between a look and what is

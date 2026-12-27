@@ -266,6 +266,15 @@ final class FTPFileSystem: RemoteFileSystem {
         return item
     }
 
+    /// `MLST` alone. A link stays a link.
+    fileprivate func named(_ path: String, on control: any FTPControlling) async throws(RemoteError) -> RemoteNamedItem {
+        let reply = try await control.command("MLST", path)
+        if Self.notUnderstood.contains(reply.code) { return .notUnderstood }
+        guard reply.code == 250, let facts = reply.lines.first(where: { $0.lowercased().contains("type=") }),
+              let item = FTPListing.parseMLSTFacts(text: facts, path: path) else { return .unclear }
+        return .item(item)
+    }
+
     /// Servers also answer 550 to a question by name when they refuse to tell, and a listing may lack something. Only both
     /// together are certain: a 550 that does not speak of permission (or a server that knows no such question) and a listing
     /// of the folder that is complete and does not have the name. If the folder cannot be listed, it may be missing itself.
@@ -590,10 +599,15 @@ final class FTPFileSystem: RemoteFileSystem {
                            lease: FTPLease, after check: ((any RemoteLooks) async throws(RemoteError) -> Void)? = nil
     ) async throws(RemoteError) -> RemoteFileWriter {
         do throws(RemoteError) {
-            if let check { try await check(FTPHeldConnection(self, lease)) }
+            var known: RemoteItem?
+            if let check {
+                let held = FTPHeldConnection(self, lease)
+                try await check(held)
+                known = held.lastAskedFor(path)
+            }
             var creates = false
             do throws(RemoteError) {
-                let existing = try await stat(path, on: lease.control)
+                let existing = if let known { known } else { try await stat(path, on: lease.control) }
                 if mode == .createNew { throw .alreadyExists(path: path) }
                 guard Self.isRegular(existing) else { throw .notRegularFile(path) }
             } catch .notFound {
@@ -716,6 +730,8 @@ private final class FTPHeldConnection: RemoteHold {
     private let fs: FTPFileSystem
     private let control: any FTPControlling
     let hadToWait: Bool
+    /// The answer to the last request, if that was for one item.
+    private let last = Mutex<RemoteItem?>(nil)
 
     init(_ fs: FTPFileSystem, _ lease: FTPLease) {
         self.fs = fs
@@ -723,14 +739,32 @@ private final class FTPHeldConnection: RemoteHold {
         hadToWait = lease.hadToWait
     }
 
+    func lastAskedFor(_ path: String) -> RemoteItem? {
+        last.withLock { $0 }.flatMap { ExactText($0.path) == ExactText(path) ? $0 : nil }
+    }
+
+    var nameQuestion: RemoteNameQuestion { get async { await control.features.mlst ? .exact : .none } }
+
+    func named(_ path: String) async throws(RemoteError) -> RemoteNamedItem {
+        try FTPFileSystem.requireAbsolute(path)
+        last.withLock { $0 = nil }
+        let answer = try await fs.named(path, on: control)
+        if case .item(let item) = answer, item.kind == .file { last.withLock { $0 = item } }
+        return answer
+    }
+
     func contents(of path: String) async throws(RemoteError) -> RemoteListing {
         try FTPFileSystem.requireAbsolute(path)
+        last.withLock { $0 = nil }
         return try await fs.contents(of: path, on: control)
     }
 
     func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
         try FTPFileSystem.requireAbsolute(path)
-        return try await fs.stat(path, on: control)
+        last.withLock { $0 = nil }
+        let item = try await fs.stat(path, on: control)
+        last.withLock { $0 = item }
+        return item
     }
 
     /// `stat` tells the size and date of the file behind a link.
