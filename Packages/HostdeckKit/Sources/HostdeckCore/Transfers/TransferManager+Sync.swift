@@ -131,6 +131,7 @@ extension TransferEngine {
                     deleted.append(entry)
                 case .changed: progress.fail(name, SyncRun.changedMessage)
                 case .maybeElsewhere: progress.fail(name, SyncRun.maybeElsewhereMessage)
+                case .maybeDeleted: progress.fail(name, SyncRun.maybeDeletedMessage)
                 }
             } catch {
                 if error == .connectionLost || error == .cancelled { throw error }

@@ -63,6 +63,8 @@ final class SyncRun: Sendable {
     static var nothingDeletedMessage: String { loc("Nothing was deleted, because not everything was transferred.") }
     static var notTransferredMessage: String { loc("The file was not transferred. Compare the folders again.") }
 
+    static var maybeDeletedMessage: String { loc("The connection was lost during the deletion, so it is not known whether the file was deleted. Compare the folders again.") }
+
     static let freshness: Duration = .seconds(10)
 
     struct Connection: Sendable {
@@ -77,7 +79,7 @@ final class SyncRun: Sendable {
         var after = 0
     }
 
-    enum Deletion: Sendable { case deleted, changed, maybeElsewhere }
+    enum Deletion: Sendable { case deleted, changed, maybeElsewhere, maybeDeleted }
 
     let direction: SyncDirection
     let transfers: [SyncEntry], deletions: [SyncEntry]
@@ -563,7 +565,8 @@ final class SyncRun: Sendable {
         if asked.isSet {
             // A look from before that still shows the file.
             guard let folder = try await folder(Array(entry.destination.dropLast()), connection, anew: true) else { return .changed }
-            if folder[name].isEmpty { return .deleted }
+            // A listing that may lack the name does not show that the file is gone.
+            if folder[name].isEmpty { return folder.mayLack(name) ? .maybeDeleted : .deleted }
         }
         let path = path(entry.destination), isElsewhere = sourceOnMacMayHave(entry.relative)
         guard try await isAsCompared(entry, connection, isDeletion: true), uploadCount(path) == 0 else { return .changed }

@@ -973,6 +973,25 @@ extension FakeFileSystem {
         #expect(job.deletedFiles == 1)
     }
 
+    /// The file is still there, but the listing after the lost answer does not have it, and says or suggests that something
+    /// may be missing in it.
+    @Test(arguments: Hiding.allCases) func aDeletionThatMayNotHaveHappened(_ hiding: Hiding) async throws {
+        let rig = Rig(), name = hiding == .dotNames ? ".x" : "x"
+        rig.onMac("keep", "k")
+        rig.onServer(name, "x")
+        let comparison = try await rig.compare()
+        rig.dropAt("remove /srv/\(name)")
+        let job = rig.start(comparison, without: ["keep"])
+        await rig.dropped()
+        rig.fs.setListing("/srv", [])
+        if hiding == .incomplete { rig.fs.makeIncomplete("/srv") } else { rig.fs.hidesDotNames = true }
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["\(name): The connection was lost during the deletion, so it is not known whether the file was deleted. Compare the folders again."])
+        #expect(job.deletedFiles == 0)
+        #expect(rig.textOnServer(name) == "x")
+    }
+
     @Test(arguments: bothWays) func anotherServerAfterTheDrop(_ direction: SyncDirection) async throws {
         let rig = Rig()
         rig.onSource(direction, "a", "a")
