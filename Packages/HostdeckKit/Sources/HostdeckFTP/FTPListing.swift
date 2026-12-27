@@ -41,21 +41,36 @@ enum FTPListing {
 
     static func parseLIST(_ lines: [Data], folder: String, codec: FTPNameCodec, now: Date) -> RemoteListing {
         parse(lines) { line in
-            (parseUnix(line, folder: folder, codec: codec, now: now) ?? parseWindows(line, folder: folder, codec: codec))
-                .map { ($0, true) }
+            parseUnix(line, folder: folder, codec: codec, now: now) ?? parseWindows(line, folder: folder, codec: codec)
         }
     }
 
-    /// `entry` gives nil for a line it does not take. Unless such a line names no entry, there is something in the folder
-    /// that the listing does not have. So there is when it is not certain where the name begins.
-    private static func parse(_ lines: [Data], _ entry: ([UInt8]) -> (item: RemoteItem, isCertain: Bool)?) -> RemoteListing {
+    /// What a line was understood as.
+    private enum Line {
+        /// `isCertain`: false when the name may begin somewhere else.
+        case entry(RemoteItem, isCertain: Bool)
+        /// The folder that is listed, or the one above it.
+        case ownFolder
+        /// It has something else for a name than a name (`RemotePath.isEntryName`).
+        case noName
+
+        init(notAName name: String, _ kind: RemoteItemKind) {
+            self = kind == .directory && (name == "." || name == "..") ? .ownFolder : .noName
+        }
+    }
+
+    /// `read` gives nil for a line it does not take. Unless such a line names no entry, there is something in the folder
+    /// that the listing does not have. So there is when something has no name, or when it is not certain where that begins.
+    private static func parse(_ lines: [Data], _ read: ([UInt8]) -> Line?) -> RemoteListing {
         var listing = RemoteListing(items: [])
         for line in lines {
-            if let (item, isCertain) = entry(trimEOL(line)) {
+            switch read(trimEOL(line)) {
+            case let .entry(item, isCertain)?:
                 listing.items.append(item)
                 if !isCertain { listing.isIncomplete = true }
-            } else if !namesNoEntry(line) {
-                listing.isIncomplete = true
+            case .ownFolder?: break
+            case .noName?: listing.isIncomplete = true
+            case nil: if !namesNoEntry(line) { listing.isIncomplete = true }
             }
         }
         return listing
@@ -78,7 +93,7 @@ enum FTPListing {
         return (String(decoding: b[s..<e], as: UTF8.self), e)
     }
 
-    private static func parseUnix(_ b: [UInt8], folder: String, codec: FTPNameCodec, now: Date) -> RemoteItem? {
+    private static func parseUnix(_ b: [UInt8], folder: String, codec: FTPNameCodec, now: Date) -> Line? {
         var idx = 0
         var t: [String] = []
         func take(_ n: Int) -> Bool {
@@ -120,9 +135,9 @@ enum FTPListing {
         default: kind = .other
         }
         let name = codec.decode(Data(nameBytes))
-        guard RemotePath.isEntryName(name) else { return nil }
-        return RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified,
-                          permissions: unixPermissions(perms), owner: owner, group: group)
+        guard RemotePath.isEntryName(name) else { return Line(notAName: name, kind) }
+        return .entry(RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified,
+                                 permissions: unixPermissions(perms), owner: owner, group: group), isCertain: true)
     }
 
     /// nil when the components do not form a real date (no rolling over).
@@ -178,7 +193,7 @@ enum FTPListing {
         return strictDate(y, month, day)
     }
 
-    private static func parseWindows(_ b: [UInt8], folder: String, codec: FTPNameCodec) -> RemoteItem? {
+    private static func parseWindows(_ b: [UInt8], folder: String, codec: FTPNameCodec) -> Line? {
         var idx = 0
         var t: [String] = []
         for _ in 0..<3 {
@@ -214,8 +229,8 @@ enum FTPListing {
         }
         let nameBytes = kind == .directory ? RemotePath.folderName(b[idx...]) : b[idx...]
         let name = codec.decode(Data(nameBytes))
-        guard RemotePath.isEntryName(name) else { return nil }
-        return RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified)
+        guard RemotePath.isEntryName(name) else { return Line(notAName: name, kind) }
+        return .entry(RemoteItem(path: RemotePath.join(folder, name), name: name, kind: kind, size: size, modified: modified), isCertain: true)
     }
 
     // MARK: MLSD / MLST
@@ -228,7 +243,7 @@ enum FTPListing {
     static func parseMLSTFacts(_ line: Data, path: String, codec: FTPNameCodec) -> RemoteItem? {
         var b = trimEOL(line)
         while b.first == 0x20 { b.removeFirst() }
-        guard let (item, isCertain) = parseFacts(b, folder: RemotePath.parent(path), path: path, codec: codec), isCertain
+        guard case let .entry(item, isCertain)? = parseFacts(b, folder: RemotePath.parent(path), path: path, codec: codec), isCertain
         else { return nil }
         return item
     }
@@ -292,8 +307,7 @@ enum FTPListing {
         }
     }
 
-    private static func parseFacts(_ b: [UInt8], folder: String, path: String?,
-                                   codec: FTPNameCodec) -> (item: RemoteItem, isCertain: Bool)? {
+    private static func parseFacts(_ b: [UInt8], folder: String, path: String?, codec: FTPNameCodec) -> Line? {
         guard let (text, name, isCertain) = split(b) else { return nil }
         let facts = values(of: text)
         let isFolder = facts["type"]?.lowercased() == "dir"
@@ -301,8 +315,9 @@ enum FTPListing {
         if path != nil, let slash = rawName.utf8.lastIndex(of: 0x2F), rawName.utf8.count > 1 {
             rawName = String(rawName[rawName.utf8.index(after: slash)...])
         }
-        guard RemotePath.isEntryName(rawName) else { return nil }
-        return item(facts: facts, name: rawName, path: path ?? RemotePath.join(folder, rawName)).map { ($0, isCertain) }
+        // nil also for the folder itself, whatever it is called.
+        guard let item = item(facts: facts, name: rawName, path: path ?? RemotePath.join(folder, rawName)) else { return nil }
+        return RemotePath.isEntryName(rawName) ? .entry(item, isCertain: isCertain) : Line(notAName: rawName, item.kind)
     }
 
     /// The facts by their names in lower case.

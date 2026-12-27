@@ -1101,6 +1101,89 @@ extension FakeFileSystem {
         #expect(job.verdict == .partial)
     }
 
+    // MARK: Names and sizes that no file has
+
+    private nonisolated static let paths = ["../../evil", "a/b", "..", ".", "", "x\0y"]
+
+    /// As a file system that lets such names through would list them.
+    private func list(_ name: String, in folder: String, _ rig: Rig, isFolder: Bool = false) {
+        let path = RemotePath.join(folder, name)
+        rig.fs.setListing(folder, (rig.fs.listing(folder) ?? [])
+            + [RemoteItem(path: path, name: name, kind: isFolder ? .directory : .file, size: 4, modified: Date(timeIntervalSince1970: 1000))])
+    }
+
+    /// What the source has there is not known: nothing is deleted for its sake, however deep.
+    @Test(arguments: paths, [false, true]) func aPathForANameInTheSource(name: String, isFolder: Bool) async throws {
+        let rig = Rig()
+        rig.onServer("d/keep", "k")
+        for path in ["d/keep", "d/only", "d/sub/deep", "other"] { rig.onMac(path, "k") }
+        list(name, in: "/srv/d", rig, isFolder: isFolder)
+        let comparison = try await rig.compare(.toMac)
+        #expect(comparison.entries.map(\.relative) == [["other"]])
+        #expect(comparison.unreadable.map(\.name) == ["d"])
+        let before = Set(rig.local.allPaths)
+        await rig.run(comparison)
+        #expect(rig.trashed.value == ["/mac/other"])
+        #expect(before.subtracting(rig.local.allPaths) == ["/mac/other"])
+        #expect(Set(rig.local.allPaths).isSubset(of: before))
+    }
+
+    /// It is listed after the comparison, when the source is looked at again.
+    @Test(arguments: paths) func aPathForANameComesLater(name: String) async throws {
+        let rig = Rig()
+        rig.onServer("d/keep", "k")
+        for path in ["d/keep", "d/only"] { rig.onMac(path, "k") }
+        let comparison = try await rig.compare(.toMac)
+        #expect(comparison.entries.map(\.action) == [.delete])
+        list(name, in: "/srv/d", rig)
+        #expect(messages(await rig.run(comparison)) == ["d/only: \(maybeElsewhere)"])
+        #expect(rig.trashed.value.isEmpty)
+    }
+
+    @Test(arguments: paths, [false, true]) func aPathForANameAtTheDestination(name: String, isFolder: Bool) async throws {
+        let rig = Rig()
+        for path in ["d/keep", "new"] { rig.onMac(path, "k") }
+        for path in ["d/keep", "other"] { rig.onServer(path, "k") }
+        list(name, in: "/srv/d", rig, isFolder: isFolder)
+        let made = Box<[String]>([])
+        rig.fs.onCall = { _, call in made.change { $0.append(call) } }
+        let comparison = try await rig.compare()
+        #expect(comparison.entries.map(\.relative) == [["new"], ["other"]])
+        await rig.run(comparison)
+        #expect(rig.textOnServer("new") == "k")
+        #expect(rig.textOnServer("other") == nil)
+        let path = RemotePath.join("/srv/d", name)
+        #expect(!made.value.contains { $0.hasSuffix(" " + path) && $0 != "list /srv/d" })
+    }
+
+    /// A folder that has nothing else is not removed as an empty one.
+    @Test(arguments: paths) func aFolderWithAPathForANameStays(name: String) async throws {
+        let rig = Rig()
+        rig.onMac("keep", "k")
+        for path in ["keep", "d/x"] { rig.onServer(path, "k") }
+        let comparison = try await rig.compare()
+        list(name, in: "/srv/d", rig)
+        let job = await rig.run(comparison)
+        #expect(job.deletedFiles == 1)
+        #expect(rig.fs.listing("/srv/d")?.map(\.name) == [name])
+    }
+
+    @Test(arguments: bothWays) func sizesThatDoNotFitInANumber(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        for name in ["a", "b", "c"] {
+            rig.onServer(name, "x")
+            rig.fs.update("/srv/\(name)") { $0.size = .max }
+            if direction == .toServer { rig.onMac(name, "longer", at: 2000) }
+        }
+        rig.onMac("keep", "k")
+        rig.onServer("keep", "k")
+        let comparison = try await rig.compare(direction)
+        #expect(comparison.entries.map(\.action) == Array(repeating: direction == .toMac ? .add : .replace, count: 3))
+        let job = await rig.run(comparison)
+        #expect(!job.isActive)
+        #expect(job.transferredFiles + job.failures.count == 3)
+    }
+
     @Test func foldersReadSoFarAreTold() async throws {
         let rig = Rig(), told = Box<[Int]>([])
         for number in 0..<20 { rig.onMac("\(number)/a", "a") }

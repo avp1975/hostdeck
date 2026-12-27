@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import HostdeckCore
 @testable import HostdeckFTP
@@ -42,6 +43,33 @@ import Testing
             let there = Set(try FileManager.default.subpathsOfDirectory(atPath: base.path))
             #expect(there == ["outer", "outer/inner", "outer/inner/chosen", "outer/inner/chosen/site", "outer/inner/chosen/site/good.txt",
                               "outer/inner/chosen/site/sub", "outer/inner/chosen/site/sub/fine.txt"])
+        }
+    }
+
+    /// `sub/` is the folder `sub` of the Mac. In `site` there may be more than is known, so nothing is deleted there.
+    @Test(arguments: [SyncDirection.toMac, .toServer]) func aSynchronizationDeletesNothingThere(direction: SyncDirection) async throws {
+        let mac = FileManager.default.temporaryDirectory.appending(path: "hostdeck-ftp-names-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mac) }
+        for path in ["site/good.txt", "site/sub/fine.txt", "site/extra", "site/sub/extra", "gone"] {
+            let url = mac.appending(path: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(String(url.lastPathComponent.prefix(4)).utf8).write(to: url)
+        }
+        try await with { server, connection in
+            let manager = TransferManager(fileSystem: { () async throws(RemoteError) in try await connection.transferFileSystem() },
+                                          local: RealLocalFileSystem())
+            let comparison = try await manager.compare(mac: mac, server: "/src", direction: direction, skip: SkipRules("")) { _ in }
+            #expect(comparison.unchanged == 2)
+            #expect(comparison.unreadable.map(\.name) == ["site"])
+            #expect(!comparison.entries.contains { $0.action == .delete && $0.relative.count > 1 })
+            #expect(comparison.entries.allSatisfy { ($0.relative + $0.destination).allSatisfy(RemotePath.isEntryName) })
+            let trashed = Mutex<[String]>([])
+            let job = manager.synchronize(comparison, chosen: Set(comparison.entries.map(\.id)), mac: mac, server: "/src") { url in
+                trashed.withLock { $0.append(url.lastPathComponent) }
+            }
+            await job.waitUntilDone()
+            #expect(!server.received.contains { $0.hasPrefix("DELE") || $0.hasPrefix("RMD") || $0.contains("evil") })
+            #expect(trashed.withLock { $0 } == (direction == .toMac ? ["gone"] : []))
         }
     }
 

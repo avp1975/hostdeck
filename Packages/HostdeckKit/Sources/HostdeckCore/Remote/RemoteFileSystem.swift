@@ -267,6 +267,13 @@ public struct RemoteListing: Sendable {
         self.isIncomplete = isIncomplete
         self.mayHideDotNames = mayHideDotNames
     }
+
+    /// Without items whose name is a path or no name at all (`RemotePath.isEntryName`): it would lead to something else,
+    /// also outside of the folder. What is meant is not known, so the listing is incomplete then.
+    var withNamesOnly: RemoteListing {
+        guard !items.allSatisfy({ RemotePath.isEntryName($0.name) }) else { return self }
+        return RemoteListing(items: items.filter { RemotePath.isEntryName($0.name) }, isIncomplete: true, mayHideDotNames: mayHideDotNames)
+    }
 }
 
 /// Whether a server can be asked for one item by name, with an answer that says as much as a listing does.

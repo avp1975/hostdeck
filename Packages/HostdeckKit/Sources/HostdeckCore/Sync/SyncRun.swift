@@ -375,7 +375,7 @@ final class SyncRun: Sendable {
                      _ answer: Answer) async throws(RemoteError) -> Look {
         let key = ExactText(path)
         do throws(RemoteError) {
-            let look = Look(try await connection.fs.contents(of: path), at: now, connection: connection.number)
+            let look = Look(try await connection.fs.contents(of: path).withNamesOnly, at: now, connection: connection.number)
             answer.resolve(.success(look))
             return look
         } catch {

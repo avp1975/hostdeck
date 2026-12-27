@@ -40,6 +40,43 @@ struct SFTPHostileNamesTests {
         }
     }
 
+    @Test func aListingSaysThatSomethingWasLeftOut() async throws {
+        func isIncomplete(_ entry: SFTPPathComponent) async throws -> Bool {
+            var answer = false
+            try await with(["/d": [Self.entry("good"), entry]]) { _, fs in answer = try await fs.contents(of: "/d").isIncomplete }
+            return answer
+        }
+        for name in ["../../evil", "a/b", "", "x\0y"] { #expect(try await isIncomplete(Self.entry(name))) }
+        for name in ["../a/", "a/b ../", "www//"] { #expect(try await isIncomplete(Self.entry(name, folder: true))) }
+        #expect(try await isIncomplete(Self.entry("file/")))
+        for name in [".", "..", "./", "../", "www/", "www"] { #expect(try await !isIncomplete(Self.entry(name, folder: true))) }
+        #expect(try await !isIncomplete(Self.entry("..")))
+    }
+
+    /// The source has `www/in.txt` as well as the Mac. In `bad`, and nowhere else, there may be more than is known.
+    @Test func aComparisonDeletesNothingWhereANameWasLeftOut() async throws {
+        let mac = FileManager.default.temporaryDirectory.appending(path: "hostdeck-sftp-names-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mac) }
+        for path in ["www/in.txt", "www/extra", "bad/extra", "bad/sub/deep"] {
+            let url = mac.appending(path: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("ZZZZ".utf8).write(to: url)
+        }
+        func file(_ name: String) -> SFTPPathComponent {
+            var attributes = Self.entry(name).attributes
+            attributes.size = 4
+            return SFTPPathComponent(filename: name, longname: name, attributes: attributes)
+        }
+        try await with(["/d": [Self.entry("www/", folder: true), Self.entry("bad/", folder: true), Self.entry("../", folder: true)],
+                        "/d/www": [file("in.txt")], "/d/bad": [file("../../evil")]]) { _, fs in
+            let manager = await TransferManager(fileSystem: { () async throws(RemoteError) in fs }, local: RealLocalFileSystem())
+            let comparison = try await manager.compare(mac: mac, server: "/d", direction: .toMac, skip: SkipRules("")) { _ in }
+            #expect(comparison.unchanged == 1)
+            #expect(comparison.entries.map(\.relative) == [["www", "extra"]])
+            #expect(comparison.unreadable.map(\.name) == ["bad"])
+        }
+    }
+
     @Test func aDeletedFolderTakesNothingElseWithIt() async throws {
         try await with([
             "/d/site": [Self.entry("good.txt"), Self.entry("../evil.txt"), Self.entry("../other", folder: true), Self.entry("sub", folder: true)],

@@ -203,15 +203,10 @@ struct FolderScan: Sendable {
 
     private static func read(_ path: String, skip: SkipRules, fs: RemoteFolders) async throws(RemoteError) -> Found {
         if Task.isCancelled { throw .cancelled }
-        let listing = try await fs.contents(of: path)
+        let listing = try await fs.contents(of: path).withNamesOnly
         var found = Found(isEmpty: listing.items.isEmpty && !listing.isIncomplete, isIncomplete: listing.isIncomplete,
                           mayHideDotNames: listing.mayHideDotNames)
         for listed in listing.items where !isSkipped(listed.name, skip) {
-            // It would lead to another folder, also one outside of the two that are compared. What is meant is not known.
-            guard !DisplayedName.hasSlash(listed.name) else {
-                found.isIncomplete = true
-                continue
-            }
             var item = Item(name: listed.name, kind: .unreadable, listed: listed)
             do throws(RemoteError) {
                 // The listing shows the size and the date of a link itself.

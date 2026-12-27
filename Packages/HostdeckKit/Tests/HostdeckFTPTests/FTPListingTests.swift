@@ -238,6 +238,29 @@ struct FTPListingTests {
         #expect(facts.map(\.name) == ["ok.txt"])
     }
 
+    /// Such a line, in each of the formats.
+    private func listings(_ name: String, folder: Bool) -> [RemoteListing] {
+        [
+            FTPListing.parseLIST(lines(["\(folder ? "d" : "-")rwxr-xr-x 2 u g 1 Nov 20 10:15 \(name)"]), folder: "/d", codec: utf8, now: now),
+            FTPListing.parseLIST(lines(["11-20-26  10:15AM  \(folder ? "<DIR>" : "12")  \(name)"]), folder: "/d", codec: utf8, now: now),
+            FTPListing.parseMLSD(lines(["type=\(folder ? "dir" : "file"); \(name)"]), folder: "/d", codec: utf8),
+        ]
+    }
+
+    /// Something is there, and nobody knows what: the folder is not known completely.
+    @Test(arguments: ["../../evil", "a/b", "/etc/x", "x\0y", "a/b ..", "a/b .", "../a .."], [false, true])
+    func aPathForANameIsMissedInTheListing(name: String, folder: Bool) {
+        for listing in listings(name, folder: folder) { #expect(listing.items.isEmpty && listing.isIncomplete) }
+        for listing in listings(name + "/", folder: folder) { #expect(listing.items.isEmpty && listing.isIncomplete) }
+    }
+
+    @Test func theFolderItselfIsNotMissed() {
+        for name in [".", "..", "./", "../"] {
+            for listing in listings(name, folder: true) { #expect(listing.items.isEmpty && !listing.isIncomplete) }
+        }
+        for listing in listings("www/", folder: true) { #expect(listing.items.map(\.name) == ["www"] && !listing.isIncomplete) }
+    }
+
     @Test(arguments: ["..a", "...", ".hidden", "a\\b", "a:b", "a\rb", "a -> b", "%2e%2e%2f"])
     func oddNamesStay(name: String) {
         let unix = FTPListing.parseLIST(lines(["-rw-r--r-- 1 u g 1 Nov 20 10:15 \(name)"]), folder: "/d", codec: utf8, now: now).items

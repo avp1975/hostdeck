@@ -60,7 +60,7 @@ public final class SFTPFileSystem: RemoteFileSystem {
 
     public func contents(of path: String) async throws(RemoteError) -> RemoteListing {
         try Self.requireAbsolute(path)
-        let entries = try await listing(path, action: .list)
+        let (entries, isComplete) = try await listing(path, action: .list)
         var items: [RemoteItem] = []
         items.reserveCapacity(entries.count)
         var links: [Int] = []
@@ -74,7 +74,7 @@ public final class SFTPFileSystem: RemoteFileSystem {
                 items[links[index]].kind = .symlink(target: target)
             }
         }
-        return RemoteListing(items: items, isIncomplete: items.count < entries.count)
+        return RemoteListing(items: items, isIncomplete: !isComplete)
     }
 
     public func stat(_ path: String) async throws(RemoteError) -> RemoteItem {
@@ -224,18 +224,20 @@ public final class SFTPFileSystem: RemoteFileSystem {
         }
     }
 
-    /// Directory entries without `.`/`..` and whatever else is no name (`RemotePath.isEntryName`).
-    /// Counts towards the pool's recycling budget.
-    private func listing(_ path: String, action: RemoteAction) async throws(RemoteError) -> [SFTPPathComponent] {
+    /// Directory entries without `.`/`..` and whatever else is no name (`RemotePath.isEntryName`). `isComplete`: there
+    /// was nothing else. Counts towards the pool's recycling budget.
+    private func listing(_ path: String, action: RemoteAction) async throws(RemoteError) -> (entries: [SFTPPathComponent], isComplete: Bool) {
         try await withClient(listing: true, action: action, path: path) { client in
-            try await client.listDirectory(atPath: path)
+            let listed = try await client.listDirectory(atPath: path)
                 .flatMap(\.components)
                 .map { entry in
                     guard Self.kind(entry) == .directory else { return entry }
                     return SFTPPathComponent(filename: String(Substring(RemotePath.folderName(entry.filename.utf8))),
                                              longname: entry.longname, attributes: entry.attributes)
                 }
-                .filter { RemotePath.isEntryName($0.filename) }
+                .filter { $0.filename != "." && $0.filename != ".." }
+            let entries = listed.filter { RemotePath.isEntryName($0.filename) }
+            return (entries, entries.count == listed.count)
         }
     }
 
@@ -243,7 +245,7 @@ public final class SFTPFileSystem: RemoteFileSystem {
     /// removed as links and never entered. The first error stops the walk and is thrown as is.
     /// Every listing goes through the pool, so the client can be recycled between directories.
     private func deleteTree(_ path: String) async throws(RemoteError) {
-        for entry in try await listing(path, action: .delete) {
+        for entry in try await listing(path, action: .delete).entries {
             let child = RemotePath.join(path, entry.filename)
             if Self.kind(entry) == .directory {
                 try await deleteTree(child)
