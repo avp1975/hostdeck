@@ -20,7 +20,7 @@ Website: [hostdeck.didyk.pp.ua](https://hostdeck.didyk.pp.ua/) (English and Ukra
 - Transfers go on after a lost connection: they wait, and once the tab is connected again a big file continues where it stopped, if it is still the same file. Files under 1 MB start over. This works while the tab is open and Hostdeck is running.
 - Cut, Copy and Paste (⌘X, ⌘C, ⌘V) for files on the server, also between tabs of one server, and from Finder to upload. The server makes the copy itself where it can; otherwise the data goes through your Mac.
 - Rename several files at once: replace text, add text or number them, with every new name shown before you rename. An existing file is never replaced.
-- Synchronize Folders: compare a folder on your Mac with one on the server, see what differs, then upload or download it. Deleting what only the other side has is off until you turn it on, and starts only after every file was transferred.
+- Synchronize Folders: compare a folder on your Mac with one on the server, see what differs, then upload or download it. Deleting what only the other side has is off until you turn it on, and starts only after every chosen file was transferred.
 - Built-in text editor and Quick Look preview.
 - "Open With" to edit a remote file in an external app; changes are uploaded when you save. An edit that did not reach the server is kept and offered again at the next launch.
 - FTPS certificate trust: you decide whether to trust a self-signed or mismatched certificate.
