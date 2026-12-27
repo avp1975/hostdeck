@@ -215,7 +215,8 @@ private struct SyncTable: View {
 
     var body: some View {
         Table(setup.lines, selection: $selection) {
-            TableColumn("") { SyncCheckbox(setup: setup, id: $0.id) }
+            // The title is only read out: VoiceOver takes it from the text, and a label of its own does not get there.
+            TableColumn(Text("Chosen").foregroundStyle(.clear)) { SyncCheckbox(setup: setup, id: $0.id) }
                 .width(20)
             TableColumn("File") { SyncCell(setup: setup, id: $0.id, content: .name) }
                 .width(min: 140, ideal: 220)

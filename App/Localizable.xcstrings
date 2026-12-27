@@ -6279,6 +6279,16 @@
         }
       }
     },
+    "Chosen" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрано"
+          }
+        }
+      }
+    },
     "What Happens" : {
       "localizations" : {
         "uk" : {
