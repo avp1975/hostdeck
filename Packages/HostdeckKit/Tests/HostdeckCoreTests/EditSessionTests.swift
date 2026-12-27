@@ -414,7 +414,7 @@ final class ManualFileWatcher: FileWatcher {
         let url = try #require(edit.localURL)
         let sessionFolder = url.deletingLastPathComponent().deletingLastPathComponent()
 
-        s.fs.setDelay(.write, path, .milliseconds(150))
+        s.fs.setDelay(.write, path, .seconds(2))  // long enough to be seen on a busy machine
         save("saved just before closing\n", at: url, in: s.local)
         s.watcher.fire()
         #expect(await waitUntil { edit.state == .uploading })
@@ -513,7 +513,7 @@ final class ManualFileWatcher: FileWatcher {
         await s.session.openInEditor(s.item, app: nil)
         let edit = try #require(s.session.editSessions[ExactText(path)])
         let url = try #require(edit.localURL)
-        s.fs.setDelay(.write, path, .milliseconds(300))
+        s.fs.setDelay(.write, path, .seconds(2))  // long enough to be seen on a busy machine
 
         let fs = try await s.session.editingFileSystem()
         let upload = Task { await found.upload(old, on: fs) }
@@ -566,7 +566,7 @@ final class ManualFileWatcher: FileWatcher {
         let s = try await stand()
         let (found, old) = try await leftover("from the earlier run\n", s)
         let file = try await RemoteTextFile.open(s.item, in: s.session)
-        s.fs.setDelay(.write, path, .milliseconds(300))
+        s.fs.setDelay(.write, path, .seconds(2))  // long enough to be seen on a busy machine
         let upload = Task { await found.upload(old, on: s.fs) }
         #expect(await waitUntil { s.fs.openWriters == 1 })
         do {
@@ -592,7 +592,7 @@ final class ManualFileWatcher: FileWatcher {
     /// So does a write from outside the tab's own edits; the tab itself goes at once.
     @Test func closingTabWaitsForAWriteFromOutside() async throws {
         let s = try await stand()
-        s.fs.setDelay(.write, path, .milliseconds(300))
+        s.fs.setDelay(.write, path, .seconds(2))  // long enough to be seen on a busy machine
         let fs = try await s.session.editingFileSystem(), path = path
         let write = Task { () -> Bool in
             do {
