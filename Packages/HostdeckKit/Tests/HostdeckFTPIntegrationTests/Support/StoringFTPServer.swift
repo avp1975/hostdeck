@@ -51,6 +51,13 @@ final class StoringFTPServer: Sendable {
         var sizes: [String: Int?] = [:]
     }
 
+    /// Links to folders. The server says where they lead once it is in one of them, but the folder it starts in is told as
+    /// it is given here.
+    struct FolderLinks: Sendable {
+        var home = "/"
+        var targets: [String: String] = [:]
+    }
+
     private struct State {
         var files: [String: Data]
         var dates: [String: Date] = [:]
@@ -69,13 +76,15 @@ final class StoringFTPServer: Sendable {
     private let refusals: Refusals
     /// The server tells dates and sets them.
     private let hasDates: Bool
+    private let folderLinks: FolderLinks
     /// The lines that `MLSD` gives for a folder, instead of those of its files.
     private let listings: [String: [String]]
     private let listener: Int32
     let port: Int
 
     init(files: [String: Data], folders: Set<String>, cuts: [Cut] = [], refusals: Refusals = Refusals(), hasDates: Bool = false,
-         listings: [String: [String]] = [:]) throws {
+         listings: [String: [String]] = [:], folderLinks: FolderLinks = FolderLinks()) throws {
+        self.folderLinks = folderLinks
         self.refusals = refusals
         self.hasDates = hasDates
         self.listings = listings
@@ -134,7 +143,7 @@ final class StoringFTPServer: Sendable {
         if isTooMany { return Self.sendAll(client, Data("421 Too many connections from your address\r\n".utf8)) }
         var listening: Int32?
         defer { if let listening { close(listening) } }
-        var offset = 0, renamed = "", current = "/", pending = Data()
+        var offset = 0, renamed = "", current = folderLinks.home, pending = Data()
         func say(_ text: String) { Self.sendAll(client, Data((text + "\r\n").utf8)) }
         say("220 Hi")
         while waitToRead(client), let bytes = Self.receive(client, 4096) {
@@ -157,8 +166,8 @@ final class StoringFTPServer: Sendable {
                 case "ABOR": say("226 Nothing to abort")
                 case "PWD": say("257 \"\(current)\" is the current directory")
                 case "CWD":
-                    let isThere = isFolder(argument)
-                    if isThere { current = argument }
+                    let folder = folderLinks.targets[argument] ?? argument, isThere = isFolder(folder)
+                    if isThere { current = folder }
                     say(isThere ? "250 OK" : "550 No such folder")
                 case "SIZE": say(size(argument).map { "213 \($0)" } ?? "550 No such file")
                 case "MLST" where refusals.names == .refused: say("550 \(argument): Permission denied")
@@ -203,7 +212,7 @@ final class StoringFTPServer: Sendable {
                         continue
                     }
                     listening = nil
-                    transfer(verb, verb == "LIST" ? current : argument, from: offset, over: socket, say)
+                    transfer(verb, verb == "LIST" ? current : folderLinks.targets[argument] ?? argument, from: offset, over: socket, say)
                     offset = 0
                 case "QUIT":
                     say("221 Bye")

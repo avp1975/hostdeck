@@ -9,6 +9,13 @@ extension TransferManager {
         let fs = try await LinkedFolders(link), first = fs.connection
         let (counts, continuation) = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .bufferingNewest(1))
         let telling = Task { for await count in counts { progress(count) } }
+        // Before the folders are read: when this is stopped, or the connection is lost, that tells. Any other error only means
+        // that it is not known.
+        var resolvedServer: String?, resolvedHome: String?
+        if direction == .toServer {
+            resolvedServer = try? await fs.realpath(server)
+            if let home = try? await fs.home() { resolvedHome = try? await fs.realpath(home) }
+        }
         let result: Result<FolderComparison, RemoteError>
         do throws(RemoteError) {
             result = .success(try await FolderComparison.compare(
@@ -22,6 +29,8 @@ extension TransferManager {
         var comparison = try result.get()
         // Each folder was asked for over the connection there was then.
         guard link.isSameServer(as: first) else { throw .connectionLost }
+        comparison.resolvedServer = resolvedServer
+        comparison.resolvedHome = resolvedHome
         comparison.origin = .init(tab: id, connection: first, mac: mac, server: server)
         return comparison
     }

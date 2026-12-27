@@ -77,6 +77,27 @@ import Testing
         }
     }
 
+    /// A link to the home folder is not cleared either, and neither is one to the folder above it.
+    @Test func aLinkToTheHomeFolder() async throws {
+        try await withFolder { connection, fs, base, temp in
+            _ = try await connection.client.executeCommand("cd \(base) && ln -s \"$HOME\" home && ln -s / root && mkdir www && ln -s www link")
+            try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+            try Data("a".utf8).write(to: temp.appending(path: "a"))
+            let manager = TransferManager(fileSystem: { () async throws(RemoteError) in try await connection.transferFileSystem() },
+                                          local: RealLocalFileSystem())
+            // The names of what is large in there, and in the root folder.
+            let skip = SkipRules("fixtures, rw, ftp, proc, sys, dev, usr, lib, etc, var, config")
+            for (name, canRun) in [("home", false), ("root", false), ("link", true)] {
+                let folder = "\(base)/\(name)"
+                let comparison = try await manager.compare(mac: temp, server: folder, direction: .toServer, skip: skip) { _ in }
+                var draft = SyncDraft(comparison: comparison, mac: temp, server: folder, serverName: "s", serverHome: try await fs.home())
+                #expect(draft.canRun)
+                draft.deletes = true
+                #expect(draft.canRun == canRun, "\(name)")
+            }
+        }
+    }
+
     /// Only a clear answer counts; a link that leads nowhere is there.
     @Test func whatIsMissing() async throws {
         try await withFolder { connection, fs, base, _ in

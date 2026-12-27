@@ -147,6 +147,29 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
                                         serverHome: home, deletes: true).canRun)
     }
 
+    /// Folder and home folder as they are given, and as the server resolves them.
+    @Test(arguments: [
+        ("/home/u", "/home2/u", "/home2/u", nil, false), ("/home", "/home2", "/home2/u", nil, false),
+        ("/home2/u", "/home2/u", "/home/u", "/home2/u", false), ("/home2", nil, "/home/u", "/home2/u", false),
+        ("/link", "/", "/home/u", "/home/u", false), ("/link", "/", nil, nil, false), ("/link", "/HOME2/U", "/home2/u", nil, false),
+        ("/home/u/www", "/home2/u/www", "/home2/u", "/home2/u", true), ("/link", "/srv/www", "/home/u", "/home2/u", true),
+        // No answer, or none that means something: the paths as they are given decide.
+        ("/home/u", nil, "/home2/u", nil, true), ("/home/u", nil, "/home/u", nil, false), ("/home/u", "", "/home2/u", "", true),
+        // What is given still counts.
+        ("/home/u", "/elsewhere", "/home/u", "/elsewhere/else", false),
+    ] as [(String, String?, String?, String?, Bool)])
+    func theHomeFolderUnderAnotherPath(_ folder: String, _ resolved: String?, _ home: String?, _ resolvedHome: String?, _ canRun: Bool) {
+        var comparison = comparison(rows(.add, 1) + rows(.delete, 1))
+        comparison.resolvedServer = resolved
+        comparison.resolvedHome = resolvedHome
+        #expect(draft(comparison, server: folder, serverHome: home).canRun)
+        let draft = draft(comparison, server: folder, serverHome: home, deletes: true)
+        #expect(draft.canRun == canRun)
+        #expect(draft.notices.map(\.text) == (canRun ? [] : [
+            "Nothing can be deleted in \(folder): it is the root folder, the home folder or a folder around it. Choose another folder, or turn deleting off.",
+        ]))
+    }
+
     @Test(arguments: [nil, ""]) func nothingIsDeletedWhileTheHomeFolderIsNotKnown(_ home: String?) {
         let entries = rows(.add, 1) + rows(.delete, 1)
         var draft = draft(comparison(entries), serverHome: home)

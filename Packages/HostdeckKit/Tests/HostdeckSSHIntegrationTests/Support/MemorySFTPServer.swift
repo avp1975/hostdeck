@@ -22,6 +22,7 @@ final class MemorySFTPServer: SFTPDelegate {
         var files: [String: Kept] = [:]
         var requests: [String] = []
         var onRequest: (@Sendable (String) -> Void)?
+        var realPaths: [String: String] = [:]
     }
 
     func keep(folder path: String) { folder.withLock { $0 = KeptFolder(path: path) } }
@@ -30,6 +31,8 @@ final class MemorySFTPServer: SFTPDelegate {
         get { folder.withLock { $0?.files[path] } }
         set { folder.withLock { $0?.files[path] = newValue } }
     }
+    /// `path` leads to `target`. The home folder is `.`.
+    func link(_ path: String, to target: String) { folder.withLock { $0?.realPaths[path] = target } }
     /// What was asked of the folder, such as `stat /f`; `list`, `open` and `remove` are the others.
     var folderRequests: [String] { folder.withLock { $0?.requests ?? [] } }
     /// Called with each before it is answered.
@@ -279,6 +282,7 @@ final class MemorySFTPServer: SFTPDelegate {
     }
     func realPath(for canonicalUrl: String, context: SSHContext) async throws -> [SFTPPathComponent] {
         guard !folders.isEmpty || folder.withLock({ $0 != nil }) else { throw Refused() }
+        let canonicalUrl = folder.withLock { $0?.realPaths[canonicalUrl] } ?? canonicalUrl
         return [SFTPPathComponent(filename: canonicalUrl, longname: canonicalUrl, attributes: .none)]
     }
     func openDirectory(atPath path: String, context: SSHContext) async throws -> SFTPDirectoryHandle {

@@ -1087,6 +1087,26 @@ extension FakeFileSystem {
         #expect(neverConnected[0].hasSameServer(as: neverConnected[0]))
     }
 
+    /// The server knows both folders under other paths, too. It is only asked when files on it may be deleted.
+    @Test(arguments: bothWays) func whereTheFoldersOfTheServerReallyAre(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        rig.onMac("a", "a")
+        rig.fs.homePath = "/home/u"
+        rig.fs.setRealpath("/home/u", "/home2/u")
+        rig.fs.setRealpath("/srv", "/disk/srv")
+        let isUpload = direction == .toServer
+        let comparison = try await rig.compare(direction)
+        #expect(comparison.resolvedServer == (isUpload ? "/disk/srv" : nil))
+        #expect(comparison.resolvedHome == (isUpload ? "/home2/u" : nil))
+        #expect(rig.fs.calls(.realpath).count == (isUpload ? 2 : 0))
+        guard isUpload else { return }
+        // Without an answer everything else is as it was.
+        for path in ["/srv", "/home/u"] { rig.fs.setError(.realpath, path, .permissionDenied(action: .list, path: path, user: "u")) }
+        let other = try await rig.compare()
+        #expect(other.resolvedServer == nil && other.resolvedHome == nil)
+        #expect(other.entries.count == 1)
+    }
+
     @Test func aRunKeepsItsFoldersUntilItIsOver() async throws {
         let rig = Rig()
         rig.onMac("a", "a")

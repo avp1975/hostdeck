@@ -93,11 +93,14 @@ public struct SyncDraft: Sendable {
         }
         let isAround: Bool
         if isUpload {
-            let folder: [String] = Self.names(server)
-            guard let home = Self.names(serverHome) ?? (folder.isEmpty ? [] : nil) else {
+            // Each folder may have another path, through a link: the server says where that leads, if it does.
+            let folders = [Self.names(server) as [String]] + [Self.names(comparison.resolvedServer)].compactMap(\.self)
+            let isRoot = folders.contains([])
+            guard let home = Self.names(serverHome) ?? (isRoot ? [] : nil) else {
                 return loc("The server did not say which folder is the home folder, so nothing can be deleted there. Connect again, or turn deleting off.")
             }
-            isAround = home.starts(with: folder)
+            let homes = [home] + [Self.names(comparison.resolvedHome)].compactMap(\.self)
+            isAround = homes.contains { home in folders.contains { home.starts(with: $0) } }
         } else {
             isAround = Self.isAround(Self.names(macHome), Self.names(mac))
         }

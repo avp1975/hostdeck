@@ -65,6 +65,23 @@ import Testing
         }
     }
 
+    /// `/home` is a link to `/home2`: neither path of the home folder is cleared.
+    @Test func theHomeFolderUnderAnotherPath() async throws {
+        try await with { server, mac, manager in
+            for (path, target) in [(".", "/home2/u"), ("/home/u", "/home2/u"), ("/home", "/home2"), ("/home/u/www", "/home2/u/www")] {
+                server.link(path, to: target)
+            }
+            try Data("a".utf8).write(to: mac.appending(path: "a"))
+            for (folder, canRun) in [("/home/u", false), ("/home2/u", false), ("/home", false), ("/home/u/www", true)] {
+                let comparison = try await manager.compare(mac: mac, server: folder, direction: .toServer, skip: SkipRules("")) { _ in }
+                var draft = SyncDraft(comparison: comparison, mac: mac, server: folder, serverName: "s", serverHome: "/home2/u")
+                #expect(draft.canRun)
+                draft.deletes = true
+                #expect(draft.canRun == canRun, "\(folder)")
+            }
+        }
+    }
+
     @Test(arguments: [false, true]) func oneQuestionForEachFile(isDeletion: Bool) async throws {
         try await with { server, mac, manager in
             try fill((0..<300).map { "f\($0)" }, isDeletion, server, mac)

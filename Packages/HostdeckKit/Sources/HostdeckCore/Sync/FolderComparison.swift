@@ -73,6 +73,10 @@ public struct FolderComparison: Sendable {
     }
     var origin: Origin?
 
+    /// The compared folder of the server and the home folder of the account, without links in their paths; nil when the
+    /// server did not say. Only there when files on the server may be deleted.
+    var resolvedServer: String?, resolvedHome: String?
+
     /// Reads both folders and compares them. `listsSeveral`: the server lists many folders at once at no cost.
     /// `localPaths`: knows the files on the Mac that downloads of the app have not finished. They are left out, and so is
     /// what has the name of one on the server.

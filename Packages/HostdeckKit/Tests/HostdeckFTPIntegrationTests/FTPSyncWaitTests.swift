@@ -20,16 +20,18 @@ extension FTPConnectionPool {
         let server: StoringFTPServer
         let pool: FTPConnectionPool
         let limit: Int
+        let fs: FTPFileSystem
         let mac: URL
         let manager: TransferManager
         nonisolated let later = Mutex(Duration.zero)
 
-        init(limit: Int, folders: Set<String>, _ refusals: StoringFTPServer.Refusals) async throws {
+        init(limit: Int, folders: Set<String>, _ refusals: StoringFTPServer.Refusals, _ links: StoringFTPServer.FolderLinks) async throws {
             self.limit = limit
-            server = try StoringFTPServer(files: [:], folders: folders, refusals: refusals, hasDates: true)
+            server = try StoringFTPServer(files: [:], folders: folders, refusals: refusals, hasDates: true, folderLinks: links)
             let (fs, pool) = try await makeFileSystem(
                 Server(proto: .ftp, host: "127.0.0.1", port: server.port, user: "u"), password: "p", maxConnections: limit)
             self.pool = pool
+            self.fs = fs
             mac = FileManager.default.temporaryDirectory.appending(path: "hostdeck-sync-wait-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: mac, withIntermediateDirectories: true)
             manager = TransferManager(fileSystem: { () async throws(RemoteError) in fs }, local: RealLocalFileSystem())
@@ -51,8 +53,8 @@ extension FTPConnectionPool {
                                                   ofItemAtPath: url.path(percentEncoded: false))
         }
 
-        func compare() async throws -> FolderComparison {
-            try await manager.compare(mac: mac, server: "/srv", direction: .toServer, skip: SkipRules("")) { _ in }
+        func compare(_ folder: String = "/srv") async throws -> FolderComparison {
+            try await manager.compare(mac: mac, server: folder, direction: .toServer, skip: SkipRules("")) { _ in }
         }
 
         func start(_ comparison: FolderComparison) -> TransferJob {
@@ -107,8 +109,8 @@ extension FTPConnectionPool {
     }
 
     private func with(_ limit: Int, folders: Set<String> = ["/srv"], _ refusals: StoringFTPServer.Refusals = .init(),
-                      _ body: (Place) async throws -> Void) async throws {
-        let place = try await Place(limit: limit, folders: folders, refusals)
+                      links: StoringFTPServer.FolderLinks = .init(), _ body: (Place) async throws -> Void) async throws {
+        let place = try await Place(limit: limit, folders: folders, refusals, links)
         do {
             try await body(place)
         } catch {
@@ -307,6 +309,24 @@ extension FTPConnectionPool {
             #expect(job.deletedFiles == 3)
             #expect(place.server.files.keys.sorted() == ["/srv/keep"])
             #expect(place.server.received.count { $0 == "DELE /srv/lost" } == 1)
+        }
+    }
+
+    // MARK: The home folder
+
+    /// `/home` is a link to `/home2`. Whichever of the two paths the server gives for the home folder, neither is cleared.
+    @Test(arguments: ["/home/u", "/home2/u"]) func theHomeFolderUnderAnotherPath(home: String) async throws {
+        let links = StoringFTPServer.FolderLinks(home: home, targets: ["/home": "/home2", "/home/u": "/home2/u", "/home/u/www": "/home2/u/www"])
+        try await with(1, folders: ["/home2", "/home2/u", "/home2/u/www"], links: links) { place in
+            #expect(try await place.fs.home() == home)
+            try place.onMac("a", "a")
+            for (folder, canRun) in [("/home/u", false), ("/home2/u", false), ("/home", false), ("/home2", false), ("/home/u/www", true)] {
+                var draft = SyncDraft(comparison: try await place.compare(folder), mac: place.mac, server: folder, serverName: "s",
+                                      serverHome: try await place.fs.home())
+                #expect(draft.canRun)
+                draft.deletes = true
+                #expect(draft.canRun == canRun, "\(folder)")
+            }
         }
     }
 
