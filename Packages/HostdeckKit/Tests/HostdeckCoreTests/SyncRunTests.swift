@@ -524,6 +524,26 @@ extension FakeFileSystem {
         #expect(await waitDone(other))
     }
 
+    /// A file that a download of the app has not finished is neither uploaded nor deleted, nor is a file of its name on the
+    /// server.
+    @Test(arguments: bothWays) func anUnfinishedDownloadIsLeftOut(_ direction: SyncDirection) async throws {
+        let rig = Rig()
+        for path in ["keep", "big"] { rig.onSource(direction, path, "k") }
+        rig.onServer("sub/f", "f")
+        rig.fs.setDelay(.read, "/srv/sub/f", .seconds(30))
+        let other = rig.manager.download([rig.fs.item(at: "/srv/sub/f")!], to: fileURL("/mac"))
+        #expect(await waitUntil { rig.local.exists("/mac/f.hostdeck-download") })
+        // Somebody's own file.
+        rig.onMac("own.hostdeck-download", "mine")
+        let comparison = try await rig.compare(direction, skip: "sub")
+        #expect(comparison.entries.map(\.relative) == [["big"], ["keep"], ["own.hostdeck-download"]])
+        #expect(comparison.unreadable.isEmpty && comparison.leftOut.isEmpty)
+        rig.onServer("f.hostdeck-download", "theirs")
+        #expect(try await rig.compare(direction, skip: "sub").entries.map(\.relative) == comparison.entries.map(\.relative))
+        other.cancel()
+        #expect(await waitDone(other))
+    }
+
     // MARK: Names that a listing does not show
 
     enum Hiding: CaseIterable { case incomplete, dotNames }

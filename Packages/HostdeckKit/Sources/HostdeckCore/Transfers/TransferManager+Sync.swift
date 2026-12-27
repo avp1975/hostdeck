@@ -13,7 +13,7 @@ extension TransferManager {
         do throws(RemoteError) {
             result = .success(try await FolderComparison.compare(
                 mac: mac, server: server, direction: direction, skip: skip, local: local, fs: fs,
-                listsSeveral: fs.opensManySmallFiles, progress: { continuation.yield($0) }))
+                listsSeveral: fs.opensManySmallFiles, localPaths: localPaths, progress: { continuation.yield($0) }))
         } catch {
             result = .failure(error)
         }

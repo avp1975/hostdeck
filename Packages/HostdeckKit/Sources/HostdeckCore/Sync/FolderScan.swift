@@ -8,7 +8,7 @@ struct FolderScan: Sendable {
         case folder(Int)
         /// Never sent: a link to a folder, or something that is not a file. With the reason.
         case leftOut(String)
-        /// It is there, but nobody knows what it is.
+        /// It is there, but nobody knows what it is, or it is being written: nothing is done about this name.
         case unreadable
     }
 
@@ -119,7 +119,8 @@ struct FolderScan: Sendable {
     // MARK: The Mac
 
     /// `onFolder` is called after each folder that was read. Throws when `root` itself cannot be.
-    static func mac(_ root: URL, skip: SkipRules, local: LocalFileSystem, onFolder: () -> Void) throws(RemoteError) -> FolderScan {
+    static func mac(_ root: URL, skip: SkipRules, local: LocalFileSystem, localPaths: LocalPathRegistry? = nil,
+                    onFolder: () -> Void) throws(RemoteError) -> FolderScan {
         var scan = FolderScan(name: root.lastPathComponent), urls = [root], index = 0
         while index < urls.count {
             if Task.isCancelled { throw .cancelled }
@@ -135,7 +136,7 @@ struct FolderScan: Sendable {
             var found = Found(isEmpty: names.isEmpty)
             for name in names where !isSkipped(name, skip) {
                 if Task.isCancelled { throw .cancelled }
-                look(at: name, in: url, local, &found)
+                look(at: name, in: url, local, localPaths, &found)
             }
             onFolder()
             urls += scan.fill(index, found).map { url.appending(component: $0.name, directoryHint: .notDirectory) }
@@ -143,10 +144,14 @@ struct FolderScan: Sendable {
         return scan
     }
 
-    private static func look(at name: String, in folder: URL, _ local: LocalFileSystem, _ found: inout Found) {
+    private static func look(at name: String, in folder: URL, _ local: LocalFileSystem, _ localPaths: LocalPathRegistry?,
+                             _ found: inout Found) {
         var item = Item(name: name, kind: .unreadable)
+        let url = folder.appending(component: name, directoryHint: .notDirectory)
+        // A download of the app has not finished it: soon it will be gone, and it is no file of the person's.
+        if localPaths?.isTemporary(url) == true { return found.items.append(item) }
         do throws(LocalFileError) {
-            let attributes = try local.attributes(folder.appending(component: name, directoryHint: .notDirectory))
+            let attributes = try local.attributes(url)
             item.onMac = attributes
             item.kind = switch attributes.kind {
             case .file, .symlink(target: .file?): .file(SyncFile(size: attributes.size, modified: attributes.modified))

@@ -74,6 +74,8 @@ public struct FolderComparison: Sendable {
     var origin: Origin?
 
     /// Reads both folders and compares them. `listsSeveral`: the server lists many folders at once at no cost.
+    /// `localPaths`: knows the files on the Mac that downloads of the app have not finished. They are left out, and so is
+    /// what has the name of one on the server.
     /// `progress` gets the number of folders read so far on both sides, in rising order. It is called under a lock that
     /// both sides need, so it must return at once.
     ///
@@ -81,7 +83,7 @@ public struct FolderComparison: Sendable {
     /// seems to be empty would mean that everything at the destination is to be deleted.
     @concurrent
     static func compare(mac: URL, server: String, direction: SyncDirection, skip: SkipRules, local: LocalFileSystem,
-                        fs: RemoteFolders, listsSeveral: Bool,
+                        fs: RemoteFolders, listsSeveral: Bool, localPaths: LocalPathRegistry? = nil,
                         progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws(RemoteError) -> FolderComparison {
         let count = Mutex(0)
         let onFolder: @Sendable () -> Void = {
@@ -94,7 +96,7 @@ public struct FolderComparison: Sendable {
         let scans = await withTaskGroup(of: (isMac: Bool, scan: Result<FolderScan, RemoteError>).self) { group in
             group.addTask {
                 do throws(RemoteError) {
-                    return (true, .success(try FolderScan.mac(mac, skip: skip, local: local, onFolder: onFolder)))
+                    return (true, .success(try FolderScan.mac(mac, skip: skip, local: local, localPaths: localPaths, onFolder: onFolder)))
                 } catch {
                     return (true, .failure(error))
                 }
