@@ -43,6 +43,8 @@ final class StoringFTPServer: Sendable {
         var hasFacts = true
         /// Listings tell a fraction of a second, unlike the answer about one file.
         var listsFractions = false
+        /// This file is deleted, and the connection ends without an answer.
+        var lostDeletion: String?
         /// One connection too many is refused.
         var connectionsAtOnce = Int.max
         /// Files whose size it gives wrong; nil: not at all.
@@ -162,6 +164,9 @@ final class StoringFTPServer: Sendable {
                 case "REST":
                     offset = Int(argument) ?? 0
                     say("350 Go on")
+                case "DELE" where argument == refusals.lostDeletion && files[argument] != nil:
+                    state.withLock { _ = $0.files.removeValue(forKey: argument) }
+                    return
                 case "DELE" where refusals.deleting, "RETR" where refusals.reading: say("550 Not allowed")
                 case "DELE": say(state.withLock { $0.files.removeValue(forKey: argument) } == nil ? "550 No such file" : "250 OK")
                 case "MFMT" where hasDates:

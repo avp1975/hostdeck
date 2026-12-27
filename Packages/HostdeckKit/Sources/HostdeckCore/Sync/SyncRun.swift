@@ -561,7 +561,8 @@ final class SyncRun: Sendable {
     private func deleteOnServer(_ entry: SyncEntry, _ held: any RemoteHold, _ connection: Connection, _ asked: Asked) async throws(RemoteError) -> Deletion {
         guard entry.listed?.kind == .file, let name = entry.destination.last else { return .changed }
         if asked.isSet {
-            guard let folder = try await folder(Array(entry.destination.dropLast()), connection) else { return .changed }
+            // A look from before that still shows the file.
+            guard let folder = try await folder(Array(entry.destination.dropLast()), connection, anew: true) else { return .changed }
             if folder[name].isEmpty { return .deleted }
         }
         let path = path(entry.destination), isElsewhere = sourceOnMacMayHave(entry.relative)

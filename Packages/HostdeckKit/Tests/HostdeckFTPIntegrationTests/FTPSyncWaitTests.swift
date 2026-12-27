@@ -286,6 +286,30 @@ extension FTPConnectionPool {
         }
     }
 
+    /// The file was deleted, but the answer got lost. With another connection idle, the next attempt does not wait and
+    /// the look from before the deletion is still at hand.
+    @Test(arguments: [1, 2], [true, false]) func aDeletionWithoutAnAnswer(limit: Int, isKnown: Bool) async throws {
+        var refusals = StoringFTPServer.Refusals()
+        refusals.lostDeletion = "/srv/lost"
+        if !isKnown { refusals.names = .unknown }
+        try await with(limit, refusals) { place in
+            try place.onMac("keep", "k", at: 1000)
+            for name in ["keep", "a", "lost", "z"] {
+                place.server.put("/srv/\(name)", "k", at: Date(timeIntervalSince1970: 1000))
+            }
+            let comparison = try await place.compare(), all = Leases()
+            for _ in 0..<limit { all.take(from: place.pool) }
+            #expect(await place.until { all.count == limit })
+            await all.give()
+            let job = place.start(comparison)
+            #expect(await place.until { !job.isActive })
+            #expect(messages(job).isEmpty)
+            #expect(job.deletedFiles == 3)
+            #expect(place.server.files.keys.sorted() == ["/srv/keep"])
+            #expect(place.server.received.count { $0 == "DELE /srv/lost" } == 1)
+        }
+    }
+
     // MARK: Many files
 
     /// `isRefused`: the server turns out to allow one connection less. The clock stands still, so no look gets too old.
