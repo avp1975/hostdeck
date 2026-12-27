@@ -12,7 +12,11 @@ struct TransferTiming: Sendable {
     var sizeCheck: Duration = .seconds(1)
     /// How long to wait for a writer to close once its connection is gone: it may never answer.
     var closing: Duration = .seconds(5)
-    /// Waits for `pauses` and `sizeCheck` (tests do not).
+    /// The most that a stopped upload of a synchronization takes to set the date of the part it left.
+    var dating: Duration = .seconds(2)
+    /// Between setting that date and looking whether it holds, on a server that may still be storing the part.
+    var dateCheck: Duration = .milliseconds(200)
+    /// Waits for `pauses`, `sizeCheck` and `dateCheck` (tests do not).
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// The clock that says how old a look at a folder is.
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }

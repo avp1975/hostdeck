@@ -64,6 +64,8 @@ final class StoringFTPServer: Sendable {
         var links: Set<String> = []
         /// Files whose uploads are not confirmed yet.
         var held: Set<String> = []
+        /// Files whose uploads are only stored up to a size for now.
+        var stalled: [String: Int] = [:]
         var onCommand: (@Sendable (String) -> Void)?
         var folders: Set<String>
         var cuts: [Cut]
@@ -117,6 +119,13 @@ final class StoringFTPServer: Sendable {
     /// Uploads of `path` are stored but not confirmed until `release`.
     func hold(_ path: String) { state.withLock { _ = $0.held.insert(path) } }
     func release(_ path: String) { state.withLock { _ = $0.held.remove(path) } }
+
+    /// An upload of `path` is stored up to `size` bytes; the rest that has arrived only after `goOn`.
+    func stall(_ path: String, at size: Int) { state.withLock { $0.stalled[path] = size } }
+    func goOn(_ path: String) { state.withLock { _ = $0.stalled.removeValue(forKey: path) } }
+    private func isStalled(_ path: String) -> Bool {
+        state.withLock { s in s.stalled[path].map { (s.files[path]?.count ?? 0) >= $0 && !s.isStopped } ?? false }
+    }
 
     /// Called with every command before it is answered.
     func onCommand(_ body: @escaping @Sendable (String) -> Void) { state.withLock { $0.onCommand = body } }
@@ -283,11 +292,12 @@ final class StoringFTPServer: Sendable {
             let rest = (files[path] ?? Data()).dropFirst(offset)
             Self.sendAll(data, Data(rest.prefix(cut?.after ?? rest.count)))
         default:
-            if verb == "STOR" { state.withLock { $0.files[path] = Data() } }
+            if verb == "STOR" { state.withLock { $0.files[path] = Data(); $0.dates[path] = Date() } }
             var left = cut?.after ?? .max
             while left > 0, waitToRead(data), let bytes = Self.receive(data, min(left, 65_536)) {
                 state.withLock { $0.files[path, default: Data()].append(bytes) }
                 left -= bytes.count
+                while isStalled(path) { usleep(2000) }
             }
         }
         if let cut, cut.ending == .reset {

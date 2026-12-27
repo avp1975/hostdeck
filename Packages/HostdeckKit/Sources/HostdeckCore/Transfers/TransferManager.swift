@@ -184,8 +184,8 @@ public final class TransferManager {
     /// Takes over what an upload or a paste over connection number `connection` left on the server. The job of an upload
     /// says so until it is removed.
     private func leave(_ leftover: PasteLeftover, _ connection: Int) {
-        if leftover.upload?.wasOpened == true {
-            leftover.job.noteRemains(leftover.id, leftover.name, FileTransfer.partialMessage(leftover.path))
+        if let part = leftover.upload, part.wasOpened {
+            leftover.job.noteRemains(leftover.id, leftover.name, part.message)
         }
         guard link.isSameServer(as: connection) else {
             if let part = leftover.upload { uploadPaths.forget(part.claim) }
@@ -270,7 +270,7 @@ public final class TransferManager {
             uploadPaths.forget(part.claim)
             // The server does not let go of it; the user should know what is there.
             leftover.job.noteRemoved(leftover.id)
-            leftover.job.report(leftover.name, FileTransfer.partialMessage(leftover.path))
+            leftover.job.report(leftover.name, part.message)
             return true
         }
         if let item = leftover.misnamed {

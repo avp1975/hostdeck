@@ -632,6 +632,7 @@ final class FakeFileSystem: RemoteFileSystem {
         var incomplete: Set<String> = []
         var hidesDotNames = false
         var setsDates = true
+        var writeDate: Date?
         var onCall: (@Sendable (FakeFileSystem, String) -> Void)?
         var errors: [ExactText: RemoteError] = [:]
         var onceErrors: [String: RemoteError] = [:]
@@ -813,6 +814,12 @@ final class FakeFileSystem: RemoteFileSystem {
     var setsDates: Bool {
         get { state.withLock { $0.setsDates } }
         set { state.withLock { $0.setsDates = newValue } }
+    }
+
+    /// The date a file gets when it is written; nil: a new one has none, another one keeps its own.
+    var writeDate: Date? {
+        get { state.withLock { $0.writeDate } }
+        set { state.withLock { $0.writeDate = newValue } }
     }
 
     /// Opening a file at an offset other than 0 is refused.
@@ -1331,13 +1338,18 @@ final class FakeFileSystem: RemoteFileSystem {
         guard s.listings[parent] != nil else { return }
         if let i = s.listings[parent]?.firstIndex(where: { s.same($0.path, path) }) {
             // Of a link only the file behind it changes.
-            if case .symlink = s.listings[parent]?[i].kind { return }
+            if case .symlink = s.listings[parent]?[i].kind {
+                if let date = s.writeDate { s.targetDates[path] = date }
+                return
+            }
+            if let date = s.writeDate { s.listings[parent]?[i].modified = date }
             s.listings[parent]?[i].size = UInt64(size)
             if let permissions { s.listings[parent]?[i].permissions = permissions }
         } else {
             var item = file(path)
             item.size = UInt64(size)
             item.permissions = permissions
+            item.modified = s.writeDate
             s.listings[parent]?.append(item)
         }
     }

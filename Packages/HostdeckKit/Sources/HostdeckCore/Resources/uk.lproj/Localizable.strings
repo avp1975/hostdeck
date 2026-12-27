@@ -245,3 +245,4 @@
 "The server did not say which folder is the home folder, so nothing can be deleted there. Connect again, or turn deleting off." = "Сервер не повідомив, яка папка є домашньою, тому на ньому нічого не можна видаляти. Під’єднайтеся знову або вимкніть видалення.";
 "The comparison was stopped." = "Порівняння зупинено.";
 "The connection was lost during the deletion, so it is not known whether the file was deleted. Compare the folders again." = "Під час видалення зв’язок обірвався, тому невідомо, чи файл видалено. Порівняйте папки ще раз.";
+"The file on the server is incomplete: %@. Compare the folders again and choose it, even if it is marked as newer on the server." = "Файл на сервері неповний: %@. Порівняйте папки ще раз і виберіть його, навіть якщо його позначено як новіший на сервері.";

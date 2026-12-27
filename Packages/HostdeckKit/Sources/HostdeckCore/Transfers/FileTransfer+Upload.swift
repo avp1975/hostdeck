@@ -592,10 +592,13 @@ extension FileTransfer {
                                _ state: UploadState) async -> (Result, Leftover?) {
         let result = failure.result
         func report() { if result == .failed { progress.fail(display, failure.message) } }
-        func reportPartial() {
-            guard case .remote(.dataConnectionFailed) = failure else { return progress.fail(display, Self.partialMessage(path)) }
+        let undated = settled == nil ? Self.partialMessage(path) : Self.incompleteMessage(path)
+        func reportPartial(isDated: Bool) {
+            let text = isDated ? Self.partialMessage(path) : undated
+            guard case .remote(.dataConnectionFailed) = failure else { return progress.fail(display, text) }
             // The connection to the server is in order, so nothing else shows why the file was given up.
-            if state.opened || state.emptied { progress.fail(display, Self.partialMessage(path) + ". " + failure.message) } else { report() }
+            guard state.opened || state.emptied || isDated else { return report() }
+            progress.fail(display, text + (text.hasSuffix(".") ? " " : ". ") + failure.message)
         }
         switch failure {
         case .targetChanged, .changedSinceComparison:
@@ -608,12 +611,12 @@ extension FileTransfer {
             return (result, nil)
         }
         guard state.isNew else {
-            reportPartial()
+            reportPartial(isDated: await dateBack(path, claim, state))
             return (result, nil)
         }
 
         let part = UploadPart(name: display, confirmed: await state.writer?.confirmed() ?? 0, sent: state.sent,
-                              full: state.full, wasOpened: state.opened, claim: claim)
+                              full: state.full, wasOpened: state.opened, claim: claim, message: undated)
         // Another upload has had the file meanwhile: it is that one's now.
         guard uploadPaths.beginRemoval(claim) else {
             report()
@@ -637,7 +640,8 @@ extension FileTransfer {
         uploadPaths.endRemoval(claim)
         switch removal {
         case .success(.some):
-            reportPartial()
+            // Not known to be this upload's.
+            reportPartial(isDated: false)
         case .success(nil), .failure(.notFound):
             report()
         case .failure(let error):
@@ -646,9 +650,85 @@ extension FileTransfer {
                 return (result, (PasteLeftover(path: path, kind: .upload(part), job: job), calls.number))
             }
             // An open that nobody answered says nothing about a file.
-            if state.opened || !isLost { reportPartial() } else { report() }
+            guard state.opened || !isLost else {
+                report()
+                break
+            }
+            reportPartial(isDated: await dateBack(path, claim, state))
         }
         return (result, nil)
+    }
+
+    /// The part that a synchronization left has the date of its last byte, so the next comparison would take it for the
+    /// newer file: it would not be replaced, or even replace the whole one on the Mac. It gets the date of a day before the
+    /// Mac file, as far as that can be done at once. Returns whether it has it.
+    private func dateBack(_ path: String, _ claim: UploadPaths.Claim, _ state: UploadState) async -> Bool {
+        guard let settled, let calls = state.calls, calls.fs.listsExactDates, link.isCurrent(calls.number),
+              let sent = state.source?.modified ?? settled.entry.mac?.modified,
+              // Other uploads to this path wait until nothing more happens to the file.
+              uploadPaths.beginRemoval(claim) else { return false }
+        // Once this is known, nothing more is changed.
+        let isDated = FirstResult<Bool>()
+        // A task of its own: it must run even though this one is cancelled.
+        let work = Task {
+            let answer = try? await calls.call { () async throws(RemoteError) in
+                try await dateBack(path, to: sent.addingTimeInterval(-86_400), calls, state) { isDated.current != nil }
+            }
+            uploadPaths.endRemoval(claim)
+            isDated.resolve(answer ?? false)
+        }
+        // Nobody who stops a transfer or closes a tab waits for longer.
+        let limit = Task {
+            guard (try? await Task.sleep(for: link.timing.dating)) != nil else { return }
+            isDated.resolve(false)
+            work.cancel()
+        }
+        defer { limit.cancel() }
+        return await isDated.value()
+    }
+
+    @concurrent
+    private func dateBack(_ path: String, to date: Date, _ calls: TransferCalls, _ state: UploadState,
+                          isOver: @escaping @Sendable () -> Bool) async throws(RemoteError) -> Bool {
+        let fs = calls.fs, isNew = state.isNew
+        // A file that the upload has made is no link.
+        @Sendable func look(_ looks: any RemoteLooks) async throws(RemoteError) -> RemoteItem {
+            isNew ? try await looks.stat(path) : try await looks.file(behind: path)
+        }
+        while !isOver() {
+            let found = try await look(fs)
+            guard !isOver(), found.modified != nil, try await isPart(found, path, fs, state), !isOver() else { return false }
+            // nil: it has changed since.
+            let isSet = try await fs.holding { held throws(RemoteError) -> Bool? in
+                let now = try await look(held)
+                guard now.kind == found.kind, now.size == found.size, now.modified == found.modified, !isOver() else { return nil }
+                return try await held.setModified(path, date)
+            }
+            if isSet == false { return false }
+            // The server may still be storing what the closed connection had brought, and date the file once more.
+            if isSet == true, !fs.onlyAppends { return true }
+            try await calls.link.sleep(link.timing.dateCheck, on: calls.number)
+            guard isSet == true else { continue }
+            let later = try await look(fs)
+            if later.size == found.size, let modified = later.modified, abs(modified.timeIntervalSince(date)) < 2 { return true }
+        }
+        return false
+    }
+
+    /// Whether the file is certainly what this upload has left there.
+    private func isPart(_ item: RemoteItem, _ path: String, _ fs: RemoteFileSystem, _ state: UploadState) async throws(RemoteError) -> Bool {
+        guard item.kind == .file, let size = item.size else { return false }
+        guard state.opened else {
+            // The question to open it was not answered: only that it is empty now shows that it was opened.
+            let before = settled?.entry.behind?.size ?? settled?.entry.server?.size
+            return !state.isNew && size == 0 && before ?? 0 > 0
+        }
+        let confirmed = await state.writer?.confirmed() ?? 0
+        if confirmed > 0, size == confirmed { return true }
+        guard size >= confirmed, size <= state.sent.length else { return false }
+        let range = state.sent.rangeToCompare(ofFirst: size)
+        guard case .data(let there) = try await fs.readPart(of: path, range) else { return false }
+        return UInt64(there.count) == range.upperBound - range.lowerBound && state.sent.matches(there, at: range.lowerBound)
     }
 
     private var sourceURL: URL { URL(filePath: source, directoryHint: .notDirectory) }

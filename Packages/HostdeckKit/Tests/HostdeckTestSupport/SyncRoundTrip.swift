@@ -101,3 +101,41 @@ import Testing
     #expect(try onMac(trash) == ["/big.bin": big])
     #expect(try onMac(mac)["/\(photos)/deep/"] == nil)
 }
+
+/// Stops a synchronization in the middle of a file that it replaces: the next one, in either direction, takes the file on
+/// the Mac for the good one. `setsDates`: the server can tell and set dates; else sizes are all that is compared.
+@MainActor public func checkStoppedSync(_ manager: TransferManager, _ fs: RemoteFileSystem, dir: String, temp: URL,
+                                        setsDates: Bool = true) async throws {
+    let mac = temp.appending(path: "mac"), file = mac.appending(path: "big"), size = 300_000_000
+    let date = Date(timeIntervalSince1970: 1_700_000_000)
+    try FileManager.default.createDirectory(at: mac, withIntermediateDirectories: true)
+    try Data((0..<1_000_003).map { UInt8(truncatingIfNeeded: ($0 &* 31) ^ ($0 >> 8)) }).write(to: file)
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.truncate(atOffset: UInt64(size))
+    try handle.close()
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path(percentEncoded: false))
+    let writer = try await fs.openWrite("\(dir)/big", mode: .createNew, permissions: nil)
+    try await writer.write(Data("old".utf8))
+    try await writer.close()
+    if setsDates { #expect(try await fs.holding { held throws(RemoteError) in try await held.setModified("\(dir)/big", date - 5000) }) }
+
+    let comparison = try await manager.compare(mac: mac, server: dir, direction: .toServer, skip: SkipRules("")) { _ in }
+    let job = manager.synchronize(comparison, chosen: Set(comparison.entries.map(\.id)), mac: mac, server: dir) { _ in }
+    while job.isActive, case let now = try await fs.file(behind: "\(dir)/big").size ?? 0, now < 1_000_000 || now > UInt64(size) {
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    let start = ContinuousClock.now
+    job.cancel()
+    while job.isActive { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(ContinuousClock.now - start < .seconds(3))
+    #expect(job.state == .cancelled)
+    let left = try await fs.file(behind: "\(dir)/big")
+    #expect(left.size ?? 0 < size)
+    let text = job.failures.map(\.message).first ?? ""
+    #expect(text.hasPrefix(setsDates ? "The file on the server was written partially: " : "The file on the server is incomplete: "), "\(text)")
+    if setsDates { #expect(left.modified == date - 86_400) }
+    for (direction, action) in [(SyncDirection.toServer, SyncAction.replace), (.toMac, setsDates ? .newerAtDestination : .replace)] {
+        let next = try await manager.compare(mac: mac, server: dir, direction: direction, skip: SkipRules("")) { _ in }
+        #expect(next.entries.map(\.action) == [action])
+    }
+}

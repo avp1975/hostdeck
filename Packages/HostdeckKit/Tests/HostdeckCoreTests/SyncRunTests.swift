@@ -1193,6 +1193,209 @@ extension FakeFileSystem {
         #expect(rig.textOnServer("x") == "x")
     }
 
+    // MARK: A part that stays on the server
+
+    private nonisolated static let part = "The file on the server was written partially: /srv/a"
+    private nonisolated static let incomplete = "The file on the server is incomplete: /srv/a. Compare the folders again and choose it, even if it is marked as newer on the server."
+    /// Of the file on the Mac, and of that one a day before.
+    private nonisolated static let sent = Date(timeIntervalSince1970: 1_000_000), dayBefore = Date(timeIntervalSince1970: 913_600)
+    private nonisolated static let now = Date(timeIntervalSince1970: 9_000_000)
+    private nonisolated static let content = String(repeating: "0123456789abcdef", count: 1 << 18)
+
+    /// `a` is being uploaded, and a part of it is on the server. `replaces`: over another file.
+    private func upload(_ rig: Rig, replaces: Bool, asSync: Bool = true) async throws -> TransferJob {
+        rig.onMac("a", Self.content, at: 1_000_000)
+        if replaces { rig.onServer("a", "old", at: 500_000) }
+        let comparison = try await rig.compare()
+        rig.fs.writeDate = Self.now
+        rig.fs.setDelay(.write, "/srv/a", .milliseconds(40))
+        let job = asSync ? rig.start(comparison) : rig.manager.upload([fileURL("/mac/a")], to: "/srv")
+        #expect(await waitUntil { (rig.fs.content(at: "/srv/a")?.count ?? 0) > 500_000 })
+        return job
+    }
+
+    /// Neither way the part passes for the newer file.
+    private func expectMacIsNewer(_ rig: Rig) async throws {
+        let sameWay = try await rig.compare(), otherWay = try await rig.compare(.toMac)
+        #expect(sameWay.entries.map(\.action) == [.replace])
+        #expect(otherWay.entries.map(\.action) == [.newerAtDestination])
+        for (comparison, chosen) in [(sameWay, 1), (otherWay, 0)] {
+            let draft = SyncDraft(comparison: comparison, mac: fileURL("/mac"), server: "/srv", serverName: "s", serverHome: "/home/u")
+            #expect(draft.chosen.count == chosen)
+        }
+    }
+
+    @Test(arguments: [false, true]) func aStoppedReplacementIsNotNewer(onlyAppends: Bool) async throws {
+        let rig = Rig()
+        rig.fs.onlyAppends = onlyAppends
+        let job = try await upload(rig, replaces: true)
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(job.state == .cancelled)
+        #expect(messages(job) == ["a: \(Self.part)"])
+        #expect(rig.fs.content(at: "/srv/a")!.count < Self.content.utf8.count)
+        #expect(rig.fs.item(at: "/srv/a")?.modified == Self.dayBefore)
+        #expect(rig.fs.openReaders == 0 && rig.fs.openWriters == 0)
+        try await expectMacIsNewer(rig)
+    }
+
+    /// A new file is removed, unless the server refuses.
+    @Test(arguments: [false, true]) func aNewPartThatStaysIsNotNewer(onlyAppends: Bool) async throws {
+        let rig = Rig()
+        rig.fs.onlyAppends = onlyAppends
+        rig.fs.setError(.remove, "/srv/a", .other("No."))
+        let job = try await upload(rig, replaces: false)
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["a: \(Self.part)"])
+        #expect(rig.fs.item(at: "/srv/a")?.modified == Self.dayBefore)
+        try await expectMacIsNewer(rig)
+    }
+
+    /// The tab closes, with the same result.
+    @Test func aReplacementInATabThatCloses() async throws {
+        let rig = Rig()
+        let job = try await upload(rig, replaces: true)
+        rig.manager.close()
+        #expect(await waitDone(job))
+        #expect(rig.fs.item(at: "/srv/a")?.modified == Self.dayBefore)
+    }
+
+    /// What a link leads to is what was written.
+    @Test func aStoppedReplacementBehindALink() async throws {
+        let rig = Rig()
+        rig.onServer("a", "old", at: 500_000)
+        rig.fs.makeLink("/srv/a", targetDate: Date(timeIntervalSince1970: 500_000))
+        rig.onMac("a", Self.content, at: 1_000_000)
+        let comparison = try await rig.compare()
+        #expect(comparison.entries.map(\.action) == [.replace])
+        rig.fs.writeDate = Self.now
+        rig.fs.setDelay(.write, "/srv/a", .milliseconds(40))
+        let job = rig.start(comparison)
+        #expect(await waitUntil { (rig.fs.content(at: "/srv/a")?.count ?? 0) > 500_000 })
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(try await rig.fs.file(behind: "/srv/a").modified == Self.dayBefore)
+    }
+
+    /// The server goes on storing what had arrived, and dates the file once more.
+    @Test func thePartIsDatedAgainWhenItGrows() async throws {
+        let rig = Rig()
+        rig.fs.onlyAppends = true
+        let job = try await upload(rig, replaces: true)
+        let dated = Box(0), looks = Box(0)
+        rig.fs.onCall = { fs, call in
+            if call == "date /srv/a" { dated.change { $0 += 1 } }
+            guard call == "target /srv/a", dated.value == 1, looks.change({ $0 += 1; return $0 }) == 1 else { return }
+            fs.setContent(Data(Self.content.utf8.prefix(fs.content(at: "/srv/a")!.count + 1000)), at: "/srv/a")
+        }
+        // Only what was sent can turn up later.
+        rig.fs.setDelay(.write, "/srv/a", .seconds(30))
+        let stored = rig.fs.content(at: "/srv/a")!.count
+        rig.fs.setContent(Data(Self.content.utf8.prefix(stored - 1000)), at: "/srv/a")
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(dated.value == 2)
+        #expect(messages(job) == ["a: \(Self.part)"])
+        #expect(rig.fs.item(at: "/srv/a")?.modified == Self.dayBefore)
+    }
+
+    /// Somebody else has saved the file: it keeps its date. `isLate`: right before the date is set.
+    @Test(arguments: [false, true], [false, true]) func anotherFileKeepsItsDate(onlyAppends: Bool, isLate: Bool) async throws {
+        let rig = Rig()
+        rig.fs.onlyAppends = onlyAppends
+        let job = try await upload(rig, replaces: true)
+        let looks = Box(0), theirs = Date(timeIntervalSince1970: 9_000_100)
+        rig.fs.onCall = { fs, call in
+            guard call == "target /srv/a", looks.change({ $0 += 1; return $0 }) == (isLate ? 2 : 1) else { return }
+            // Where nothing is confirmed even a file of the same size may be somebody else's.
+            let size = onlyAppends && !isLate ? fs.content(at: "/srv/a")!.count : 600_000
+            fs.setContent(Data(repeating: 0x58, count: size), at: "/srv/a")
+            fs.update("/srv/a") { $0.modified = theirs }
+        }
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(looks.value > 0)
+        #expect(messages(job) == ["a: \(Self.incomplete)"])
+        #expect(rig.fs.item(at: "/srv/a")?.modified == theirs)
+        #expect(rig.fs.calls(.date).isEmpty)
+    }
+
+    /// Another tab uploads to the same file meanwhile.
+    @Test func thePartOfAnotherUploadKeepsItsDate() async throws {
+        let rig = Rig(), other = Rig(other: rig)
+        let job = try await upload(rig, replaces: true)
+        let claim = await other.uploadPaths.hold("/srv/a", on: .route(Rig.route))
+        job.cancel()
+        #expect(await waitDone(job))
+        other.uploadPaths.release(claim, leaving: false)
+        #expect(messages(job) == ["a: \(Self.incomplete)"])
+        #expect(rig.fs.calls(.date).isEmpty)
+    }
+
+    @Test func aPartWithoutAConnection() async throws {
+        let rig = Rig()
+        let job = try await upload(rig, replaces: true)
+        rig.lose()
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["a: \(Self.incomplete)"])
+        #expect(rig.fs.calls(.date).isEmpty)
+        #expect(rig.fs.item(at: "/srv/a")?.modified == Self.now)
+    }
+
+    /// The same is said of a new file that no later connection could remove.
+    @Test func aNewPartWithoutAConnection() async throws {
+        let rig = Rig()
+        rig.manager.leftoverPause = .milliseconds(1)
+        let job = try await upload(rig, replaces: false)
+        rig.lose()
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["a: \(Self.incomplete)"])
+        rig.fs.setError(.remove, "/srv/a", .other("No."))
+        rig.restore(to: Rig.route)
+        #expect(await waitUntil { rig.fs.calls(.remove).count == 5 })
+        #expect(await waitUntil { messages(job) == ["a: \(Self.incomplete)"] })
+    }
+
+    @Test func aServerThatSetsNoDates() async throws {
+        let rig = Rig()
+        rig.fs.setsDates = false
+        let job = try await upload(rig, replaces: true)
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["a: \(Self.incomplete)"])
+    }
+
+    /// Nobody waits long for a server that takes its time, and it is asked for nothing more afterwards.
+    @Test func aSlowServerIsNotWaitedFor() async throws {
+        let rig = Rig()
+        rig.manager.timing.dating = .milliseconds(100)
+        let job = try await upload(rig, replaces: true)
+        rig.fs.ignoresCancellation = true
+        rig.fs.setDelay(.target, "/srv/a", .seconds(1))
+        job.cancel()
+        let start = ContinuousClock.now
+        #expect(await waitDone(job))
+        #expect(ContinuousClock.now - start < .milliseconds(900))
+        #expect(messages(job) == ["a: \(Self.incomplete)"])
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(rig.fs.calls(.target).count == 1)
+        #expect(rig.fs.calls(.date).isEmpty)
+        #expect(rig.fs.item(at: "/srv/a")?.modified == Self.now)
+    }
+
+    @Test func aStoppedOrdinaryReplacementKeepsItsDate() async throws {
+        let rig = Rig()
+        let job = try await upload(rig, replaces: true, asSync: false)
+        job.cancel()
+        #expect(await waitDone(job))
+        #expect(messages(job) == ["a: \(Self.part)"])
+        #expect(rig.fs.calls(.date).isEmpty && rig.fs.calls(.target).isEmpty)
+        #expect(rig.fs.item(at: "/srv/a")?.modified == Self.now)
+    }
+
     @Test func theTrashRefuses() async throws {
         let rig = Rig()
         rig.onServer("keep", "k")

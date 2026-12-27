@@ -23,6 +23,7 @@ final class MemorySFTPServer: SFTPDelegate {
         var requests: [String] = []
         var onRequest: (@Sendable (String) -> Void)?
         var realPaths: [String: String] = [:]
+        var refusesToRemove = false
     }
 
     func keep(folder path: String) { folder.withLock { $0 = KeptFolder(path: path) } }
@@ -30,6 +31,17 @@ final class MemorySFTPServer: SFTPDelegate {
     subscript(path: String) -> Kept? {
         get { folder.withLock { $0?.files[path] } }
         set { folder.withLock { $0?.files[path] = newValue } }
+    }
+    /// The file is there with `size` bytes or more.
+    private func grow(_ path: String, to size: Int) {
+        folder.withLock {
+            guard let file = $0?.files[path] else { return }
+            $0?.files[path] = Kept(size: max(file.size, size), modified: Date())
+        }
+    }
+    var refusesToRemove: Bool {
+        get { folder.withLock { $0?.refusesToRemove ?? false } }
+        set { folder.withLock { $0?.refusesToRemove = newValue } }
     }
     /// `path` leads to `target`. The home folder is `.`.
     func link(_ path: String, to target: String) { folder.withLock { $0?.realPaths[path] = target } }
@@ -213,10 +225,12 @@ final class MemorySFTPServer: SFTPDelegate {
 
     private struct File: SFTPFileHandle {
         let server: MemorySFTPServer
+        let path: String
         let number: Int
 
-        init(server: MemorySFTPServer) {
+        init(server: MemorySFTPServer, path: String) {
             self.server = server
+            self.path = path
             number = server.offsets.withLock { offsets in
                 offsets.append([])
                 return offsets.count - 1
@@ -233,6 +247,7 @@ final class MemorySFTPServer: SFTPDelegate {
             try await server.answer()
             if server.refusals.withLock({ $0.writes.contains(offset) }) { return .failure }
             server.written.withLock { $0 += data.readableBytes }
+            server.grow(path, to: Int(offset) + data.readableBytes)
             return .ok
         }
 
@@ -278,7 +293,7 @@ final class MemorySFTPServer: SFTPDelegate {
                   context: SSHContext) async throws -> SFTPFileHandle {
         opened.withLock { $0.append(filePath) }
         if note("open", filePath) { self[filePath] = Kept(size: 0, modified: Date()) }
-        return File(server: self)
+        return File(server: self, path: filePath)
     }
     func realPath(for canonicalUrl: String, context: SSHContext) async throws -> [SFTPPathComponent] {
         guard !folders.isEmpty || folder.withLock({ $0 != nil }) else { throw Refused() }
@@ -296,6 +311,7 @@ final class MemorySFTPServer: SFTPDelegate {
     func readSymlink(atPath path: String, context: SSHContext) async throws -> [SFTPPathComponent] { throw Refused() }
     func removeFile(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode {
         guard note("remove", filePath) else { return remove(filePath) }
+        if refusesToRemove { return .permissionDenied }
         return folder.withLock { $0?.files.removeValue(forKey: filePath) } == nil ? .noSuchFile : .ok
     }
     func createDirectory(_ filePath: String, withAttributes: SFTPFileAttributes,

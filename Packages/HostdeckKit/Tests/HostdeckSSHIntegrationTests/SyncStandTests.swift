@@ -40,6 +40,14 @@ import Testing
         }
     }
 
+    @Test func stoppedInTheMiddleOfAFile() async throws {
+        try await withFolder { connection, fs, base, temp in
+            let manager = TransferManager(fileSystem: { () async throws(RemoteError) in try await connection.transferFileSystem() },
+                                          local: RealLocalFileSystem())
+            try await checkStoppedSync(manager, fs, dir: base, temp: temp)
+        }
+    }
+
     /// A look that wears the SFTP session out does not make the change after it wait for a new session.
     @Test func whatIsHeldStaysOpen() async throws {
         try await withFolder { connection, _, base, _ in

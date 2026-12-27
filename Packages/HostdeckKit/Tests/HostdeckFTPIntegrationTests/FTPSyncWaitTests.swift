@@ -312,6 +312,53 @@ extension FTPConnectionPool {
         }
     }
 
+    // MARK: A part that stays
+
+    private static let sent = Date(timeIntervalSince1970: 1_000_000), dayBefore = Date(timeIntervalSince1970: 913_600)
+
+    /// Stopped in the middle of `a`, of which the server has stored a part. It is on its way to go on with what else had
+    /// arrived, and does so once it was asked to set the date.
+    @Test(arguments: [1, 2], [false, true]) func aStoppedUploadIsNotNewer(limit: Int, replaces: Bool) async throws {
+        var refusals = StoringFTPServer.Refusals()
+        refusals.deleting = true
+        try await with(limit, refusals) { place in
+            let text = String(repeating: "0123456789abcdef", count: 1 << 18)
+            try place.onMac("a", text, at: 1_000_000)
+            if replaces { place.server.put("/srv/a", "old", at: Date(timeIntervalSince1970: 500_000)) }
+            place.server.stall("/srv/a", at: 100_000)
+            let server = place.server
+            server.onCommand { if $0.hasPrefix("MFMT ") { server.goOn("/srv/a") } }
+            let job = place.start(try await place.compare())
+            #expect(await place.until { place.server.files["/srv/a"]?.count ?? 0 >= 100_000 })
+            job.cancel()
+            #expect(await place.until { !job.isActive })
+            #expect(messages(job) == ["a: The file on the server was written partially: /srv/a"])
+            #expect(place.server.date("/srv/a") == Self.dayBefore)
+            #expect(place.server.files["/srv/a"]!.count < text.utf8.count)
+            #expect(try await place.compare().entries.map(\.action) == [.replace])
+            let back = try await place.manager.compare(mac: place.mac, server: "/srv", direction: .toMac, skip: SkipRules("")) { _ in }
+            #expect(back.entries.map(\.action) == [.newerAtDestination])
+        }
+    }
+
+    /// Somebody else has saved the file since.
+    @Test func aStoppedUploadLeavesAnotherFileAlone() async throws {
+        try await with(2) { place in
+            try place.onMac("a", String(repeating: "0123456789abcdef", count: 1 << 18), at: 1_000_000)
+            place.server.put("/srv/a", "old", at: Date(timeIntervalSince1970: 500_000))
+            place.server.stall("/srv/a", at: 100_000)
+            let job = place.start(try await place.compare())
+            #expect(await place.until { place.server.files["/srv/a"]?.count ?? 0 >= 100_000 })
+            let theirs = Date(timeIntervalSince1970: 9_000_000)
+            place.server.put("/srv/a", "theirs", at: theirs)
+            job.cancel()
+            #expect(await place.until { !job.isActive })
+            #expect(job.failures.map(\.message).first?.hasPrefix("The file on the server is incomplete: /srv/a. ") == true)
+            #expect(place.server.count("MFMT") == 0)
+            #expect(place.server.date("/srv/a") == theirs)
+        }
+    }
+
     // MARK: The home folder
 
     /// `/home` is a link to `/home2`. Whichever of the two paths the server gives for the home folder, neither is cleared.

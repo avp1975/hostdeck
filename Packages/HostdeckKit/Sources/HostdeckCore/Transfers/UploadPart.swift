@@ -12,24 +12,26 @@ struct UploadPart: Sendable {
     /// The server has opened the file, so the part is there for certain.
     let wasOpened: Bool
     let claim: UploadPaths.Claim
+    /// What the person is told when the part stays.
+    let message: String
 
     /// Removes the file at `path` when it is certainly this part of it. Returns what the person must know, if
     /// anything: it stays when somebody else may have written to it, and silently when it is complete.
     @concurrent
     func remove(_ path: String, on fs: RemoteFileSystem) async throws(RemoteError) -> String? {
         guard let item = try await fs.itemIfThere(path) else { return nil }
-        guard item.kind == .file, let size = item.size else { return FileTransfer.partialMessage(path) }
+        guard item.kind == .file, let size = item.size else { return message }
         if size == full { return nil }
-        guard size >= confirmed, size <= sent.length, size < full ?? .max else { return FileTransfer.partialMessage(path) }
+        guard size >= confirmed, size <= sent.length, size < full ?? .max else { return message }
         let range = sent.rangeToCompare(ofFirst: size)
         let data: Data
         switch try await fs.readPart(of: path, range) {
         case .data(let read): data = read
-        case .notReadable: return FileTransfer.partialMessage(path)
+        case .notReadable: return message
         case .failed(let error): throw error
         }
         guard UInt64(data.count) == range.upperBound - range.lowerBound, sent.matches(data, at: range.lowerBound) else {
-            return FileTransfer.partialMessage(path)
+            return message
         }
         try await fs.remove(path)
         return nil

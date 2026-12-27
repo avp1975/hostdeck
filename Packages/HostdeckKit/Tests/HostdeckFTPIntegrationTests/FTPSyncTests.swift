@@ -38,6 +38,14 @@ import Testing
         }
     }
 
+    @Test(arguments: StandServer.allCases) func stoppedInTheMiddleOfAFile(server: StandServer) async throws {
+        try await withFolder(server) { connection, fs, base, temp in
+            let manager = TransferManager(fileSystem: { () async throws(RemoteError) in try await connection.transferFileSystem() },
+                                          local: RealLocalFileSystem())
+            try await checkStoppedSync(manager, fs, dir: base, temp: temp, setsDates: server == .pureFTPd)
+        }
+    }
+
     @Test(arguments: StandServer.allCases) func whatIsMissing(server: StandServer) async throws {
         try await withFolder(server) { _, fs, base, _ in
             try await fs.mkdir("\(base)/sub")

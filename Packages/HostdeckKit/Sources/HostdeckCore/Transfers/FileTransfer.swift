@@ -15,6 +15,10 @@ struct FileTransfer: Sendable {
     static let overlap: UInt64 = 65_536
 
     static func partialMessage(_ path: String) -> String { loc("The file on the server was written partially: \(path)") }
+    /// Of a part that a comparison may take for the newer file.
+    static func incompleteMessage(_ path: String) -> String {
+        loc("The file on the server is incomplete: \(path). Compare the folders again and choose it, even if it is marked as newer on the server.")
+    }
     static var changedMessage: String { loc("The file on the server changed while the connection was lost.") }
     static var remoteChangedNotice: String { loc("Started over: the file on the server changed") }
     static var localChangedNotice: String { loc("Started over: the file on this Mac changed") }

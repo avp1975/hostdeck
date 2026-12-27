@@ -65,6 +65,43 @@ import Testing
         }
     }
 
+    /// Stopped in the middle of a file, which stays: over another one, or because the server does not remove it.
+    /// `isTheirs`: somebody else saves the file at that moment.
+    @Test(arguments: [(true, false), (false, false), (true, true)])
+    func aStoppedUploadIsNotNewer(replaces: Bool, isTheirs: Bool) async throws {
+        try await with { server, mac, manager in
+            server.answerSetstat(.ok)
+            server.refusesToRemove = true
+            let url = mac.appending(path: "a"), sent = Date(timeIntervalSince1970: 1_000_000)
+            try Data(repeating: MemorySFTPServer.byte, count: 40_000_000).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: sent], ofItemAtPath: url.path(percentEncoded: false))
+            if replaces { server["/srv/a"] = old }
+            let comparison = try await manager.compare(mac: mac, server: "/srv", direction: .toServer, skip: SkipRules("")) { _ in }
+            let job = manager.synchronize(comparison, chosen: Set(comparison.entries.map(\.id)), mac: mac, server: "/srv") { _ in }
+            let deadline = ContinuousClock.now + .seconds(20)
+            while server["/srv/a"]?.size ?? 0 < 500_000, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+            server.set(.held)
+            let theirs = theirs
+            if isTheirs { server.onRequest { if $0 == "stat /srv/a" { server["/srv/a"] = theirs } } }
+            job.cancel()
+            server.set(.flowing)
+            while job.isActive, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+            #expect(job.state == .cancelled)
+            guard !isTheirs else {
+                #expect(job.failures.map(\.message).first?.hasPrefix("The file on the server is incomplete: /srv/a. ") == true)
+                #expect(server["/srv/a"] == theirs)
+                return #expect(server.datesSet.isEmpty)
+            }
+            #expect(server["/srv/a"]!.size < 40_000_000)
+            #expect(job.failures.map(\.message) == ["The file on the server was written partially: /srv/a"])
+            #expect(server["/srv/a"]?.modified == sent - 86_400)
+            for (direction, action) in [(SyncDirection.toServer, SyncAction.replace), (.toMac, .newerAtDestination)] {
+                let next = try await manager.compare(mac: mac, server: "/srv", direction: direction, skip: SkipRules("")) { _ in }
+                #expect(next.entries.map(\.action) == [action])
+            }
+        }
+    }
+
     /// `/home` is a link to `/home2`: neither path of the home folder is cleared.
     @Test func theHomeFolderUnderAnotherPath() async throws {
         try await with { server, mac, manager in
