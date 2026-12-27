@@ -36,6 +36,10 @@ extension TransferManager {
     /// Another number for every server that the tab gets connected to.
     public var serverNumber: Int { link.firstOfServer }
 
+    /// Both tabs are, or were last, connected to the same account of the same server on the same way, whatever the servers
+    /// are called.
+    public func hasSameServer(as other: TransferManager) -> Bool { server == other.server }
+
     /// A synchronization that is not over changes what one of `folders` would read or change, or the other way round.
     /// `sameServer`: this tab has the server that `folders` are about.
     public func isSynchronizing(_ folders: SyncFolders, sameServer: Bool) -> Bool {

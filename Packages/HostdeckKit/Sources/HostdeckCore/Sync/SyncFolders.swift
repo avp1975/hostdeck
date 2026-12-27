@@ -4,11 +4,16 @@ import Foundation
 public struct SyncFolders: Sendable {
     public let direction: SyncDirection
     public let mac: URL, server: String
+    /// The names in the two paths, folded; on the Mac those of the folder that a link leads to. Looked up once: the window
+    /// asks about them again and again.
+    private let macNames: [String], serverNames: [String]
 
     public init(direction: SyncDirection, mac: URL, server: String) {
         self.direction = direction
         self.mac = mac
         self.server = server
+        macNames = Self.names(mac.resolvingSymlinksInPath().path(percentEncoded: false))
+        serverNames = Self.names(server)
     }
 
     /// One of the two synchronizations changes what the other one reads or changes, so they cannot run at the same
@@ -16,14 +21,12 @@ public struct SyncFolders: Sendable {
     func collide(with other: SyncFolders, sameServer: Bool) -> Bool {
         func overlap(_ a: [String], _ b: [String]) -> Bool { a.starts(with: b) || b.starts(with: a) }
         if direction == .toServer || other.direction == .toServer, sameServer,
-           overlap(Self.names(server), Self.names(other.server)) { return true }
+           overlap(serverNames, other.serverNames) { return true }
         guard direction == .toMac || other.direction == .toMac else { return false }
-        return overlap(Self.names(mac), Self.names(other.mac))
+        return overlap(macNames, other.macNames)
     }
 
     private static func names(_ path: String) -> [String] { RemotePath.names(in: LocalPathRegistry.fold(path)) }
-    /// Of the folder that a link leads to.
-    private static func names(_ url: URL) -> [String] { names(url.resolvingSymlinksInPath().path(percentEncoded: false)) }
 
     /// `path` is the folder on the server, or something in it.
     public func holdsOnServer(_ path: String) -> Bool {

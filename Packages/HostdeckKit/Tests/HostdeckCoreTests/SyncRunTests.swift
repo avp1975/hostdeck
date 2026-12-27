@@ -1074,6 +1074,19 @@ extension FakeFileSystem {
         #expect(rig.manager.canSynchronize(try await rig.compare()))
     }
 
+    /// The name of a server, and what it is saved as, do not matter.
+    @Test func tabsOfOneServer() {
+        let rig = Rig(), sameRoute = Rig(), unknown = Rig()
+        sameRoute.manager.connectionRestored(to: ServerRoute(to: Server(name: "renamed", host: "one.example", user: "u"), via: []))
+        unknown.manager.connectionRestored(to: Rig.other)
+        let neverConnected = [TransferManager(fileSystem: { () async throws(RemoteError) in rig.fs }, local: rig.local),
+                              TransferManager(fileSystem: { () async throws(RemoteError) in rig.fs }, local: rig.local)]
+        #expect(rig.manager.hasSameServer(as: sameRoute.manager))
+        #expect(!rig.manager.hasSameServer(as: unknown.manager))
+        #expect(!neverConnected[0].hasSameServer(as: neverConnected[1]))
+        #expect(neverConnected[0].hasSameServer(as: neverConnected[0]))
+    }
+
     @Test func aRunKeepsItsFoldersUntilItIsOver() async throws {
         let rig = Rig()
         rig.onMac("a", "a")

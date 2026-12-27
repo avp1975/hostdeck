@@ -83,9 +83,11 @@ public final class SyncSetup {
     }
 
     public let serverName: String
-    public private(set) var direction = SyncDirection.toServer
-    public private(set) var mac: URL?
-    public private(set) var server: String
+    public private(set) var direction = SyncDirection.toServer { didSet { updateFolders() } }
+    public private(set) var mac: URL? { didSet { updateFolders() } }
+    public private(set) var server: String { didSet { updateFolders() } }
+    /// Kept, as it looks up where links lead, and the window asks for `place` again and again.
+    private var folders: SyncFolders?
     public private(set) var skip = SkipRules.standard
 
     public private(set) var phase = Phase.noFolder
@@ -143,7 +145,7 @@ public final class SyncSetup {
     /// Changes whenever `update` has something to look at.
     public var place: Place { actions.place(folders) }
 
-    private var folders: SyncFolders? { mac.map { SyncFolders(direction: direction, mac: $0, server: server) } }
+    private func updateFolders() { folders = mac.map { SyncFolders(direction: direction, mac: $0, server: server) } }
 
     /// The tab has changed.
     public func update() {

@@ -622,7 +622,7 @@ final class FileBrowserController {
                     isOpen: tabs.contains { $0 === session }, isConnected: session.state == .connected,
                     serverNumber: session.transfers.serverNumber, serverHome: session.homePath,
                     isBusy: folders.map { folders in
-                        tabs.contains { $0.transfers.isSynchronizing(folders, sameServer: $0.server.sameConnection(as: session.server)) }
+                        tabs.contains { $0.transfers.isSynchronizing(folders, sameServer: $0.transfers.hasSameServer(as: session.transfers)) }
                     } ?? false)
             },
             compare: { folders, skip, progress async throws(RemoteError) in
