@@ -557,10 +557,10 @@
 			<string>%lld файлу</string>
 		</dict>
 	</dict>
-	<key>The %lld files in %@ on “%@” are deleted at once. This cannot be undone.</key>
+	<key>The %lld files in %@ on “%@” are deleted for good. This cannot be undone.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
-		<string>%1$#@files@ у %2$@ на «%3$@» %1$#@are@ одразу. Це не можна скасувати.</string>
+		<string>%1$#@files@ у %2$@ на «%3$@» %1$#@are@ остаточно видалено. Це не можна скасувати.</string>
 		<key>files</key>
 		<dict>
 			<key>NSStringFormatSpecTypeKey</key>
@@ -583,19 +583,54 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>видаляється</string>
+			<string>буде</string>
 			<key>few</key>
-			<string>видаляються</string>
+			<string>буде</string>
 			<key>many</key>
-			<string>видаляються</string>
+			<string>буде</string>
 			<key>other</key>
-			<string>видаляються</string>
+			<string>буде</string>
+		</dict>
+	</dict>
+	<key>After the upload, the %lld files in %@ on “%@” are deleted for good.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Після вивантаження %1$#@files@ у %2$@ на «%3$@» %1$#@are@ остаточно видалено.</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+		<key>are</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>буде</string>
+			<key>few</key>
+			<string>буде</string>
+			<key>many</key>
+			<string>буде</string>
+			<key>other</key>
+			<string>буде</string>
 		</dict>
 	</dict>
 	<key>The %lld files in %@ are moved to the Trash. They are not in %@ on “%@”.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
-		<string>%1$#@files@ у %2$@ %1$#@are@ до Смітника. У %3$@ на «%4$@» %1$#@they@ немає.</string>
+		<string>%1$#@files@ у %2$@ %1$#@are@ переміщено до Смітника. У %3$@ на «%4$@» %1$#@they@ немає.</string>
 		<key>files</key>
 		<dict>
 			<key>NSStringFormatSpecTypeKey</key>
@@ -618,13 +653,13 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>переміщується</string>
+			<string>буде</string>
 			<key>few</key>
-			<string>переміщуються</string>
+			<string>буде</string>
 			<key>many</key>
-			<string>переміщуються</string>
+			<string>буде</string>
 			<key>other</key>
-			<string>переміщуються</string>
+			<string>буде</string>
 		</dict>
 		<key>they</key>
 		<dict>
@@ -633,13 +668,63 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>його</string>
+			<string>таких файлів</string>
 			<key>few</key>
-			<string>їх</string>
+			<string>таких файлів</string>
 			<key>many</key>
-			<string>їх</string>
+			<string>таких файлів</string>
 			<key>other</key>
-			<string>їх</string>
+			<string>таких файлів</string>
+		</dict>
+	</dict>
+	<key>After the download, the %lld files in %@ are moved to the Trash. They are not in %@ on “%@”.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Після завантаження %1$#@files@ у %2$@ %1$#@are@ переміщено до Смітника. У %3$@ на «%4$@» %1$#@they@ немає.</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+		<key>are</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>буде</string>
+			<key>few</key>
+			<string>буде</string>
+			<key>many</key>
+			<string>буде</string>
+			<key>other</key>
+			<string>буде</string>
+		</dict>
+		<key>they</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>таких файлів</string>
+			<key>few</key>
+			<string>таких файлів</string>
+			<key>many</key>
+			<string>таких файлів</string>
+			<key>other</key>
+			<string>таких файлів</string>
 		</dict>
 	</dict>
 	<key>%lld folders on the server may hide files whose names begin with a dot, so such files are not moved to the Trash.</key>
@@ -662,7 +747,7 @@
 			<string>%lld папки на сервері можуть приховувати файли, назви яких починаються з крапки, тому такі файли не переміщуються до Смітника.</string>
 		</dict>
 	</dict>
-	<key>%lld items on this Mac could not be read in full, so nothing is deleted there on either side.</key>
+	<key>%lld items on this Mac could not be read in full. Files in them may be missing from this list, and nothing in them is deleted.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
 		<string>%#@items@</string>
@@ -673,16 +758,16 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%lld елемент на цьому Mac не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<string>%lld елемент на цьому Mac не вдалося прочитати повністю. Файлів звідти може бракувати в цьому списку, і там нічого не видаляється.</string>
 			<key>few</key>
-			<string>%lld елементи на цьому Mac не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<string>%lld елементи на цьому Mac не вдалося прочитати повністю. Файлів звідти може бракувати в цьому списку, і там нічого не видаляється.</string>
 			<key>many</key>
-			<string>%lld елементів на цьому Mac не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<string>%lld елементів на цьому Mac не вдалося прочитати повністю. Файлів звідти може бракувати в цьому списку, і там нічого не видаляється.</string>
 			<key>other</key>
-			<string>%lld елемента на цьому Mac не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<string>%lld елемента на цьому Mac не вдалося прочитати повністю. Файлів звідти може бракувати в цьому списку, і там нічого не видаляється.</string>
 		</dict>
 	</dict>
-	<key>%lld items on the server could not be read in full, so nothing is deleted there on either side.</key>
+	<key>%lld items on the server could not be read in full. Files in them may be missing from this list, and nothing in them is deleted.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
 		<string>%#@items@</string>
@@ -693,13 +778,13 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%lld елемент на сервері не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<string>%lld елемент на сервері не вдалося прочитати повністю. Файлів звідти може бракувати в цьому списку, і там нічого не видаляється.</string>
 			<key>few</key>
-			<string>%lld елементи на сервері не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<string>%lld елементи на сервері не вдалося прочитати повністю. Файлів звідти може бракувати в цьому списку, і там нічого не видаляється.</string>
 			<key>many</key>
-			<string>%lld елементів на сервері не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<string>%lld елементів на сервері не вдалося прочитати повністю. Файлів звідти може бракувати в цьому списку, і там нічого не видаляється.</string>
 			<key>other</key>
-			<string>%lld елемента на сервері не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<string>%lld елемента на сервері не вдалося прочитати повністю. Файлів звідти може бракувати в цьому списку, і там нічого не видаляється.</string>
 		</dict>
 	</dict>
 	<key>%lld items are left out: links to folders, or not regular files.</key>
@@ -713,13 +798,13 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>Пропущено %lld елемент: посилання на папку або не звичайний файл.</string>
+			<string>Посилання на папки й об’єкти, що не є звичайними файлами, не передаються: пропущено %lld елемент.</string>
 			<key>few</key>
-			<string>Пропущено %lld елементи: посилання на папки або не звичайні файли.</string>
+			<string>Посилання на папки й об’єкти, що не є звичайними файлами, не передаються: пропущено %lld елементи.</string>
 			<key>many</key>
-			<string>Пропущено %lld елементів: посилання на папки або не звичайні файли.</string>
+			<string>Посилання на папки й об’єкти, що не є звичайними файлами, не передаються: пропущено %lld елементів.</string>
 			<key>other</key>
-			<string>Пропущено %lld елемента: посилання на папки або не звичайні файли.</string>
+			<string>Посилання на папки й об’єкти, що не є звичайними файлами, не передаються: пропущено %lld елемента.</string>
 		</dict>
 	</dict>
 	<key>%lld items in the list cannot be synchronized and stay as they are.</key>
@@ -733,13 +818,13 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%lld елемент у списку не можна синхронізувати, тому він лишається як є.</string>
+			<string>%lld елемент у списку не можна синхронізувати, тому тут нічого не зміниться.</string>
 			<key>few</key>
-			<string>%lld елементи у списку не можна синхронізувати, тому вони лишаються як є.</string>
+			<string>%lld елементи у списку не можна синхронізувати, тому тут нічого не зміниться.</string>
 			<key>many</key>
-			<string>%lld елементів у списку не можна синхронізувати, тому вони лишаються як є.</string>
+			<string>%lld елементів у списку не можна синхронізувати, тому тут нічого не зміниться.</string>
 			<key>other</key>
-			<string>%lld елемента у списку не можна синхронізувати, тому вони лишаються як є.</string>
+			<string>%lld елемента у списку не можна синхронізувати, тому тут нічого не зміниться.</string>
 		</dict>
 	</dict>
 </dict>

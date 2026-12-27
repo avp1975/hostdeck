@@ -41,6 +41,13 @@ public struct SyncEntry: Identifiable, Sendable {
 
 /// What has to be done so that the files of one folder are in the other one, too.
 public struct FolderComparison: Sendable {
+    public typealias Unreadable = (side: SyncSide, name: String, message: String, kind: UnreadableKind)
+    public enum UnreadableKind: Sendable {
+        case unread
+        /// A folder that was read, but may have more names that begin with a dot.
+        case hiddenNames
+    }
+
     public let direction: SyncDirection
     /// Files that are newer at the destination first, then what is blocked, then the rest in Finder order, and
     /// deletions last.
@@ -48,11 +55,7 @@ public struct FolderComparison: Sendable {
     /// Files that are the same on both sides.
     public let unchanged: Int
     /// What could not be read, or not in full. Nothing in it is ever deleted.
-    public let unreadable: [(side: SyncSide, name: String, message: String)]
-    /// The message of a folder in `unreadable` that was read, but may have more names that begin with a dot.
-    static var hiddenNamesMessage: String {
-        loc("The server may hide files whose names begin with a dot, so they are not deleted here.")
-    }
+    public let unreadable: [Unreadable]
     /// What the source has, but is never sent: links to folders, and what is not a file. Something of the same name at
     /// the destination stays as it is.
     public let leftOut: [(name: String, message: String)]
@@ -125,14 +128,14 @@ public struct FolderComparison: Sendable {
         comparer.compare(source: 0, destination: 0, relative: [], at: [], deletes: .yes)
         let kept = comparer.keptDotNames.map {
             (name: source.title(source.folders[$0].relative),
-             message: hiddenNamesMessage)
+             message: loc("The server may hide files whose names begin with a dot, so they are not deleted here."))
         }
         let sourceSide = direction == .toServer ? SyncSide.mac : .server
         return FolderComparison(
             direction: direction, entries: comparer.entries, unchanged: comparer.unchanged,
-            unreadable: (macScan.unreadable.map { (.mac, $0.name, $0.message) }
-                + serverScan.unreadable.map { (.server, $0.name, $0.message) }
-                + kept.map { (sourceSide, $0.name, $0.message) })
+            unreadable: (macScan.unreadable.map { (.mac, $0.name, $0.message, .unread) }
+                + serverScan.unreadable.map { (.server, $0.name, $0.message, .unread) }
+                + kept.map { (sourceSide, $0.name, $0.message, .hiddenNames) })
                 .sorted { TransferPlanner.finderOrder($0.name, $1.name) },
             leftOut: source.leftOut.sorted { TransferPlanner.finderOrder($0.name, $1.name) },
             comparesSizesOnly: sizesOnly, sourceIsEmpty: !source.files.contains { _ in true })

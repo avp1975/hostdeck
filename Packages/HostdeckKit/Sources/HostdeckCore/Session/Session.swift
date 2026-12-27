@@ -83,7 +83,8 @@ public final class Session: Identifiable {
     private var parsedNameFilter = FileNameFilter("")
     /// `items` sorted, and their names folded for the filter; a cache, not state anyone watches.
     @ObservationIgnored private var listing = FilterListing([])
-    /// The login's home folder (absolute), known once connected; resolves `~` in typed paths.
+    /// The login's home folder (absolute); resolves `~` in typed paths. Asked for at every connect, as another route may
+    /// lead to another server; nil when the server did not tell. Without a connection: as it was at the last one.
     public private(set) var homePath: String?
     /// The server's «Start Folder» (or a folder asked for with `showFolder` before the tab
     /// connected) could not be opened and another folder was shown instead; the UI shows it as
@@ -778,6 +779,10 @@ public final class Session: Identifiable {
             let fs = try await connection.fileSystem()
             guard current == attempt, !isClosed else { return .superseded }
             fileSystem = fs
+            homePath = nil
+            let home = try? await fs.home()
+            guard current == attempt, !isClosed else { return .superseded }
+            homePath = home
             try await openStartFolder(fs)
         } catch {
             guard current == attempt, !isClosed else { return .superseded }
@@ -841,7 +846,6 @@ public final class Session: Identifiable {
         }
         pendingFolder = nil
         do {
-            if homePath == nil { homePath = try await fs.home() }
             try await load(try await fs.realpath(folder), .go)
             startFolderNotice = nil
             return
@@ -873,8 +877,14 @@ public final class Session: Identifiable {
                 throw .cancelled
             } catch {}
         }
-        let home = try await fs.home()
-        homePath = home
+        // It was not told before: now nothing can be shown without it, so its error counts.
+        let home: String
+        if let homePath {
+            home = homePath
+        } else {
+            home = try await fs.home()
+            homePath = home
+        }
         if let initial = server.initialPath,
            let resolved = RemotePath.resolve(initial, relativeTo: home, home: home) {
             do {

@@ -3,7 +3,6 @@ import Testing
 @testable import HostdeckCore
 
 private let bothWays: [SyncDirection] = [.toServer, .toMac]
-private let hiddenNames = "The server may hide files whose names begin with a dot, so they are not deleted here."
 
 /// An entry by its action, "a" to "z" as names; files have `size` bytes.
 private struct Row {
@@ -19,7 +18,7 @@ private func rows(_ action: SyncAction, _ count: Int, size: UInt64 = 1000) -> [R
 }
 
 private func comparison(_ rows: [Row], _ direction: SyncDirection = .toServer, unchanged: Int = 0,
-                        unreadable: [(side: SyncSide, name: String, message: String)] = [],
+                        unreadable: [FolderComparison.Unreadable] = [],
                         leftOut: [(name: String, message: String)] = [], sizesOnly: Bool = false,
                         sourceIsEmpty: Bool = false) -> FolderComparison {
     let entries = rows.enumerated().map { id, row in
@@ -116,7 +115,8 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         #expect(draft.canRun)
         #expect(draft.notices.isEmpty)
         draft.deletes = true
-        #expect(!draft.canRun)
+        #expect(!draft.canRun && !draft.needsConfirmation)
+        #expect(draft.status == "1 item")
         #expect(draft.notices.map(\.text) == [direction == .toServer
             ? "No files were found in the folder on this Mac, so nothing can be deleted from the server."
             : "No files were found in the folder on the server, so nothing can be moved to the Trash."])
@@ -137,7 +137,8 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         var draft = draft(comparison(rows(.add, 1) + rows(.delete, 1)), server: folder, serverHome: home)
         #expect(draft.canRun)
         draft.deletes = true
-        #expect(draft.canRun == canRun)
+        #expect(draft.canRun == canRun && draft.needsConfirmation == canRun)
+        #expect(draft.statusParts.contains(where: \.isDeletion) == canRun)
         #expect(draft.notices.map(\.text) == (canRun ? [] : [
             "Nothing can be deleted in \(folder): it is the root folder, the home folder or a folder around it. Choose another folder, or turn deleting off.",
         ]))
@@ -147,7 +148,8 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
     }
 
     @Test(arguments: [
-        ("/", false), ("/Folder", false), ("/folder/HOME", false), ("/Folder/Home/", false),
+        ("/", false), ("/System", false), ("/System/Volumes", false), ("/system/volumes/DATA/", false),
+        ("/System/Volumes/Data/Folder", false), ("/System/Library", true), ("/Folder", false), ("/folder/HOME", false), ("/Folder/Home/", false),
         ("/Folder/Home/Sites", true), ("/Folder/Other", true), ("/Folder/Homes", true),
     ])
     func foldersOfTheMacThatAreNotCleared(_ folder: String, _ canRun: Bool) {
@@ -239,22 +241,27 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
     @Test func theQuestionBeforeDeletingFromTheServer() {
         let five = draft(comparison(rows(.add, 5) + rows(.delete, 2)), deletes: true)
         #expect(five.confirmation.title == "Upload 5 files and delete 2 files from the server?")
-        #expect(five.confirmation.message == "The 2 files in /var/www/shop on “Shop” are deleted at once. This cannot be undone.")
+        #expect(five.confirmation.message == "After the upload, the 2 files in /var/www/shop on “Shop” are deleted for good. If a file cannot be uploaded, nothing is deleted.")
         #expect(five.confirmationAction == "Upload and Delete")
         let one = draft(comparison(rows(.add, 1) + rows(.delete, 1)), deletes: true)
         #expect(one.confirmation.title == "Upload 1 file and delete 1 file from the server?")
-        #expect(one.confirmation.message == "The file in /var/www/shop on “Shop” is deleted at once. This cannot be undone.")
+        #expect(one.confirmation.message == "After the upload, the file in /var/www/shop on “Shop” is deleted for good. If a file cannot be uploaded, nothing is deleted.")
         let only = draft(comparison(rows(.delete, 1)), deletes: true)
         #expect(only.confirmation.title == "Delete 1 file from the server?")
+        #expect(only.confirmation.message == "The file in /var/www/shop on “Shop” is deleted for good. This cannot be undone.")
         #expect(only.confirmationAction == "Delete")
-        #expect(draft(comparison(rows(.delete, 3)), deletes: true).confirmation.title == "Delete 3 files from the server?")
+        let several = draft(comparison(rows(.delete, 3)), deletes: true).confirmation
+        #expect(several.title == "Delete 3 files from the server?")
+        #expect(several.message == "The 3 files in /var/www/shop on “Shop” are deleted for good. This cannot be undone.")
     }
 
     @Test func theQuestionBeforeDeletingFromTheMac() {
         let three = draft(comparison(rows(.add, 3) + rows(.delete, 2), .toMac), deletes: true)
         #expect(three.confirmation.title == "Download 3 files and move 2 files to the Trash?")
         #expect(three.confirmation.message
-            == "The 2 files in /mac/shop are moved to the Trash. They are not in /var/www/shop on “Shop”.")
+            == "After the download, the 2 files in /mac/shop are moved to the Trash. They are not in /var/www/shop on “Shop”. If a file cannot be downloaded, nothing is moved to the Trash.")
+        #expect(draft(comparison(rows(.add, 1) + rows(.delete, 1), .toMac), deletes: true).confirmation.message
+            == "After the download, the file in /mac/shop is moved to the Trash. It is not in /var/www/shop on “Shop”. If a file cannot be downloaded, nothing is moved to the Trash.")
         #expect(three.confirmationAction == "Download and Move to Trash")
         let only = draft(comparison(rows(.delete, 1), .toMac), deletes: true)
         #expect(only.confirmation.title == "Move 1 file to the Trash?")
@@ -276,6 +283,9 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         #expect(draft.confirmation.message.hasSuffix(sentence))
         draft.setChosen(1, false)
         #expect(!draft.confirmation.message.contains(sentence))
+        // With something to transfer, the condition for all of it comes last.
+        let all = HostdeckCoreTests.draft(comparison(rows(.add, 1) + [inner], direction), deletes: true)
+        #expect(all.confirmation.message.contains(sentence + " If a file cannot be "))
         // Something is added in a folder, but nothing is deleted there.
         inner.action = .add
         #expect(!HostdeckCoreTests.draft(comparison([inner] + rows(.delete, 1), direction), deletes: true)
@@ -305,7 +315,7 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
 
     @Test func nothingToDoAsFarAsIsKnown() {
         func message(_ direction: SyncDirection, isEmpty: Bool = false, isUnreadable: Bool = false) -> String? {
-            draft(comparison([], direction, unreadable: isUnreadable ? [(.mac, "a", "closed")] : [],
+            draft(comparison([], direction, unreadable: isUnreadable ? [(.mac, "a", "closed", .unread)] : [],
                              leftOut: isUnreadable ? [] : [("a", "link")], sourceIsEmpty: isEmpty)).emptyText?.message
         }
         for isUnreadable in [false, true] {
@@ -319,11 +329,11 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
     @Test func noticesOfOne() {
         var draft = draft(comparison(
             rows(.blocked("why"), 1) + rows(.delete, 1), .toMac,
-            unreadable: [(.mac, "a", "closed"), (.server, "b", "refused"), (.server, "c", hiddenNames)],
+            unreadable: [(.mac, "a", "closed", .unread), (.server, "b", "refused", .unread), (.server, "c", "why", .hiddenNames)],
             leftOut: [("d", "link")], sizesOnly: true))
         let always = [
-            "1 item on this Mac could not be read in full, so nothing is deleted there on either side.",
-            "1 item on the server could not be read in full, so nothing is deleted there on either side.",
+            "1 item on this Mac could not be read in full. Files in it may be missing from this list, and nothing in it is deleted.",
+            "1 item on the server could not be read in full. Files in it may be missing from this list, and nothing in it is deleted.",
             "1 item is left out: a link to a folder, or not a regular file.",
             "1 item in the list cannot be synchronized and stays as it is.",
             "The server gives no exact dates, so only sizes are compared.",
@@ -339,23 +349,20 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
     }
 
     @Test func noticesOfSeveral() {
-        let two: [(side: SyncSide, name: String, message: String)] = [
-            (.mac, "a", "x"), (.mac, "b", "x"), (.server, "c", "x"), (.server, "d", "x"),
-            (.server, "e", hiddenNames), (.server, "f", hiddenNames),
+        let two: [FolderComparison.Unreadable] = [
+            (.mac, "a", "x", .unread), (.mac, "b", "x", .unread), (.server, "c", "x", .unread), (.server, "d", "x", .unread),
+            (.server, "e", "x", .hiddenNames), (.server, "f", "x", .hiddenNames),
         ]
         let draft = draft(comparison(rows(.blocked("why"), 2) + rows(.delete, 1), .toMac, unreadable: two,
                                      leftOut: [("g", "x"), ("h", "x")]), deletes: true)
         #expect(draft.notices.map(\.text) == [
             "2 folders on the server may hide files whose names begin with a dot, so such files are not moved to the Trash.",
-            "2 items on this Mac could not be read in full, so nothing is deleted there on either side.",
-            "2 items on the server could not be read in full, so nothing is deleted there on either side.",
+            "2 items on this Mac could not be read in full. Files in them may be missing from this list, and nothing in them is deleted.",
+            "2 items on the server could not be read in full. Files in them may be missing from this list, and nothing in them is deleted.",
             "2 items are left out: links to folders, or not regular files.",
             "2 items in the list cannot be synchronized and stay as they are.",
         ])
     }
-
-    /// The comparison itself says so with the text that the draft looks for.
-    @Test func hiddenNamesAreToldApart() { #expect(FolderComparison.hiddenNamesMessage == hiddenNames) }
 
     // MARK: Ukrainian
 
@@ -389,13 +396,15 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         for text in try [
             ukrainian("Upload \(count) Files"), ukrainian("Download \(count) Files"),
             ukrainian("Delete \(count) files from the server?"), ukrainian("Move \(count) files to the Trash?"),
-            ukrainian("The \(count) files in \("/a") on “\("S")” are deleted at once. This cannot be undone."),
+            ukrainian("The \(count) files in \("/a") on “\("S")” are deleted for good. This cannot be undone."),
+            ukrainian("After the upload, the \(count) files in \("/a") on “\("S")” are deleted for good."),
+            ukrainian("After the download, the \(count) files in \("/a") are moved to the Trash. They are not in \("/b") on “\("S")”."),
             ukrainian("The \(count) files in \("/a") are moved to the Trash. They are not in \("/b") on “\("S")”."),
         ] { #expect(text.contains(file), "\(text)") }
         for text in try [
             ukrainian("Upload \(count) Items"), ukrainian("Download \(count) Items"),
-            ukrainian("\(count) items on this Mac could not be read in full, so nothing is deleted there on either side."),
-            ukrainian("\(count) items on the server could not be read in full, so nothing is deleted there on either side."),
+            ukrainian("\(count) items on this Mac could not be read in full. Files in them may be missing from this list, and nothing in them is deleted."),
+            ukrainian("\(count) items on the server could not be read in full. Files in them may be missing from this list, and nothing in them is deleted."),
             ukrainian("\(count) items are left out: links to folders, or not regular files."),
             ukrainian("\(count) items in the list cannot be synchronized and stay as they are."),
         ] { #expect(text.contains(item), "\(text)") }
@@ -420,9 +429,18 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         #expect(try ukrainian("\(5) of \(21) files") == "5 \u{437} 21 \u{444}\u{430}\u{439}\u{43B}\u{443}")
         #expect(try ukrainian("\(5) of \(22) files") == "5 \u{437} 22 \u{444}\u{430}\u{439}\u{43B}\u{456}\u{432}")
         #expect(try ukrainian("\(2) will be deleted") == "2 \u{431}\u{443}\u{434}\u{435} \u{432}\u{438}\u{434}\u{430}\u{43B}\u{435}\u{43D}\u{43E}")
-        #expect(try ukrainian("The \(1) files in \("/a") on “\("S")” are deleted at once. This cannot be undone.") == "1 \u{444}\u{430}\u{439}\u{43B} \u{443} /a \u{43D}\u{430} «S» \u{432}\u{438}\u{434}\u{430}\u{43B}\u{44F}\u{454}\u{442}\u{44C}\u{441}\u{44F} \u{43E}\u{434}\u{440}\u{430}\u{437}\u{443}. \u{426}\u{435} \u{43D}\u{435} \u{43C}\u{43E}\u{436}\u{43D}\u{430} \u{441}\u{43A}\u{430}\u{441}\u{443}\u{432}\u{430}\u{442}\u{438}.")
-        #expect(try ukrainian("The \(2) files in \("/a") on “\("S")” are deleted at once. This cannot be undone.") == "2 \u{444}\u{430}\u{439}\u{43B}\u{438} \u{443} /a \u{43D}\u{430} «S» \u{432}\u{438}\u{434}\u{430}\u{43B}\u{44F}\u{44E}\u{442}\u{44C}\u{441}\u{44F} \u{43E}\u{434}\u{440}\u{430}\u{437}\u{443}. \u{426}\u{435} \u{43D}\u{435} \u{43C}\u{43E}\u{436}\u{43D}\u{430} \u{441}\u{43A}\u{430}\u{441}\u{443}\u{432}\u{430}\u{442}\u{438}.")
-        #expect(try ukrainian("The \(1) files in \("/a") are moved to the Trash. They are not in \("/b") on “\("S")”.") == "1 \u{444}\u{430}\u{439}\u{43B} \u{443} /a \u{43F}\u{435}\u{440}\u{435}\u{43C}\u{456}\u{449}\u{443}\u{454}\u{442}\u{44C}\u{441}\u{44F} \u{434}\u{43E} \u{421}\u{43C}\u{456}\u{442}\u{43D}\u{438}\u{43A}\u{430}. \u{423} /b \u{43D}\u{430} «S» \u{439}\u{43E}\u{433}\u{43E} \u{43D}\u{435}\u{43C}\u{430}\u{454}.")
-        #expect(try ukrainian("The \(2) files in \("/a") are moved to the Trash. They are not in \("/b") on “\("S")”.") == "2 \u{444}\u{430}\u{439}\u{43B}\u{438} \u{443} /a \u{43F}\u{435}\u{440}\u{435}\u{43C}\u{456}\u{449}\u{443}\u{44E}\u{442}\u{44C}\u{441}\u{44F} \u{434}\u{43E} \u{421}\u{43C}\u{456}\u{442}\u{43D}\u{438}\u{43A}\u{430}. \u{423} /b \u{43D}\u{430} «S» \u{457}\u{445} \u{43D}\u{435}\u{43C}\u{430}\u{454}.")
+        #expect(try ukrainian("After the upload, the \(1) files in \("/a") on “\("S")” are deleted for good.")
+            == "\u{41F}\u{456}\u{441}\u{43B}\u{44F} \u{432}\u{438}\u{432}\u{430}\u{43D}\u{442}\u{430}\u{436}\u{435}\u{43D}\u{43D}\u{44F} 1 \u{444}\u{430}\u{439}\u{43B} \u{443} /a \u{43D}\u{430} «S» \u{431}\u{443}\u{434}\u{435} \u{43E}\u{441}\u{442}\u{430}\u{442}\u{43E}\u{447}\u{43D}\u{43E} \u{432}\u{438}\u{434}\u{430}\u{43B}\u{435}\u{43D}\u{43E}.")
+        #expect(try ukrainian("After the upload, the \(5) files in \("/a") on “\("S")” are deleted for good.")
+            == "\u{41F}\u{456}\u{441}\u{43B}\u{44F} \u{432}\u{438}\u{432}\u{430}\u{43D}\u{442}\u{430}\u{436}\u{435}\u{43D}\u{43D}\u{44F} 5 \u{444}\u{430}\u{439}\u{43B}\u{456}\u{432} \u{443} /a \u{43D}\u{430} «S» \u{431}\u{443}\u{434}\u{435} \u{43E}\u{441}\u{442}\u{430}\u{442}\u{43E}\u{447}\u{43D}\u{43E} \u{432}\u{438}\u{434}\u{430}\u{43B}\u{435}\u{43D}\u{43E}.")
+        #expect(try ukrainian("The \(2) files in \("/a") on “\("S")” are deleted for good. This cannot be undone.")
+            == "2 \u{444}\u{430}\u{439}\u{43B}\u{438} \u{443} /a \u{43D}\u{430} «S» \u{431}\u{443}\u{434}\u{435} \u{43E}\u{441}\u{442}\u{430}\u{442}\u{43E}\u{447}\u{43D}\u{43E} \u{432}\u{438}\u{434}\u{430}\u{43B}\u{435}\u{43D}\u{43E}. \u{426}\u{435} \u{43D}\u{435} \u{43C}\u{43E}\u{436}\u{43D}\u{430} \u{441}\u{43A}\u{430}\u{441}\u{443}\u{432}\u{430}\u{442}\u{438}.")
+        #expect(try ukrainian("After the download, the \(21) files in \("/a") are moved to the Trash. They are not in \("/b") on “\("S")”.")
+            == "\u{41F}\u{456}\u{441}\u{43B}\u{44F} \u{437}\u{430}\u{432}\u{430}\u{43D}\u{442}\u{430}\u{436}\u{435}\u{43D}\u{43D}\u{44F} 21 \u{444}\u{430}\u{439}\u{43B} \u{443} /a \u{431}\u{443}\u{434}\u{435} \u{43F}\u{435}\u{440}\u{435}\u{43C}\u{456}\u{449}\u{435}\u{43D}\u{43E} \u{434}\u{43E} \u{421}\u{43C}\u{456}\u{442}\u{43D}\u{438}\u{43A}\u{430}. \u{423} /b \u{43D}\u{430} «S» \u{442}\u{430}\u{43A}\u{438}\u{445} \u{444}\u{430}\u{439}\u{43B}\u{456}\u{432} \u{43D}\u{435}\u{43C}\u{430}\u{454}.")
+        // The words around the number fit one item as well as 21.
+        #expect(try ukrainian("\(1) items are left out: links to folders, or not regular files.")
+            == "\u{41F}\u{43E}\u{441}\u{438}\u{43B}\u{430}\u{43D}\u{43D}\u{44F} \u{43D}\u{430} \u{43F}\u{430}\u{43F}\u{43A}\u{438} \u{439} \u{43E}\u{431}\u{2019}\u{454}\u{43A}\u{442}\u{438}, \u{449}\u{43E} \u{43D}\u{435} \u{454} \u{437}\u{432}\u{438}\u{447}\u{430}\u{439}\u{43D}\u{438}\u{43C}\u{438} \u{444}\u{430}\u{439}\u{43B}\u{430}\u{43C}\u{438}, \u{43D}\u{435} \u{43F}\u{435}\u{440}\u{435}\u{434}\u{430}\u{44E}\u{442}\u{44C}\u{441}\u{44F}: \u{43F}\u{440}\u{43E}\u{43F}\u{443}\u{449}\u{435}\u{43D}\u{43E} 1 \u{435}\u{43B}\u{435}\u{43C}\u{435}\u{43D}\u{442}.")
+        #expect(try ukrainian("\(21) items are left out: links to folders, or not regular files.")
+            == "\u{41F}\u{43E}\u{441}\u{438}\u{43B}\u{430}\u{43D}\u{43D}\u{44F} \u{43D}\u{430} \u{43F}\u{430}\u{43F}\u{43A}\u{438} \u{439} \u{43E}\u{431}\u{2019}\u{454}\u{43A}\u{442}\u{438}, \u{449}\u{43E} \u{43D}\u{435} \u{454} \u{437}\u{432}\u{438}\u{447}\u{430}\u{439}\u{43D}\u{438}\u{43C}\u{438} \u{444}\u{430}\u{439}\u{43B}\u{430}\u{43C}\u{438}, \u{43D}\u{435} \u{43F}\u{435}\u{440}\u{435}\u{434}\u{430}\u{44E}\u{442}\u{44C}\u{441}\u{44F}: \u{43F}\u{440}\u{43E}\u{43F}\u{443}\u{449}\u{435}\u{43D}\u{43E} 21 \u{435}\u{43B}\u{435}\u{43C}\u{435}\u{43D}\u{442}.")
     }
 }

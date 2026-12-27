@@ -98,6 +98,22 @@ import Testing
         }
     }
 
+    @Test func takesOnlyWholePathsOfTheMac() {
+        withStore { store, defaults in
+            store.record(serverID: server, folder: "/a", mac: "/mac/a", skip: "x", at: at(1))
+            for mac in ["", "mac/b", "~/b"] {
+                store.record(serverID: server, folder: "/a", mac: mac, skip: "y", at: at(2))
+                #expect(pair(store, server, "/a") == "/mac/a|x")
+                var raw = defaults.array(forKey: SyncPairs.key) as? [[String: Any]] ?? []
+                raw[0]["mac"] = mac
+                let name = "test-" + UUID().uuidString, other = UserDefaults(suiteName: name)!
+                defer { other.removePersistentDomain(forName: name) }
+                other.set(raw, forKey: SyncPairs.key)
+                #expect(pair(SyncPairs(defaults: other), server, "/a") == nil)
+            }
+        }
+    }
+
     @Test func leavesOutWhatItCannotRead() {
         withStore { store, defaults in
             store.record(serverID: server, folder: "/a", mac: "/mac/a", skip: "x", at: at(1))

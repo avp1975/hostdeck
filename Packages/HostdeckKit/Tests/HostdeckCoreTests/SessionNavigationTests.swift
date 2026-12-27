@@ -114,6 +114,31 @@ import Testing
         #expect(session.startFolderNotice == "The start folder ~/www is not available — showing the home folder.")
     }
 
+    /// The way to the server may have changed, and with it the server behind the address.
+    @Test func theHomeFolderIsAskedForAtEachConnect() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(), forceNew: false)
+        let session = try #require(manager.sessions.first)
+        #expect(session.homePath == "/home/tester")
+
+        factory.connections[0].simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        fs.homePath = "/home/other"
+        await session.reconnect()
+        // The shown folder is there again, not the home folder.
+        #expect(session.state == .connected && session.path == "/home/tester")
+        #expect(session.homePath == "/home/other")
+
+        factory.connections[1].simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        fs.setError(.home, "", .other("no answer"))
+        await session.reconnect()
+        #expect(session.state == .connected && session.path == "/home/tester")
+        #expect(session.homePath == nil)
+    }
+
     @Test func noInitialPathOpensHome() async throws {
         let factory = FakeConnectionFactory()
         let manager = makeManager(factory)

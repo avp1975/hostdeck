@@ -240,3 +240,5 @@
 "Nothing can be deleted in %@: it is the root folder, the home folder or a folder around it. Choose another folder, or turn deleting off." = "Nothing can be deleted in %@: it is the root folder, the home folder or a folder around it. Choose another folder, or turn deleting off.";
 "The server gives no exact dates, so only sizes are compared." = "The server gives no exact dates, so only sizes are compared.";
 "Folders that this leaves empty are deleted, too." = "Folders that this leaves empty are deleted, too.";
+"If a file cannot be uploaded, nothing is deleted." = "If a file cannot be uploaded, nothing is deleted.";
+"If a file cannot be downloaded, nothing is moved to the Trash." = "If a file cannot be downloaded, nothing is moved to the Trash.";

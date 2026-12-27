@@ -28,7 +28,7 @@ import Foundation
         entries = raw.compactMap { item in
             guard let item = item as? [String: Any],
                   let id = (item["server"] as? String).flatMap(UUID.init(uuidString:)),
-                  let folder = item["folder"] as? String, let mac = item["mac"] as? String,
+                  let folder = item["folder"] as? String, let mac = item["mac"] as? String, RemotePath.isAbsolute(mac),
                   let skip = item["skip"] as? String, let time = item["time"] as? Double else { return nil }
             return Entry(serverID: id, folder: folder, mac: mac, skip: skip, time: Date(timeIntervalSince1970: time))
         }
@@ -40,7 +40,9 @@ import Foundation
         entries.first { $0.isFor(serverID, folder) }.map { ($0.mac, $0.skip) }
     }
 
+    /// `mac` is a whole path, from "/" on; nothing else is kept.
     public func record(serverID: UUID, folder: String, mac: String, skip: String, at date: Date = Date()) {
+        guard RemotePath.isAbsolute(mac) else { return }
         entries.removeAll { $0.isFor(serverID, folder) }
         entries.append(Entry(serverID: serverID, folder: Self.plain(folder), mac: mac, skip: skip, time: date))
         entries.sort { $0.time > $1.time }

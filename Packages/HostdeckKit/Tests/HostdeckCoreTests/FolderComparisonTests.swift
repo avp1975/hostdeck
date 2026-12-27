@@ -532,7 +532,7 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
         #expect(describe(comparison) == ["delete gone/.env", "delete old", "delete sub/old"])
         #expect(comparison.unchanged == 2)
         #expect(comparison.unreadable.map(\.name) == ["srv", "sub"])
-        #expect(comparison.unreadable.allSatisfy { $0.side == .server && $0.message == Self.hidden })
+        #expect(comparison.unreadable.allSatisfy { $0.side == .server && $0.message == Self.hidden && $0.kind == .hiddenNames })
     }
 
     /// The server shows such names, even if this one is skipped here.
@@ -574,7 +574,7 @@ private let bothWays: [SyncDirection] = [.toServer, .toMac]
         let comparison = try await pair.compare(.toMac)
         #expect(describe(comparison) == ["add a"])
         #expect(comparison.unreadable.count == 1)
-        #expect(comparison.unreadable.first?.message != Self.hidden)
+        #expect(comparison.unreadable.first?.kind == .unread)
     }
 
     @Test func hiddenNamesAtTheDestinationChangeNothing() async throws {

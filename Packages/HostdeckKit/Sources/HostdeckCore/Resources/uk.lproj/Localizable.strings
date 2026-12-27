@@ -240,3 +240,5 @@
 "Nothing can be deleted in %@: it is the root folder, the home folder or a folder around it. Choose another folder, or turn deleting off." = "У %@ нічого не можна видаляти: це коренева папка, домашня папка або папка, у якій вона міститься. Виберіть іншу папку або вимкніть видалення.";
 "The server gives no exact dates, so only sizes are compared." = "Сервер не надає точних дат, тому порівнюються лише розміри.";
 "Folders that this leaves empty are deleted, too." = "Папки, які після цього спорожніють, теж буде видалено.";
+"If a file cannot be uploaded, nothing is deleted." = "Якщо якийсь файл не вдасться вивантажити, нічого не буде видалено.";
+"If a file cannot be downloaded, nothing is moved to the Trash." = "Якщо якийсь файл не вдасться завантажити, до Смітника нічого не буде переміщено.";

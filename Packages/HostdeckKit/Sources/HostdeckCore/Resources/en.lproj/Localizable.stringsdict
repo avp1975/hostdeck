@@ -441,10 +441,10 @@
 			<string>%lld files</string>
 		</dict>
 	</dict>
-	<key>The %lld files in %@ on “%@” are deleted at once. This cannot be undone.</key>
+	<key>The %lld files in %@ on “%@” are deleted for good. This cannot be undone.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
-		<string>%1$#@files@ in %2$@ on “%3$@” %1$#@are@ deleted at once. This cannot be undone.</string>
+		<string>%1$#@files@ in %2$@ on “%3$@” %1$#@are@ deleted for good. This cannot be undone.</string>
 		<key>files</key>
 		<dict>
 			<key>NSStringFormatSpecTypeKey</key>
@@ -455,6 +455,33 @@
 			<string>The file</string>
 			<key>other</key>
 			<string>The %lld files</string>
+		</dict>
+		<key>are</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>is</string>
+			<key>other</key>
+			<string>are</string>
+		</dict>
+	</dict>
+	<key>After the upload, the %lld files in %@ on “%@” are deleted for good.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>After the upload, %1$#@files@ in %2$@ on “%3$@” %1$#@are@ deleted for good.</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>the file</string>
+			<key>other</key>
+			<string>the %lld files</string>
 		</dict>
 		<key>are</key>
 		<dict>
@@ -506,6 +533,44 @@
 			<string>They are</string>
 		</dict>
 	</dict>
+	<key>After the download, the %lld files in %@ are moved to the Trash. They are not in %@ on “%@”.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>After the download, %1$#@files@ in %2$@ %1$#@are@ moved to the Trash. %1$#@they@ not in %3$@ on “%4$@”.</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>the file</string>
+			<key>other</key>
+			<string>the %lld files</string>
+		</dict>
+		<key>are</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>is</string>
+			<key>other</key>
+			<string>are</string>
+		</dict>
+		<key>they</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>It is</string>
+			<key>other</key>
+			<string>They are</string>
+		</dict>
+	</dict>
 	<key>%lld folders on the server may hide files whose names begin with a dot, so such files are not moved to the Trash.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
@@ -522,7 +587,7 @@
 			<string>%lld folders on the server may hide files whose names begin with a dot, so such files are not moved to the Trash.</string>
 		</dict>
 	</dict>
-	<key>%lld items on this Mac could not be read in full, so nothing is deleted there on either side.</key>
+	<key>%lld items on this Mac could not be read in full. Files in them may be missing from this list, and nothing in them is deleted.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
 		<string>%#@items@</string>
@@ -533,12 +598,12 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%lld item on this Mac could not be read in full, so nothing is deleted there on either side.</string>
+			<string>%lld item on this Mac could not be read in full. Files in it may be missing from this list, and nothing in it is deleted.</string>
 			<key>other</key>
-			<string>%lld items on this Mac could not be read in full, so nothing is deleted there on either side.</string>
+			<string>%lld items on this Mac could not be read in full. Files in them may be missing from this list, and nothing in them is deleted.</string>
 		</dict>
 	</dict>
-	<key>%lld items on the server could not be read in full, so nothing is deleted there on either side.</key>
+	<key>%lld items on the server could not be read in full. Files in them may be missing from this list, and nothing in them is deleted.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
 		<string>%#@items@</string>
@@ -549,9 +614,9 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%lld item on the server could not be read in full, so nothing is deleted there on either side.</string>
+			<string>%lld item on the server could not be read in full. Files in it may be missing from this list, and nothing in it is deleted.</string>
 			<key>other</key>
-			<string>%lld items on the server could not be read in full, so nothing is deleted there on either side.</string>
+			<string>%lld items on the server could not be read in full. Files in them may be missing from this list, and nothing in them is deleted.</string>
 		</dict>
 	</dict>
 	<key>%lld items are left out: links to folders, or not regular files.</key>
