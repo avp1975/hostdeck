@@ -38,6 +38,12 @@ struct BatchRenameRequest: Identifiable {
     let form: BatchRenameForm
 }
 
+/// Opens `SyncSheet` ("Synchronize Folders…").
+struct SyncRequest: Identifiable {
+    let id = UUID()
+    let setup: SyncSetup
+}
+
 /// Opens `GoToFolderSheet` ("Go to Folder…").
 struct GoToFolderRequest: Identifiable {
     let id = UUID()
@@ -66,6 +72,7 @@ enum LocalSheet: Identifiable {
     case folderName(FolderNameRequest)
     case permissions(PermissionsRequest)
     case batchRename(BatchRenameRequest)
+    case sync(SyncRequest)
     case goToFolder(GoToFolderRequest)
     case snippetQuestions(SnippetQuestionsRequest)
     case leftoverEdits(LeftoverEditsRequest)
@@ -76,6 +83,7 @@ enum LocalSheet: Identifiable {
         case .folderName(let request): request.id
         case .permissions(let request): request.id
         case .batchRename(let request): request.id
+        case .sync(let request): request.id
         case .goToFolder(let request): request.id
         case .snippetQuestions(let request): request.id
         case .leftoverEdits(let request): request.id

@@ -1019,6 +1019,7 @@ extension FakeFileSystem {
         let rig = Rig(), otherTab = Rig(other: rig)
         rig.onMac("a", "a")
         let comparison = try await rig.compare()
+        let number = rig.manager.serverNumber
         #expect(rig.manager.canSynchronize(comparison))
         #expect(!otherTab.manager.canSynchronize(comparison))
         // The connection may come back, so files would wait for it.
@@ -1026,10 +1027,34 @@ extension FakeFileSystem {
         #expect(rig.manager.canSynchronize(comparison))
         rig.restore(to: Rig.route)
         #expect(rig.manager.canSynchronize(comparison))
+        #expect(rig.manager.serverNumber == number)
         rig.lose()
         rig.restore(to: Rig.other)
         #expect(!rig.manager.canSynchronize(comparison))
+        #expect(rig.manager.serverNumber != number)
         #expect(rig.manager.canSynchronize(try await rig.compare()))
+    }
+
+    @Test func aRunKeepsItsFoldersUntilItIsOver() async throws {
+        let rig = Rig()
+        rig.onMac("a", "a")
+        let here = SyncFolders(direction: .toServer, mac: fileURL("/other"), server: "/srv/sub")
+        let elsewhere = SyncFolders(direction: .toServer, mac: fileURL("/mac"), server: "/web")
+        let comparison = try await rig.compare()
+        #expect(!rig.manager.isSynchronizing(here, sameServer: true))
+        rig.lose()
+        rig.restore()
+        rig.dropAt("list /srv")
+        let job = rig.start(comparison)
+        #expect(rig.manager.isSynchronizing(here, sameServer: true))
+        #expect(!rig.manager.isSynchronizing(here, sameServer: false))
+        #expect(!rig.manager.isSynchronizing(elsewhere, sameServer: true))
+        await rig.dropped()
+        // It goes on later.
+        #expect(rig.manager.isSynchronizing(here, sameServer: true))
+        rig.restore()
+        #expect(await waitDone(job))
+        #expect(!rig.manager.isSynchronizing(here, sameServer: true))
     }
 
     @Test func theTabGetsAnotherServerWhileComparing() async throws {

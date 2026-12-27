@@ -915,6 +915,7 @@ extension FileTableView {
             menu.addItem(action(String(localized: "Download To…"), key: "d", modifiers: [.command, .shift], enabled: browser.canDownload) {
                 browser.chooseFolderAndDownload()
             })
+            menu.addItem(syncItem())
             menu.addItem(.separator())
             menu.addItem(action(String(localized: "New Folder"), key: "n", modifiers: [.command, .shift], enabled: browser.canOperate) {
                 browser.newFolder()
@@ -939,6 +940,7 @@ extension FileTableView {
             menu.addItem(action(String(localized: "Upload Here…"), key: "u", modifiers: [.command, .shift], enabled: browser.canUpload) {
                 browser.chooseAndUpload()
             })
+            menu.addItem(syncItem())
             menu.addItem(.separator())
             menu.addItem(action(String(localized: "Copy Path"), key: "c", modifiers: [.command, .option], enabled: browser.canCopyPath) {
                 browser.copyPath()
@@ -955,6 +957,12 @@ extension FileTableView {
             hidden.state = browser.session.showHidden ? .on : .off
             menu.addItem(hidden)
             menu.addItem(action(String(localized: "Refresh"), key: "r", enabled: browser.canOperate) { browser.refresh() })
+        }
+
+        /// The folder of the row, or the one shown now.
+        private func syncItem() -> NSMenuItem {
+            let browser = browser
+            return action(String(localized: "Synchronize Folders…"), enabled: browser.canOperate) { browser.synchronizeFolders() }
         }
 
         /// Into the folder shown now, also from a folder's row.

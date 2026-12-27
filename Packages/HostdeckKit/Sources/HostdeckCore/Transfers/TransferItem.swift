@@ -135,8 +135,9 @@ public final class TransferJob: Identifiable {
     public private(set) var doneFiles = 0
     /// Files that were really transferred (not skipped, not failed).
     public private(set) var transferredFiles = 0
-    /// The job makes one folder like another (`TransferManager.synchronize`).
-    public let isSync: Bool
+    /// The job makes one of these folders like the other (`TransferManager.synchronize`).
+    let folders: SyncFolders?
+    public var isSync: Bool { folders != nil }
     /// Files that such a job has deleted at the destination.
     public private(set) var deletedFiles = 0
     /// When the job was created, and when it reached a final state (done, failed, cancelled).
@@ -185,10 +186,10 @@ public final class TransferJob: Identifiable {
 
     @ObservationIgnored private let now: @Sendable () -> Date
 
-    init(direction: TransferDirection, title: String, isSync: Bool = false, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(direction: TransferDirection, title: String, folders: SyncFolders? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.direction = direction
         self.title = title
-        self.isSync = isSync
+        self.folders = folders
         self.now = now
         self.startedAt = now()
     }

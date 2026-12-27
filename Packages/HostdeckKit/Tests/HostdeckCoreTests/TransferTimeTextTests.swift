@@ -10,8 +10,8 @@ struct TransferTimeTextTests {
         return c
     }()
 
-    private func date(_ d: Int, _ h: Int, _ m: Int, month: Int = 11) -> Date {
-        Self.calendar.date(from: DateComponents(year: 2026, month: month, day: d, hour: h, minute: m))!
+    private func date(_ d: Int, _ h: Int, _ m: Int, month: Int = 11, year: Int = 2026) -> Date {
+        Self.calendar.date(from: DateComponents(year: year, month: month, day: d, hour: h, minute: m))!
     }
 
     private func text(_ date: Date) -> String {
@@ -25,6 +25,11 @@ struct TransferTimeTextTests {
     @Test func yesterday() { #expect(text(date(20, 23, 59)) == "Yesterday, 11:59 PM") }
     @Test func older() { #expect(text(date(19, 9, 3)) == "Nov 19, 9:03 AM") }
     @Test func otherMonth() { #expect(text(date(3, 10, 14, month: 10)) == "Oct 3, 10:14 AM") }
+
+    @Test func otherYear() {
+        #expect(text(date(19, 9, 3, year: 2025)) == "Nov 19, 2025, 9:03 AM")
+        #expect(text(date(1, 9, 3, month: 1, year: 2027)) == "Jan 1, 2027, 9:03 AM")
+    }
 
     @Test func verdict() {
         #expect(TransferVerdict(errorCount: 0, transferredFiles: 0) == .done)

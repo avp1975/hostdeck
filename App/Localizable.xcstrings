@@ -6058,6 +6058,266 @@
           }
         }
       }
+    },
+    "Synchronize Folders" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Синхронізація папок"
+          }
+        }
+      }
+    },
+    "Synchronize Folders…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Синхронізувати папки…"
+          }
+        }
+      }
+    },
+    "Direction" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Напрямок"
+          }
+        }
+      }
+    },
+    "Upload to Server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вивантажити на сервер"
+          }
+        }
+      }
+    },
+    "Download to Mac" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Завантажити на Mac"
+          }
+        }
+      }
+    },
+    "This Mac" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цей Mac"
+          }
+        }
+      }
+    },
+    "Not Chosen" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вибрано"
+          }
+        }
+      }
+    },
+    "Choose the folder on this Mac" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виберіть папку на цьому Mac"
+          }
+        }
+      }
+    },
+    "Choose the folder on the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виберіть папку на сервері"
+          }
+        }
+      }
+    },
+    "Folder on the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папка на сервері"
+          }
+        }
+      }
+    },
+    "Delete files that are only on the server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видалити файли, які є лише на сервері"
+          }
+        }
+      }
+    },
+    "Move files that are only on this Mac to the Trash" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перемістити до Смітника файли, які є лише на цьому Mac"
+          }
+        }
+      }
+    },
+    "Files are deleted last, and only if every chosen file was uploaded." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файли видаляються в кінці й лише тоді, коли вивантажено всі вибрані файли."
+          }
+        }
+      }
+    },
+    "Files are moved to the Trash last, and only if every chosen file was downloaded. A folder that still holds a .DS_Store file stays." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файли переміщуються до Смітника в кінці й лише тоді, коли завантажено всі вибрані файли. Папка, у якій ще є файл .DS_Store, залишається."
+          }
+        }
+      }
+    },
+    "Names of files and folders, separated by commas. * stands for any characters, ? for one." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Назви файлів і папок через кому. * замінює будь-які символи, ? - один."
+          }
+        }
+      }
+    },
+    "These folders are being synchronized now. They are compared when that is over." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ці папки зараз синхронізуються. Їх буде порівняно, коли це завершиться."
+          }
+        }
+      }
+    },
+    "Compared folders: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Порівняно папок: %lld"
+          }
+        }
+      }
+    },
+    "Compare Again" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Порівняти знову"
+          }
+        }
+      }
+    },
+    "File" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл"
+          }
+        }
+      }
+    },
+    "Folder" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папка"
+          }
+        }
+      }
+    },
+    "On This Mac" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На цьому Mac"
+          }
+        }
+      }
+    },
+    "On the Server" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На сервері"
+          }
+        }
+      }
+    },
+    "What Happens" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Що буде зроблено"
+          }
+        }
+      }
+    },
+    "Synchronization" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Синхронізація"
+          }
+        }
+      }
+    },
+    "Deleted: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видалено: %lld"
+          }
+        }
+      }
+    },
+    "Moved to the Trash: %lld" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переміщено до Смітника: %lld"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

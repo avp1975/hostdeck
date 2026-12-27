@@ -36,7 +36,15 @@ import SwiftUI
         }
         if !job.isIndeterminate, job.bytesPerSecond > 0 { parts.append(speed(job.bytesPerSecond)) }
         if let name = job.currentName { parts.append(FileBrowserController.displayName(name)) }
+        // All files are over there: now some are deleted.
+        if job.isSync, job.isIndeterminate { parts.append(deleted(job)) }
         return parts.joined(separator: " · ")
+    }
+
+    /// "Deleted: 2", what a synchronization has deleted so far. The Mac keeps such files in the Trash.
+    static func deleted(_ job: TransferJob) -> String {
+        job.direction == .upload ? String(localized: "Deleted: \(job.deletedFiles)")
+            : String(localized: "Moved to the Trash: \(job.deletedFiles)")
     }
 
     /// "Waiting for the connection · 1.9 GB of 3.1 GB"; without the sizes while they are not known.
@@ -46,7 +54,7 @@ import SwiftUI
     }
 }
 
-private extension Color {
+extension Color {
     /// Orange for small text: 4.5:1 or more on any grey from white to #E0E0E0 in the light appearance, where the
     /// system's orange does not reach that, and from black to #505050 in the dark one.
     static let warningText = Color(nsColor: NSColor(name: nil) { appearance in
@@ -76,9 +84,14 @@ private extension TransferDirection {
     }
 }
 
+private extension TransferJob {
+    var symbol: String { isSync ? "arrow.triangle.2.circlepath" : direction.symbol }
+    var label: String { isSync ? String(localized: "Synchronization") : direction.label }
+}
+
 /// One job in the transfer list: direction, title, progress with ✕ while it runs or waits for the
 /// connection, and why a file started over; its outcome ("Done", "Cancelled", the error in red),
-/// then what did not go through ("Not transferred", red)
+/// how many files a synchronization has deleted, then what did not go through ("Not transferred", red)
 /// and what was left out by rule ("Skipped", grey: links to folders, special files). Downloads that did not replace
 /// a file edited meanwhile are listed at any time.
 struct TransferRow: View {
@@ -86,10 +99,10 @@ struct TransferRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: job.direction.symbol)
+            Image(systemName: job.symbol)
                 .font(.title2)
                 .foregroundStyle(.secondary)
-                .accessibilityLabel(job.direction.label)
+                .accessibilityLabel(job.label)
             VStack(alignment: .leading, spacing: 3) {
                 Text(job.title)
                     .lineLimit(1)
@@ -217,6 +230,11 @@ struct TransferRow: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+        }
+        if job.deletedFiles > 0 {
+            Text(TransferFormat.deleted(job))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         let errors = job.errors, skipped = job.skipped
         if !errors.isEmpty {

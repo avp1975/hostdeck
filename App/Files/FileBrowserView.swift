@@ -44,7 +44,7 @@ struct FileBrowserView: View {
             // A good moment to see whether files cut here are still on the pasteboard.
             .onChange(of: session.listingGeneration) { model.clipboard.refresh() }
             .toolbar { toolbar(browser) }
-            .background(DeleteConfirmation(browser: browser, isPending: browser.pendingDelete != nil))
+            .background(DeleteConfirmation(browser: browser))
     }
 
     /// "12 items", "3 of 48 items" while a filter is on, or "2 of 12 selected · 3 MB";

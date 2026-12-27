@@ -526,9 +526,9 @@ final class FileBrowserController {
         Task { [weak self] in
             await job.waitUntilDone()
             for other in model?.manager.sessions ?? [] where other !== session && other.server.sameConnection(as: session.server) {
-                Task { await Self.reload(other, ifShowing: changed) }
+                Task { await Self.reload(other) { changed.contains(ExactText($0)) } }
             }
-            await Self.reload(session, ifShowing: changed)
+            await Self.reload(session) { changed.contains(ExactText($0)) }
             guard let self else { return }
             self.hintIfIncomplete(job)
             // A name being typed keeps its row.
@@ -541,11 +541,11 @@ final class FileBrowserController {
         }
     }
 
-    /// Lists the shown folder again if it is one of `folders`. A load of it already in flight may
+    /// Lists the shown folder again if it `hasChanged`. A load of it already in flight may
     /// predate the change and is superseded; a load of another folder is left alone.
-    private static func reload(_ session: Session, ifShowing folders: Set<ExactText>) async {
+    private static func reload(_ session: Session, if hasChanged: (String) -> Bool) async {
         let shown = ExactText(session.path)
-        guard session.state == .connected, folders.contains(shown),
+        guard session.state == .connected, hasChanged(session.path),
               session.loadingPath.map({ ExactText($0) == shown }) ?? true else { return }
         try? await session.refresh()
     }
@@ -608,6 +608,63 @@ final class FileBrowserController {
             : String(localized: "Choose a folder for \(items.count) items")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         follow(session.transfers.download(items, to: url), refreshing: nil)
+    }
+
+    /// "Synchronize Folders…": the one selected folder, or else the shown one, with a folder on this Mac.
+    func synchronizeFolders() {
+        guard canOperate, let model else { return }
+        let session = session, pairs = model.syncPairs
+        let folder = single.flatMap { $0.opensAsFolder ? $0.path : nil } ?? session.path
+        let setup = SyncSetup(server: folder, serverName: session.server.displayName, actions: .init(
+            place: { [weak model] folders in
+                let tabs = model?.manager.sessions ?? []
+                return .init(
+                    isOpen: tabs.contains { $0 === session }, isConnected: session.state == .connected,
+                    serverNumber: session.transfers.serverNumber, serverHome: session.homePath,
+                    isBusy: folders.map { folders in
+                        tabs.contains { $0.transfers.isSynchronizing(folders, sameServer: $0.server.sameConnection(as: session.server)) }
+                    } ?? false)
+            },
+            compare: { folders, skip, progress async throws(RemoteError) in
+                try await session.transfers.compare(mac: folders.mac, server: folders.server, direction: folders.direction,
+                                                    skip: skip, progress: progress)
+            },
+            canSynchronize: { session.transfers.canSynchronize($0) },
+            storedSpelling: { await session.storedSpelling(of: $0) },
+            remembered: { pairs.pair(serverID: session.server.id, folder: $0) },
+            start: { [weak self] draft, skip in self?.synchronize(draft, skip: skip) }))
+        model.sheet = .sync(SyncRequest(setup: setup))
+    }
+
+    private func synchronize(_ draft: SyncDraft, skip: String) {
+        guard let model else { return }
+        if model.isSaved(session.server) {
+            model.syncPairs.record(serverID: session.server.id, folder: draft.server,
+                                   mac: draft.mac.path(percentEncoded: false), skip: skip)
+        }
+        // At once: a deletion that stops halfway has taken some of them.
+        let deleted = draft.pathsToDelete
+        if !deleted.isEmpty { model.clipboard.itemsDeleted(deleted, on: session.server) }
+        let job = session.transfers.synchronize(draft.comparison, chosen: draft.chosen, mac: draft.mac, server: draft.server) {
+            try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        }
+        followSync(job, SyncFolders(direction: draft.comparison.direction, mac: draft.mac, server: draft.server))
+    }
+
+    /// Waits for the end. If files on the server may have changed, every tab of this server that shows the folder, or
+    /// one in it, lists it again.
+    private func followSync(_ job: TransferJob, _ folders: SyncFolders) {
+        let session = session, model = model
+        Task { [weak self] in
+            await job.waitUntilDone()
+            if folders.direction == .toServer {
+                for other in model?.manager.sessions ?? [] where other !== session && other.server.sameConnection(as: session.server) {
+                    Task { await Self.reload(other, if: folders.holdsOnServer) }
+                }
+                await Self.reload(session, if: folders.holdsOnServer)
+            }
+            self?.hintIfIncomplete(job)
+        }
     }
 
     /// The toolbar has the port forward indicator: the tab has rules, or its list is open.

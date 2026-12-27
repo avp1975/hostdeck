@@ -38,6 +38,8 @@ final class AppModel {
     let recentServers = RecentServers()
     /// The last folders shown for each saved server.
     let recentFolders = RecentFolders()
+    /// What each folder of a saved server was last synchronized with.
+    let syncPairs = SyncPairs()
     let prompts: PromptCenter
     /// FTPS certificates the user chose to trust ("Trust"), per `host:port`.
     let certificates: CertificateTrustStore
@@ -558,7 +560,7 @@ final class AppModel {
     }
 
     /// ⌘W is off while a sheet the user opened (editor, folder name, go to folder, permissions, rename,
-    /// snippet questions) or the delete confirmation is up. A host-key/password prompt does not block
+    /// synchronization, snippet questions) or the delete confirmation is up. A host-key/password prompt does not block
     /// it: closing the tab is how such a prompt is withdrawn.
     var canCloseShown: Bool { sheet == nil && !isConfirmingDelete }
 
@@ -779,6 +781,7 @@ final class AppModel {
             TerminalHeightStore(minimum: Double(TerminalSplitView.minPaneHeight)).forget(id)
             recentServers.forget(id)
             recentFolders.forget(serverID: id)
+            syncPairs.forget(serverID: id)
             snippetStore.forgetServers([id])
             syncAutoReconnect()
         } catch {

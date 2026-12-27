@@ -29,6 +29,10 @@ struct MainSheetContent: View {
             BatchRenameSheet(form: request.form) {
                 if model.sheet?.id == request.id { model.sheet = nil }
             }
+        case .local(.sync(let request)):
+            SyncSheet(setup: request.setup) {
+                if model.sheet?.id == request.id { model.sheet = nil }
+            }
         case .local(.goToFolder(let request)):
             GoToFolderSheet(request: request)
         case .local(.snippetQuestions(let request)):

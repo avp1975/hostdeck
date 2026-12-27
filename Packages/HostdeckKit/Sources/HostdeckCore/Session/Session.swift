@@ -401,6 +401,13 @@ public final class Session: Identifiable {
         try await load(path, .typed)
     }
 
+    /// How the server spells a path that was typed (composed, decomposed); nil when it has nothing like it, or
+    /// does not tell.
+    public func storedSpelling(of path: String) async -> String? {
+        guard state == .connected, let fileSystem else { return nil }
+        return try? await fileSystem.storedSpelling(of: path)
+    }
+
     /// Shows `path` (absolute). Connected: opens it like `open` (errors are thrown). Otherwise
     /// the tab remembers it and the next successful connect opens it, once (also when asked
     /// for while that connect is already loading its start folder); if it cannot be opened

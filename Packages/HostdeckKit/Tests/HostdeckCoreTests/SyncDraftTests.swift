@@ -193,6 +193,17 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         #expect(canRun(link.appending(component: "Sites"), home: home))
     }
 
+    /// Also the folders that may be left empty, and only what is chosen.
+    @Test func pathsThatMayBeDeletedOnTheServer() {
+        let entries = [Row(action: .add), Row(action: .delete), Row(action: .delete, folder: "old"), Row(action: .delete)]
+        var draft = draft(comparison(entries), server: "/var/www/shop/")
+        #expect(draft.pathsToDelete.isEmpty)
+        draft.deletes = true
+        draft.setChosen(3, false)
+        #expect(Set(draft.pathsToDelete) == ["/var/www/shop/f1", "/var/www/shop/old/f2", "/var/www/shop/old"])
+        #expect(HostdeckCoreTests.draft(comparison(entries, .toMac), deletes: true).pathsToDelete.isEmpty)
+    }
+
     // MARK: What the window says
 
     @Test func statusAndButton() {

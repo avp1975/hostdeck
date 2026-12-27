@@ -3,13 +3,38 @@ import HostdeckCore
 import SwiftUI
 
 /// "Delete …?" as a sheet on the window, while `browser.pendingDelete` is set.
+struct DeleteConfirmation: View {
+    let browser: FileBrowserController
+
+    var body: some View {
+        let request = browser.pendingDelete
+        DestructiveConfirmation(
+            question: request.map {
+                .init(title: FileBrowserView.deleteTitle($0.items),
+                      message: String(localized: "The server has no Trash — deleting cannot be undone."),
+                      action: String(localized: "Delete"))
+            },
+            answer: { yes in
+                if yes, let request { browser.confirmDelete(request) } else { browser.cancelDelete() }
+            })
+    }
+}
+
+/// A question whose "yes" destroys something, as a sheet on the window this is in, while there is a `question`.
 ///
 /// An `NSAlert` rather than SwiftUI's `confirmationDialog`/`alert`, because only here can both
-/// keys be made safe: ↩ and Esc are "Cancel", and "Delete" (destructive) has no key at all.
+/// keys be made safe: ↩ and Esc are "Cancel", and "yes" (destructive) has no key at all.
 /// SwiftUI's dialogs give ↩ to nothing or take Esc away from "Cancel" (checked on macOS 15).
-struct DeleteConfirmation: NSViewRepresentable {
-    let browser: FileBrowserController
-    let isPending: Bool
+struct DestructiveConfirmation: NSViewRepresentable {
+    struct Question {
+        var title: String, message: String
+        /// Of the button that says yes.
+        var action: String
+    }
+
+    let question: Question?
+    /// true: yes. It is the one given together with the question on screen.
+    let answer: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -17,8 +42,8 @@ struct DeleteConfirmation: NSViewRepresentable {
 
     func updateNSView(_ view: NSView, context: Context) {
         let coordinator = context.coordinator
-        coordinator.browser = browser
-        if isPending {
+        coordinator.pending = question.map { ($0, answer) }
+        if question != nil {
             // Not during the view update; the window may also still be on its way.
             DispatchQueue.main.async { [weak coordinator, weak view] in
                 guard let view else { return }
@@ -29,25 +54,26 @@ struct DeleteConfirmation: NSViewRepresentable {
         }
     }
 
-    /// The tab went away (closed or switched) with the question open: it counts as "Cancel".
+    /// The view went away (its tab was closed or switched, say) with the question open: it counts as "Cancel".
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
-        if coordinator.dismiss() { coordinator.browser?.cancelDelete() }
+        coordinator.pending = nil
+        coordinator.dismiss()?(false)
     }
 
     @MainActor final class Coordinator: NSObject {
-        weak var browser: FileBrowserController?
-        private var alert: NSAlert?
+        var pending: (question: Question, answer: (Bool) -> Void)?
+        private var shown: (alert: NSAlert, answer: (Bool) -> Void)?
         private weak var cancelButton: NSButton?
 
         func present(on window: NSWindow?) {
-            guard alert == nil, let window, let browser, let request = browser.pendingDelete else { return }
+            guard shown == nil, let window, let (question, answer) = pending else { return }
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = FileBrowserView.deleteTitle(request.items)
-            alert.informativeText = String(localized: "The server has no Trash — deleting cannot be undone.")
+            alert.messageText = question.title
+            alert.informativeText = question.message
             let cancel = alert.addButton(withTitle: String(localized: "Cancel"))
-            let delete = alert.addButton(withTitle: String(localized: "Delete"))
-            delete.hasDestructiveAction = true
+            let action = alert.addButton(withTitle: question.action)
+            action.hasDestructiveAction = true
             // NSAlert has one key per button and gives Esc to none of these titles: a hidden
             // zero-size button carries Esc for "Cancel".
             let escape = NSButton(title: "", target: self, action: #selector(cancelFromEscape))
@@ -57,20 +83,20 @@ struct DeleteConfirmation: NSViewRepresentable {
             escape.frame = .zero
             escape.setAccessibilityElement(false)
             alert.accessoryView = escape
-            self.alert = alert
+            shown = (alert, answer)
             cancelButton = cancel
-            alert.beginSheetModal(for: window) { [weak self, weak browser] response in
-                guard let self, self.alert === alert else { return }
-                self.alert = nil
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self, self.shown?.alert === alert else { return }
+                self.shown = nil
                 if response == .alertSecondButtonReturn {
-                    browser?.confirmDelete(request)
+                    answer(true)
                 } else if response == .alertFirstButtonReturn {
-                    browser?.cancelDelete()
+                    answer(false)
                 }
             }
             // NSAlert re-assigns key equivalents when the sheet is shown, so set them after.
             cancel.keyEquivalent = "\r"
-            delete.keyEquivalent = ""
+            action.keyEquivalent = ""
             // With full keyboard access, Space presses the focused button: start on "Cancel".
             alert.window.initialFirstResponder = cancel
             alert.window.makeFirstResponder(cancel)
@@ -80,13 +106,13 @@ struct DeleteConfirmation: NSViewRepresentable {
             cancelButton?.performClick(nil)
         }
 
-        /// Takes the sheet down without an answer. Returns whether one was up.
+        /// Takes the sheet down without an answer. Returns who waits for one, if it was up.
         @discardableResult
-        func dismiss() -> Bool {
-            guard let alert else { return false }
-            self.alert = nil
-            alert.window.sheetParent?.endSheet(alert.window, returnCode: .abort)
-            return true
+        func dismiss() -> ((Bool) -> Void)? {
+            guard let shown else { return nil }
+            self.shown = nil
+            shown.alert.window.sheetParent?.endSheet(shown.alert.window, returnCode: .abort)
+            return shown.answer
         }
     }
 }

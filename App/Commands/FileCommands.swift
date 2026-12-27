@@ -127,6 +127,8 @@ struct FileCommands: Commands {
             Button("Download To…") { browser?.chooseFolderAndDownload() }
                 .keyboardShortcut(shortcut(.download))
                 .disabled(!(browser?.canDownload ?? false))
+            Button("Synchronize Folders…") { browser?.synchronizeFolders() }
+                .disabled(!(browser?.canOperate ?? false))
         }
 
         CommandGroup(after: .saveItem) {

@@ -139,6 +139,9 @@ final class TransferLink: Sendable {
     /// Of the current connection, or of the last one.
     var number: Int { state.withLock { $0.number } }
 
+    /// The first connection to the server that the tab is, or was last, connected to.
+    var firstOfServer: Int { state.withLock { $0.firstOfServer } }
+
     /// Connection `number` is the current one, and is up.
     func isCurrent(_ number: Int) -> Bool { state.withLock { $0.isUp && $0.number == number } }
 

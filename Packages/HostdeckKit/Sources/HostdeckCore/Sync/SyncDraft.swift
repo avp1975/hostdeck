@@ -160,6 +160,14 @@ public struct SyncDraft: Sendable {
         }
     }
 
+    /// The paths on the server that a run may delete, with the folders that it may leave empty.
+    public var pathsToDelete: [String] {
+        guard isUpload, deletes else { return [] }
+        let deleted = shown.filter { $0.action == .delete && chosen.contains($0.id) }
+        return (deleted.map(\.destination) + SyncRun.foldersAbove(deleted).map(\.destination))
+            .map { $0.reduce(server) { RemotePath.join($0, $1) } }
+    }
+
     private var isUpload: Bool { comparison.direction == .toServer }
 
     // MARK: Whether it can run

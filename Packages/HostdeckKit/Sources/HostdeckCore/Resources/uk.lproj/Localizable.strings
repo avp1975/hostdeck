@@ -243,3 +243,4 @@
 "If a file cannot be uploaded, nothing is deleted." = "Якщо якийсь файл не вдасться вивантажити, нічого не буде видалено.";
 "If a file cannot be downloaded, nothing is moved to the Trash." = "Якщо якийсь файл не вдасться завантажити, до Смітника нічого не буде переміщено.";
 "The server did not say which folder is the home folder, so nothing can be deleted there. Connect again, or turn deleting off." = "Сервер не повідомив, яка папка є домашньою, тому на ньому нічого не можна видаляти. Під’єднайтеся знову або вимкніть видалення.";
+"The comparison was stopped." = "Порівняння зупинено.";

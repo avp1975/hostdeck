@@ -33,6 +33,15 @@ extension TransferManager {
         return origin.tab == id && link.isSameServer(as: origin.connection)
     }
 
+    /// Another number for every server that the tab gets connected to.
+    public var serverNumber: Int { link.firstOfServer }
+
+    /// A synchronization that is not over changes what one of `folders` would read or change, or the other way round.
+    /// `sameServer`: this tab has the server that `folders` are about.
+    public func isSynchronizing(_ folders: SyncFolders, sameServer: Bool) -> Bool {
+        jobs.contains { job in job.isActive && job.folders.map { folders.collide(with: $0, sameServer: sameServer) } == true }
+    }
+
     /// Transfers and deletes the entries of `chosen`; `trash` moves a file of the Mac to the Trash.
     ///
     /// Nothing is asked: what has changed since the comparison is left alone and reported. Files are only deleted once
@@ -44,7 +53,8 @@ extension TransferManager {
         let title = isUpload
             ? loc("Synchronizing “\(mac.lastPathComponent)” to \(server)")
             : loc("Synchronizing “\(RemotePath.lastName(server))” to \((mac.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath)")
-        let job = TransferJob(direction: isUpload ? .upload : .download, title: title, isSync: true)
+        let job = TransferJob(direction: isUpload ? .upload : .download, title: title,
+                              folders: SyncFolders(direction: comparison.direction, mac: mac, server: server))
         let uploadPaths = uploadPaths, place = self.server
         guard let run = SyncRun(comparison, chosen: chosen, mac: mac, server: server, local: local, localPaths: localPaths, link: link,
                                 uploads: uploadPaths.watch(place, except: job.id),
