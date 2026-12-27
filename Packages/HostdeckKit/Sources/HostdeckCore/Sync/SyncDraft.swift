@@ -40,6 +40,8 @@ public struct SyncDraft: Sendable {
     private struct Counts {
         var files = 0, folders = 0, bytes: UInt64 = 0
         var deletions = 0
+        /// Something is deleted from a folder inside the destination.
+        var mayEmptyFolders = false
 
         var sent: Int { files + folders }
     }
@@ -69,12 +71,14 @@ public struct SyncDraft: Sendable {
 
     // MARK: Folders that are not cleared
 
+    // Letter case makes no difference: to most disks of a Mac it does not, and nobody knows what the server thinks of it.
+
     /// The folders on the way to `path`; none for the root and for a folder that is not known.
     private static func names(_ path: String?) -> [String] {
-        RemotePath.names(in: path.flatMap { RemotePath.resolve($0, relativeTo: "/") } ?? "/")
+        RemotePath.names(in: LocalPathRegistry.fold(path.flatMap { RemotePath.resolve($0, relativeTo: "/") } ?? "/"))
     }
 
-    /// Of the folder that a link leads to, and without regard to letter case, as most disks of a Mac take names.
+    /// Of the folder that a link leads to.
     private static func names(_ url: URL) -> [String] {
         RemotePath.names(in: LocalPathRegistry.fold(url.resolvingSymlinksInPath().path(percentEncoded: false)))
     }
@@ -101,6 +105,7 @@ public struct SyncDraft: Sendable {
             chosen.insert(entry.id)
             if entry.action == .delete {
                 counts.deletions += 1
+                if entry.destination.count > 1 { counts.mayEmptyFolders = true }
             } else if entry.isFolder {
                 counts.folders += 1
             } else {
@@ -134,6 +139,7 @@ public struct SyncDraft: Sendable {
     /// The question before something is deleted.
     public var confirmation: (title: String, message: String) {
         let sent = counts.sent, deleted = counts.deletions, areFiles = counts.folders == 0
+        let folders = counts.mayEmptyFolders ? " " + loc("Folders that this leaves empty are deleted, too.") : ""
         if isUpload {
             let title = if sent == 0 {
                 loc("Delete \(deleted) files from the server?")
@@ -142,7 +148,7 @@ public struct SyncDraft: Sendable {
             } else {
                 loc("Upload \(sent) items and delete \(deleted) files from the server?")
             }
-            return (title, loc("The \(deleted) files in \(server) on “\(serverName)” are deleted at once. This cannot be undone."))
+            return (title, loc("The \(deleted) files in \(server) on “\(serverName)” are deleted at once. This cannot be undone.") + folders)
         }
         let title = if sent == 0 {
             loc("Move \(deleted) files to the Trash?")
@@ -151,7 +157,7 @@ public struct SyncDraft: Sendable {
         } else {
             loc("Download \(sent) items and move \(deleted) files to the Trash?")
         }
-        return (title, loc("The \(deleted) files in \(Self.text(mac)) are moved to the Trash. They are not in \(server) on “\(serverName)”."))
+        return (title, loc("The \(deleted) files in \(Self.text(mac)) are moved to the Trash. They are not in \(server) on “\(serverName)”.") + folders)
     }
 
     /// Of the button that answers `confirmation` with yes.

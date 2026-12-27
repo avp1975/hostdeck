@@ -239,3 +239,4 @@
 "No files were found in the folder on the server, so nothing can be moved to the Trash." = "У папці на сервері не знайдено файлів, тому до Смітника нічого не можна перемістити.";
 "Nothing can be deleted in %@: it is the root folder, the home folder or a folder around it. Choose another folder, or turn deleting off." = "У %@ нічого не можна видаляти: це коренева папка, домашня папка або папка, у якій вона міститься. Виберіть іншу папку або вимкніть видалення.";
 "The server gives no exact dates, so only sizes are compared." = "Сервер не надає точних дат, тому порівнюються лише розміри.";
+"Folders that this leaves empty are deleted, too." = "Папки, які після цього спорожніють, теж буде видалено.";

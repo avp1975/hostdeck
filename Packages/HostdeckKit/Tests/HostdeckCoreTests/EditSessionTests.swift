@@ -548,7 +548,7 @@ final class ManualFileWatcher: FileWatcher {
             return
         }
 
-        s.fs.setDelay(.write, path, .milliseconds(300))
+        s.fs.setDelay(.write, path, .seconds(2))  // long enough to be seen on a busy machine
         let upload = Task { await found.upload(old, on: s.fs, replacing: theirs) }
         #expect(await waitUntil { s.fs.openWriters == 1 })
         await edit.resolveConflict(overwrite: true)

@@ -10,6 +10,8 @@ private struct Row {
     var action: SyncAction
     var size: UInt64 = 1000
     var isFolder = false
+    /// The folder it is in, if it is in one.
+    var folder: String?
 }
 
 private func rows(_ action: SyncAction, _ count: Int, size: UInt64 = 1000) -> [Row] {
@@ -25,8 +27,9 @@ private func comparison(_ rows: [Row], _ direction: SyncDirection = .toServer, u
         let mine: SyncFile? = row.isFolder || row.action == .delete ? nil : source
         let theirs: SyncFile? = row.isFolder || row.action == .add ? nil : there
         let isUpload = direction == .toServer
-        return SyncEntry(id: id, relative: ["f\(id)"], isFolder: row.isFolder, mac: isUpload ? mine : theirs,
-                         server: isUpload ? theirs : mine, action: row.action, destination: ["f\(id)"], onMac: nil,
+        let path = [row.folder, "f\(id)"].compactMap(\.self)
+        return SyncEntry(id: id, relative: path, isFolder: row.isFolder, mac: isUpload ? mine : theirs,
+                         server: isUpload ? theirs : mine, action: row.action, destination: path, onMac: nil,
                          listed: nil, behind: nil)
     }
     return FolderComparison(direction: direction, entries: entries, unchanged: unchanged, unreadable: unreadable,
@@ -127,6 +130,7 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         ("/home/user/", "/home/user", false), ("/home/user", "/home/user/", false), ("/home/./user", "/home/user", false),
         ("/home", "/home/user", false), ("/home/user/www", "/home/user", true), ("/home/use", "/home/user", true),
         ("/home/user2", "/home/user", true), ("/var/www", "/home/user", true),
+        ("/Home/USER", "/home/user", false), ("/HOME", "/home/user", false), ("/Home/User/www", "/home/user", true),
         ("/", nil, false), ("/home/user", nil, true), ("/", "/", false), ("/www", "/", true),
     ] as [(String, String?, Bool)])
     func foldersOfTheServerThatAreNotCleared(_ folder: String, _ home: String?, _ canRun: Bool) {
@@ -261,6 +265,21 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
         #expect(draft(comparison(rows(.delete, 1), .toMac), mac: home + "Sites/shop", deletes: true)
             .confirmation.message.hasPrefix("The file in ~/Sites/shop is moved"))
+    }
+
+    /// Only a folder that a file is deleted from can be left empty.
+    @Test(arguments: bothWays) func theQuestionTellsOfEmptyFolders(_ direction: SyncDirection) {
+        let sentence = " Folders that this leaves empty are deleted, too."
+        var inner = Row(action: .delete)
+        inner.folder = "old"
+        var draft = draft(comparison(rows(.delete, 1) + [inner], direction), deletes: true)
+        #expect(draft.confirmation.message.hasSuffix(sentence))
+        draft.setChosen(1, false)
+        #expect(!draft.confirmation.message.contains(sentence))
+        // Something is added in a folder, but nothing is deleted there.
+        inner.action = .add
+        #expect(!HostdeckCoreTests.draft(comparison([inner] + rows(.delete, 1), direction), deletes: true)
+            .confirmation.message.contains(sentence))
     }
 
     @Test func whatHappens() {

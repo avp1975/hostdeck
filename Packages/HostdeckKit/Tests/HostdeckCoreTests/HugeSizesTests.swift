@@ -112,7 +112,8 @@ import Testing
             return nil
         }
         let jobs = files(fs).map { manager.download([$0], to: fileURL("/dl")) }
-        #expect(await waitUntil { jobs.allSatisfy { $0.totalBytes == UInt64(Int64.max) } })
+        // The start of the whole test run alone can hold the main actor for several seconds.
+        #expect(await waitUntil(timeout: .seconds(60)) { jobs.allSatisfy { $0.totalBytes == UInt64(Int64.max) } })
         #expect(manager.overallProgress == 0)
         for job in jobs { job.cancel() }
         for job in jobs { #expect(await waitDone(job)) }

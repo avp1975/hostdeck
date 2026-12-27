@@ -145,10 +145,11 @@ import Testing
 
     @Test func closeWhileConnectingOpensNothing() async throws {
         let factory = FakeConnectionFactory()
-        factory.connectDelay = .seconds(5)
+        // Longer than the start of the whole test run can hold the main actor: `close` has to come first, and ends it.
+        factory.connectDelay = .seconds(60)
         let manager = makeManager(factory)
         let task = Task { await manager.connect(keyServer(), forceNew: false) }
-        #expect(await waitUntil { manager.sessions.count == 1 })
+        #expect(await waitUntil(timeout: .seconds(60)) { manager.sessions.count == 1 })
         await manager.close(manager.sessions[0].id)
         _ = await task.value
         #expect(manager.sessions.isEmpty)
