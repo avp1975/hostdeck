@@ -131,7 +131,7 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         ("/home", "/home/user", false), ("/home/user/www", "/home/user", true), ("/home/use", "/home/user", true),
         ("/home/user2", "/home/user", true), ("/var/www", "/home/user", true),
         ("/Home/USER", "/home/user", false), ("/HOME", "/home/user", false), ("/Home/User/www", "/home/user", true),
-        ("/", nil, false), ("/home/user", nil, true), ("/", "/", false), ("/www", "/", true),
+        ("/", nil, false), ("/", "/", false), ("/www", "/", true),
     ] as [(String, String?, Bool)])
     func foldersOfTheServerThatAreNotCleared(_ folder: String, _ home: String?, _ canRun: Bool) {
         var draft = draft(comparison(rows(.add, 1) + rows(.delete, 1)), server: folder, serverHome: home)
@@ -145,6 +145,24 @@ private func draft(_ comparison: FolderComparison, mac: String = "/mac/shop", se
         // The folder is only read.
         #expect(HostdeckCoreTests.draft(comparison(rows(.add, 1) + rows(.delete, 1), .toMac), server: folder,
                                         serverHome: home, deletes: true).canRun)
+    }
+
+    @Test(arguments: [nil, ""]) func nothingIsDeletedWhileTheHomeFolderIsNotKnown(_ home: String?) {
+        let entries = rows(.add, 1) + rows(.delete, 1)
+        var draft = draft(comparison(entries), serverHome: home)
+        #expect(draft.canRun)
+        draft.deletes = true
+        #expect(!draft.canRun && !draft.needsConfirmation)
+        #expect(draft.statusParts.filter(\.isDeletion).isEmpty)
+        #expect(draft.notices.map(\.id) == [.cannotDelete])
+        #expect(draft.notices.map(\.text) == [
+            "The server did not say which folder is the home folder, so nothing can be deleted there. Connect again, or turn deleting off.",
+        ])
+        draft.serverHome = "/home/user"
+        #expect(draft.canRun && draft.needsConfirmation && draft.notices.isEmpty)
+        draft.serverHome = "/var/www/shop/me"
+        #expect(!draft.canRun)
+        #expect(HostdeckCoreTests.draft(comparison(entries, .toMac), serverHome: home, deletes: true).canRun)
     }
 
     @Test(arguments: [

@@ -29,9 +29,14 @@ public struct SyncDraft: Sendable {
     /// The entries in the list: deletions only while `deletes`.
     public private(set) var shown: [SyncEntry] = []
 
-    private let serverName: String
+    /// The home folder of the account on the server; nil while it is not known.
+    public var serverHome: String? {
+        didSet { if serverHome != oldValue { refusal = refusalNow() } }
+    }
+
+    private let serverName: String, macHome: URL
     /// Why nothing may be deleted at the destination, whatever is chosen.
-    private let refusal: String?
+    private var refusal: String?
     /// What was chosen or taken out by hand.
     private var byHand: [SyncEntry.ID: Bool] = [:]
     /// Counted once per change: the window asks for the texts again and again, and there may be many thousand entries.
@@ -58,18 +63,8 @@ public struct SyncDraft: Sendable {
         self.mac = mac
         self.server = server
         self.serverName = serverName
-        let isUpload = comparison.direction == .toServer
-        if comparison.sourceIsEmpty {
-            refusal = isUpload
-                ? loc("No files were found in the folder on this Mac, so nothing can be deleted from the server.")
-                : loc("No files were found in the folder on the server, so nothing can be moved to the Trash.")
-        } else if isUpload ? Self.names(serverHome).starts(with: Self.names(server))
-                    : Self.isAround(Self.names(macHome), Self.names(mac)) {
-            let folder = isUpload ? server : Self.text(mac)
-            refusal = loc("Nothing can be deleted in \(folder): it is the root folder, the home folder or a folder around it. Choose another folder, or turn deleting off.")
-        } else {
-            refusal = nil
-        }
+        self.serverHome = serverHome
+        self.macHome = macHome
         var count = 0, areFiles = true, blocked = 0
         for entry in comparison.entries {
             if case .blocked = entry.action {
@@ -82,6 +77,7 @@ public struct SyncDraft: Sendable {
         transferable = (count, areFiles)
         lastingNotices = Self.lastingNotices(comparison, blocked: blocked)
         hiddenNames = Self.hiddenNames(comparison)
+        refusal = refusalNow()
         update()
     }
 
@@ -89,9 +85,35 @@ public struct SyncDraft: Sendable {
 
     // Letter case makes no difference: to most disks of a Mac it does not, and nobody knows what the server thinks of it.
 
-    /// The folders on the way to `path`; none for the root and for a folder that is not known.
-    private static func names(_ path: String?) -> [String] {
-        RemotePath.names(in: LocalPathRegistry.fold(path.flatMap { RemotePath.resolve($0, relativeTo: "/") } ?? "/"))
+    private func refusalNow() -> String? {
+        if comparison.sourceIsEmpty {
+            return isUpload
+                ? loc("No files were found in the folder on this Mac, so nothing can be deleted from the server.")
+                : loc("No files were found in the folder on the server, so nothing can be moved to the Trash.")
+        }
+        let isAround: Bool
+        if isUpload {
+            let folder: [String] = Self.names(server)
+            guard let home = Self.names(serverHome) ?? (folder.isEmpty ? [] : nil) else {
+                return loc("The server did not say which folder is the home folder, so nothing can be deleted there. Connect again, or turn deleting off.")
+            }
+            isAround = home.starts(with: folder)
+        } else {
+            isAround = Self.isAround(Self.names(macHome), Self.names(mac))
+        }
+        guard isAround else { return nil }
+        let folder = isUpload ? server : Self.text(mac)
+        return loc("Nothing can be deleted in \(folder): it is the root folder, the home folder or a folder around it. Choose another folder, or turn deleting off.")
+    }
+
+    /// The folders on the way to `path`; none for the root.
+    private static func names(_ path: String) -> [String] {
+        RemotePath.names(in: LocalPathRegistry.fold(RemotePath.resolve(path, relativeTo: "/") ?? "/"))
+    }
+
+    /// nil when the path is not known.
+    private static func names(_ path: String?) -> [String]? {
+        path.flatMap { RemotePath.resolve($0, relativeTo: "/") }.map { names($0) as [String] }
     }
 
     /// Whether the folder is the home folder of the Mac or contains it. The home folder has a second path, through the

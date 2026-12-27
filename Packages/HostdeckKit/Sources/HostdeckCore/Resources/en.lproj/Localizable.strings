@@ -242,3 +242,4 @@
 "Folders that this leaves empty are deleted, too." = "Folders that this leaves empty are deleted, too.";
 "If a file cannot be uploaded, nothing is deleted." = "If a file cannot be uploaded, nothing is deleted.";
 "If a file cannot be downloaded, nothing is moved to the Trash." = "If a file cannot be downloaded, nothing is moved to the Trash.";
+"The server did not say which folder is the home folder, so nothing can be deleted there. Connect again, or turn deleting off." = "The server did not say which folder is the home folder, so nothing can be deleted there. Connect again, or turn deleting off.";

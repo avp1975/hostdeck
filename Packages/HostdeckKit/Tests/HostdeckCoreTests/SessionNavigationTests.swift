@@ -136,6 +136,39 @@ import Testing
         fs.setError(.home, "", .other("no answer"))
         await session.reconnect()
         #expect(session.state == .connected && session.path == "/home/tester")
+        // The same server: what it told before still holds.
+        #expect(session.homePath == "/home/other")
+
+        factory.connections[2].simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        manager.jumpServers = { _ in [keyServer("gate")] }
+        await session.reconnect()
+        #expect(session.state == .connected && session.path == "/home/tester")
+        #expect(session.homePath == nil)
+    }
+
+    /// An attempt can get as far as the home folder of another server and fail then.
+    @Test func theHomeFolderOfAnotherServerIsNotKept() async throws {
+        let factory = FakeConnectionFactory()
+        let fs = factory.fileSystem
+        let manager = makeManager(factory)
+        await manager.connect(keyServer(), forceNew: false)
+        let session = try #require(manager.sessions.first)
+
+        factory.connections[0].simulateDisconnect()
+        #expect(await waitUntil { session.state == .disconnected })
+        manager.jumpServers = { _ in [keyServer("gate")] }
+        fs.homePath = "/home/other"
+        fs.setError(.list, "/home/tester", .other("no list"))
+        fs.setError(.list, "/home/other", .other("no list"))
+        await session.reconnect()
+        #expect(session.state != .connected)
+
+        manager.jumpServers = { _ in [] }
+        fs.setError(.list, "/home/tester", nil)
+        fs.setError(.home, "", .other("no answer"))
+        await session.reconnect()
+        #expect(session.state == .connected)
         #expect(session.homePath == nil)
     }
 
