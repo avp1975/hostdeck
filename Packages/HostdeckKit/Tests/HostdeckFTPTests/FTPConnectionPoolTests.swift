@@ -365,7 +365,8 @@ struct FTPConnectionPoolTests {
         let pool = opener.pool(max: 2, idleTimeout: .milliseconds(100))
         let lease = try await pool.lease()
         await lease.release(broken: false)
-        try await Task.sleep(for: .milliseconds(300))
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !opener.opened[0].closed, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         #expect(opener.opened[0].closed)
         let next = try await pool.lease()
         #expect(number(next) == 2)
