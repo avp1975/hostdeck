@@ -88,6 +88,8 @@ struct DestructiveConfirmation: NSViewRepresentable {
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self, self.shown?.alert === alert else { return }
                 self.shown = nil
+                // It is answered: a `present` that is still on its way must not ask it again. The answer may bring another one.
+                self.pending = nil
                 if response == .alertSecondButtonReturn {
                     answer(true)
                 } else if response == .alertFirstButtonReturn {
