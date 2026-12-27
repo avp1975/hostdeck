@@ -9,8 +9,9 @@ func makeTransfers(_ fs: FakeFileSystem, _ local: InMemoryLocalFileSystem, paral
     TransferManager(fileSystem: { fs }, local: local, maxParallelFiles: parallel, localPaths: paths)
 }
 
+/// The start of the whole test run alone can hold the main actor for several seconds.
 @MainActor
-func waitDone(_ job: TransferJob, timeout: Duration = .seconds(10)) async -> Bool {
+func waitDone(_ job: TransferJob, timeout: Duration = .seconds(60)) async -> Bool {
     await waitUntil(timeout: timeout) { !job.isActive }
 }
 
