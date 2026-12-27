@@ -211,3 +211,4 @@
 "It may still be in the other folder, so it was not deleted." = "It may still be in the other folder, so it was not deleted.";
 "Synchronizing “%@” to %@" = "Synchronizing “%@” to %@";
 "The file was not transferred. Compare the folders again." = "The file was not transferred. Compare the folders again.";
+"Not saved: the server gave a name that a file on this Mac cannot have" = "Not saved: the server gave a name that a file on this Mac cannot have";

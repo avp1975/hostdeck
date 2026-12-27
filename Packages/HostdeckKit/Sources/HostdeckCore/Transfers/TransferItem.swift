@@ -404,7 +404,7 @@ final class TransferProgress: Sendable {
 
     /// Fewer when a file goes on from an earlier position.
     func add(_ bytes: Int) {
-        state.withLock { $0.doneBytes += Int64(bytes) }
+        state.withLock { $0.doneBytes = $0.doneBytes.addingSaturated(Int64(bytes)) }
     }
 
     func setIndeterminate(_ value: Bool) {
@@ -421,7 +421,7 @@ final class TransferProgress: Sendable {
 
     /// The file turned out to have a different size than planned.
     func adjustTotal(_ delta: Int64) {
-        state.withLock { $0.totalBytes += delta }
+        state.withLock { $0.totalBytes = $0.totalBytes.addingSaturated(delta) }
     }
 
     func fileStarted(_ name: String) -> Int {
@@ -433,12 +433,12 @@ final class TransferProgress: Sendable {
     }
 
     /// The file is over (whatever the outcome): the total keeps only what was transferred,
-    /// so `doneBytes == totalBytes` once every file is over.
+    /// so `doneBytes == totalBytes` once every file is over (unless the sizes did not fit in a number).
     func fileEnded(_ id: Int, planned: Int64, transferred: Int64) {
         state.withLock { s in
             s.active.removeAll { $0.id == id }
             s.doneFiles += 1
-            s.totalBytes += transferred - planned
+            s.totalBytes = s.totalBytes.addingSaturated(transferred - planned)
         }
     }
 
@@ -455,7 +455,7 @@ final class TransferProgress: Sendable {
     func skipFile(planned: Int64) {
         state.withLock { s in
             s.doneFiles += 1
-            s.totalBytes -= planned
+            s.totalBytes = s.totalBytes.addingSaturated(-planned)
         }
     }
 }

@@ -211,3 +211,4 @@
 "It may still be in the other folder, so it was not deleted." = "Можливо, це ще є в іншій папці, тому не видалено.";
 "Synchronizing “%@” to %@" = "Синхронізація «%@» до %@";
 "The file was not transferred. Compare the folders again." = "Файл не передано. Порівняйте папки ще раз.";
+"Not saved: the server gave a name that a file on this Mac cannot have" = "Не збережено: сервер надав назву, яку файл на цьому Mac мати не може";

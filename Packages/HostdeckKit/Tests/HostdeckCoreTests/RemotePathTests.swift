@@ -107,4 +107,10 @@ struct RemotePathTests {
         #expect(RemotePath.resolve("~bob", relativeTo: "/a", home: "/home/u") == "/a/~bob")
         #expect(RemotePath.resolve("x/~", relativeTo: "/a", home: "/home/u") == "/a/x/~")
     }
+
+    @Test(arguments: ["", ".", "..", "/", "a/b", "../a", "/a", "a/", "a\0b", "\0", "/\u{301}"])
+    func pathsAreNoEntryNames(name: String) { #expect(!RemotePath.isEntryName(name)) }
+
+    @Test(arguments: ["a", "..a", "...", ".a", "a\\b", "a:b", "a\nb", " ", "a -> b", ".\u{301}", "%2F", "~"])
+    func oddNamesAreEntryNames(name: String) { #expect(RemotePath.isEntryName(name)) }
 }

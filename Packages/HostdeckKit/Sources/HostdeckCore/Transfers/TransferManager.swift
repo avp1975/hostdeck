@@ -111,8 +111,8 @@ public final class TransferManager {
     public var overallProgress: Double? {
         let active = jobs.filter { $0.isActive && !$0.direction.isPaste }
         guard !active.isEmpty else { return nil }
-        let total = active.reduce(UInt64(0)) { $0 + $1.totalBytes }
-        let done = active.reduce(UInt64(0)) { $0 + $1.doneBytes }
+        let total = active.reduce(UInt64(0)) { $0.addingSaturated($1.totalBytes) }
+        let done = active.reduce(UInt64(0)) { $0.addingSaturated($1.doneBytes) }
         guard total > 0 else { return 0 }
         return min(1, Double(done) / Double(total))
     }

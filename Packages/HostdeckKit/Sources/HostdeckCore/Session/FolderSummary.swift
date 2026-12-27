@@ -24,7 +24,7 @@ public struct FolderSummary: Equatable, Sendable {
         var bytes: UInt64? = selected.isEmpty ? nil : 0
         for item in selected {
             guard case .file = item.kind, let size = item.size, let sum = bytes else { bytes = nil; break }
-            bytes = sum.addingReportingOverflow(size).partialValue
+            bytes = sum.addingSaturated(size)
         }
         totalSize = bytes
     }

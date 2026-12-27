@@ -16,7 +16,7 @@ import SwiftUI
     }
 
     static func speed(_ bytesPerSecond: Double) -> String {
-        String(localized: "\(bytes(UInt64(max(0, bytesPerSecond))))/s")
+        String(localized: "\(bytes(UInt64(min(max(0, bytesPerSecond), Double(Int64.max)))))/s")
     }
 
     /// "3:42 PM", "Yesterday, 3:42 PM", "Nov 21, 3:42 PM".
