@@ -107,6 +107,11 @@ public final class SyncSetup {
     /// What comes of a comparison with an earlier number is not wanted any more.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var hasBegun = false
+    /// The person chose the folder on the Mac: it is not what was used before.
+    @ObservationIgnored private var isMacChosen = false
+    @ObservationIgnored private var isSkipTyped = false
+    /// The folder of the server whose remembered names are in `skip`, but for those that were taken out since.
+    @ObservationIgnored private var skipIsFrom: [ExactText]?
     @ObservationIgnored private var comparing: Task<Void, Never>?
     @ObservationIgnored private var waiting: Task<Void, Never>?
 
@@ -174,6 +179,8 @@ public final class SyncSetup {
     public func choose(mac: URL) {
         guard canChange else { return }
         self.mac = mac
+        isMacChosen = true
+        recallSkip()
         compare()
     }
 
@@ -190,17 +197,31 @@ public final class SyncSetup {
         RemotePath.resolve(typed, relativeTo: server, home: place.serverHome)
     }
 
-    /// What was used with this folder of the server before, unless a folder on the Mac is chosen already.
+    /// What was used with this folder of the server before. A folder on the Mac that the person chose stays, and so does
+    /// what they typed.
     private func recall() {
-        guard mac == nil, let pair = actions.remembered(server) else { return }
-        mac = URL(filePath: pair.mac, directoryHint: .isDirectory)
-        skip = pair.skip
+        guard !isMacChosen else { return recallSkip() }
+        mac = actions.remembered(server).map { URL(filePath: $0.mac, directoryHint: .isDirectory) }
+        if mac == nil, !isSkipTyped { skip = SkipRules.standard }
+        recallSkip()
+    }
+
+    /// What was skipped when these two folders were used together. These names keep files from being deleted, so
+    /// text that was typed gets those it does not have. That is done once: they may be taken out again.
+    private func recallSkip() {
+        let folder = RemotePath.names(in: server).map(ExactText.init)
+        if skipIsFrom != folder { skipIsFrom = nil }
+        guard skipIsFrom == nil, let mac, let pair = actions.remembered(server),
+              RemotePath.names(in: pair.mac) == RemotePath.names(in: mac.path(percentEncoded: false)) else { return }
+        skip = isSkipTyped ? SkipRules.text(skip, adding: pair.skip) : pair.skip
+        skipIsFrom = folder
     }
 
     /// Compares after a pause, so that not every letter does.
     public func type(skip: String) {
         guard canChange, skip != self.skip else { return }
         self.skip = skip
+        isSkipTyped = true
         guard phase != .noFolder, phase != .busy else { return }
         isOutdated = true
         comparing?.cancel()
@@ -279,6 +300,8 @@ public final class SyncSetup {
         case .failure(.notFound):
             if let spelling, ExactText(spelling) != ExactText(folders.server) {
                 server = spelling
+                // Under this name it may be known from before.
+                if actions.remembered(spelling) != nil { recall() }
                 return compare()
             }
             fail(RemoteError.notFound(path: folders.server).userMessage)

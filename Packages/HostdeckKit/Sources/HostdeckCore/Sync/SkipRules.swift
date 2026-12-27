@@ -11,10 +11,18 @@ public struct SkipRules: Equatable, Sendable {
     private let masks: [[Character]]
 
     public init(_ text: String) {
-        masks = text.split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .map(Self.characters)
+        masks = Self.names(in: text).map(Self.characters)
+    }
+
+    private static func names(in text: String) -> [String] {
+        text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    /// `text` as it is, and at its end the names of `other` that it does not have.
+    static func text(_ text: String, adding other: String) -> String {
+        var known = Set(names(in: text).map(characters))
+        let missing = names(in: other).filter { known.insert(characters($0)).inserted }
+        return missing.isEmpty ? text : (names(in: text) + missing).joined(separator: ", ")
     }
 
     public func skips(_ name: String) -> Bool {

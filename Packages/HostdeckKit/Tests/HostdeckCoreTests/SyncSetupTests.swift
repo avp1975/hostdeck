@@ -38,7 +38,10 @@ import Testing
             },
             canSynchronize: { [self] _ in mayRun },
             storedSpelling: { [self] _ in spelling },
-            remembered: { [self] in pairs[$0] },
+            remembered: { [self] folder in
+                let names = RemotePath.names(in: folder).map(ExactText.init)
+                return pairs.first { RemotePath.names(in: $0.key).map(ExactText.init) == names }?.value
+            },
             start: { [self] draft, skip in
                 started.append((draft.chosen, draft.deletes, draft.mac.path(percentEncoded: false), draft.server, skip))
             },
@@ -110,18 +113,112 @@ import Testing
         #expect(Stand().setup.skip == ".git")
         // Nothing is skipped: that was somebody's wish.
         #expect(Stand(pair: ("/mac/shop", "")).setup.skip == "")
-        let stand = Stand(pair: nil) { $0.pairs["/srv/blog"] = ("/mac/blog", "*.log") }, setup = stand.setup!
-        setup.choose(server: "/srv/blog")
-        #expect(setup.mac?.path(percentEncoded: false) == "/mac/blog/" && setup.skip == "*.log")
-        // A folder that was chosen stays.
-        stand.pairs["/srv/shop"] = ("/mac/shop", "")
-        setup.choose(server: "/srv/shop")
-        #expect(setup.mac?.lastPathComponent == "blog" && setup.skip == "*.log")
     }
+
+    // MARK: What was used before
+
+    private static let blog = (mac: "/mac/blog", skip: ".git, uploads")
+
+    @Test func anotherServerFolderIsLikeOpeningTheWindowOnIt() async throws {
+        let stand = Stand { $0.pairs["/srv/blog"] = Self.blog }, setup = stand.setup!
+        try await stand.compared()
+        setup.setDeletes(true)
+        setup.choose(server: "/srv/blog")
+        let call = try await stand.call(2)
+        #expect(call.folders.mac.lastPathComponent == "blog" && call.skip == SkipRules(".git, uploads"))
+        try await stand.compared(2)
+        #expect(setup.draft?.deletes == false)
+        setup.run()
+        #expect(stand.started.map(\.skip) == [".git, uploads"] && stand.started.map(\.mac) == ["/mac/blog/"])
+    }
+
+    @Test func nothingRememberedForAnotherServerFolder() async throws {
+        let stand = Stand(), setup = stand.setup!
+        try await stand.compared()
+        setup.choose(server: "/srv/new")
+        #expect(setup.mac == nil && setup.skip == SkipRules.standard)
+        #expect(setup.phase == .noFolder && setup.draft == nil && !setup.canRun)
+    }
+
+    @Test func aMacFolderChosenByHandStays() async throws {
+        let stand = Stand(pair: ("/mac/shop", "a")) { $0.pairs["/srv/blog"] = Self.blog }, setup = stand.setup!
+        setup.choose(mac: URL(filePath: "/mac/mine"))
+        setup.choose(server: "/srv/blog")
+        #expect(setup.mac?.lastPathComponent == "mine" && setup.skip == "a")
+        // The one that is remembered with the new folder: what was skipped there counts.
+        setup.choose(server: "/srv/shop")
+        setup.choose(mac: URL(filePath: "/mac/blog", directoryHint: .notDirectory))
+        #expect(setup.skip == "a")
+        setup.choose(server: "/srv/blog")
+        #expect(setup.mac?.lastPathComponent == "blog" && setup.skip == ".git, uploads")
+    }
+
+    @Test(arguments: [("/mac/blog", "/mac/blog/"), ("/mac/blog/", "/mac/blog")])
+    func theRememberedMacFolderBringsItsSkipText(_ remembered: String, _ chosen: String) async throws {
+        let stand = Stand(pair: nil), setup = stand.setup!
+        stand.pairs["/srv/shop"] = (remembered, ".git, uploads")
+        let hint: URL.DirectoryHint = chosen.hasSuffix("/") ? .isDirectory : .notDirectory
+        setup.choose(mac: URL(filePath: chosen, directoryHint: hint))
+        #expect(setup.skip == ".git, uploads")
+        #expect(try await stand.call(1).skip == SkipRules(".git, uploads"))
+    }
+
+    @Test func typedSkipTextIsNeverLost() async throws {
+        let stand = Stand {
+            $0.pairs["/srv/blog"] = (mac: "/mac/blog", skip: ".GIT, uploads, *.log")
+        }, setup = stand.setup!
+        setup.type(skip: ".git, *.tmp,")
+        setup.choose(server: "/srv/new")
+        #expect(setup.skip == ".git, *.tmp," && setup.mac == nil)
+        setup.choose(server: "/srv/blog")
+        #expect(setup.skip == ".git, *.tmp, uploads, *.log")
+        // Taken out after it was put there: that is a wish.
+        setup.type(skip: "*.tmp, *.log")
+        setup.choose(server: "/srv/blog/")
+        setup.choose(mac: URL(filePath: "/mac/other"))
+        setup.choose(mac: URL(filePath: "/mac/blog"))
+        #expect(setup.skip == "*.tmp, *.log")
+        // Back from another folder it is protected again.
+        setup.choose(server: "/srv/new")
+        setup.choose(server: "/srv/blog")
+        #expect(setup.skip == "*.tmp, *.log, .GIT, uploads")
+    }
+
+    @Test func typedSkipTextThatIsEmptyGetsTheRememberedNames() async throws {
+        let stand = Stand { $0.pairs["/srv/blog"] = Self.blog }, setup = stand.setup!
+        setup.type(skip: " ")
+        setup.choose(server: "/srv/blog")
+        #expect(setup.skip == ".git, uploads")
+    }
+
+    @Test func anotherMacFolderKeepsTheSkipText() async throws {
+        let stand = Stand(), setup = stand.setup!
+        setup.choose(mac: URL(filePath: "/mac/other"))
+        #expect(setup.skip == ".git")
+        setup.type(skip: "a")
+        setup.choose(mac: URL(filePath: "/mac/third"))
+        #expect(setup.skip == "a")
+    }
+
+    /// The remembered folder has the spelling of the server.
+    @Test func whatIsRememberedIsFoundInTheSpellingOfTheServer() async throws {
+        let typed = "/srv/caf\u{E9}", stored = "/srv/caf\u{65}\u{301}"
+        let stand = Stand { $0.pairs[stored] = Self.blog }, setup = stand.setup!
+        setup.choose(server: typed)
+        #expect(setup.phase == .noFolder)
+        stand.spelling = stored
+        setup.choose(mac: URL(filePath: "/mac/blog"))
+        #expect(setup.skip == SkipRules.standard)
+        try await stand.call(2).answer.resolve(.failure(.notFound(path: typed)))
+        #expect(try await stand.call(3).skip == SkipRules(".git, uploads"))
+        #expect(setup.skip == ".git, uploads" && setup.mac?.lastPathComponent == "blog")
+    }
+
+    // MARK: Comparing again
 
     @Test(arguments: ["direction", "mac", "server"])
     func anotherFolderOrDirectionComparesAgain(_ change: String) async throws {
-        let stand = Stand(), setup = stand.setup!
+        let stand = Stand { $0.pairs["/srv/other"] = ("/mac/shop", ".git") }, setup = stand.setup!
         try await stand.compared()
         setup.setDeletes(true)
         #expect(setup.draft?.deletes == true && setup.lines.count == 5)
@@ -153,7 +250,7 @@ import Testing
     }
 
     @Test func aLateComparisonIsThrownAway() async throws {
-        let stand = Stand(), setup = stand.setup!
+        let stand = Stand { $0.pairs["/srv/other"] = ("/mac/shop", ".git") }, setup = stand.setup!
         let first = try await stand.call(1)
         setup.choose(server: "/srv/other")
         let second = try await stand.call(2)
@@ -248,7 +345,7 @@ import Testing
     }
 
     @Test func aFolderInAnotherSpellingIsFound() async throws {
-        let stand = Stand(), setup = stand.setup!
+        let stand = Stand { $0.pairs["/srv/caf\u{E9}"] = ("/mac/shop", ".git") }, setup = stand.setup!
         try await stand.compared()
         stand.spelling = "/srv/caf\u{65}\u{301}"
         setup.choose(server: "/srv/caf\u{E9}")
