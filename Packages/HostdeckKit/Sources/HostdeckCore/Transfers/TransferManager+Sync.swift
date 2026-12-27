@@ -26,6 +26,13 @@ extension TransferManager {
         return comparison
     }
 
+    /// false when `comparison` was made in another tab, or with the server this one was connected to before: then
+    /// `synchronize` would change nothing. While the connection is only lost, it is still true.
+    public func canSynchronize(_ comparison: FolderComparison) -> Bool {
+        guard let origin = comparison.origin else { return false }
+        return origin.tab == id && link.isSameServer(as: origin.connection)
+    }
+
     /// Transfers and deletes the entries of `chosen`; `trash` moves a file of the Mac to the Trash.
     ///
     /// Nothing is asked: what has changed since the comparison is left alone and reported. Files are only deleted once
@@ -45,8 +52,7 @@ extension TransferManager {
             start(job) { .failed(SyncRun.changedMessage) }
             return job
         }
-        // Compared in another tab, or with the server this one was connected to before.
-        guard let origin = comparison.origin, origin.tab == id, link.isSameServer(as: origin.connection) else {
+        guard canSynchronize(comparison) else {
             start(job) { .connectionLost }
             return job
         }

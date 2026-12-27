@@ -49,6 +49,10 @@ public struct FolderComparison: Sendable {
     public let unchanged: Int
     /// What could not be read, or not in full. Nothing in it is ever deleted.
     public let unreadable: [(side: SyncSide, name: String, message: String)]
+    /// The message of a folder in `unreadable` that was read, but may have more names that begin with a dot.
+    static var hiddenNamesMessage: String {
+        loc("The server may hide files whose names begin with a dot, so they are not deleted here.")
+    }
     /// What the source has, but is never sent: links to folders, and what is not a file. Something of the same name at
     /// the destination stays as it is.
     public let leftOut: [(name: String, message: String)]
@@ -121,7 +125,7 @@ public struct FolderComparison: Sendable {
         comparer.compare(source: 0, destination: 0, relative: [], at: [], deletes: .yes)
         let kept = comparer.keptDotNames.map {
             (name: source.title(source.folders[$0].relative),
-             message: loc("The server may hide files whose names begin with a dot, so they are not deleted here."))
+             message: hiddenNamesMessage)
         }
         let sourceSide = direction == .toServer ? SyncSide.mac : .server
         return FolderComparison(

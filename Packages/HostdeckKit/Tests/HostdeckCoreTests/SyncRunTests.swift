@@ -1014,6 +1014,24 @@ extension FakeFileSystem {
         #expect(rig.text(direction, "a") == "old")
     }
 
+    /// Whether a window may keep what it shows of a comparison.
+    @Test func aComparisonIsOfOneTabAndServer() async throws {
+        let rig = Rig(), otherTab = Rig(other: rig)
+        rig.onMac("a", "a")
+        let comparison = try await rig.compare()
+        #expect(rig.manager.canSynchronize(comparison))
+        #expect(!otherTab.manager.canSynchronize(comparison))
+        // The connection may come back, so files would wait for it.
+        rig.lose()
+        #expect(rig.manager.canSynchronize(comparison))
+        rig.restore(to: Rig.route)
+        #expect(rig.manager.canSynchronize(comparison))
+        rig.lose()
+        rig.restore(to: Rig.other)
+        #expect(!rig.manager.canSynchronize(comparison))
+        #expect(rig.manager.canSynchronize(try await rig.compare()))
+    }
+
     @Test func theTabGetsAnotherServerWhileComparing() async throws {
         let rig = Rig()
         rig.onMac("a", "a")

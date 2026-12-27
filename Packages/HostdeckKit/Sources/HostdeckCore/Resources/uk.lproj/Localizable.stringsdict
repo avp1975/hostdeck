@@ -257,5 +257,490 @@
 			<string>Ще %lld об’єкта зберігають старі назви.</string>
 		</dict>
 	</dict>
+	<key>%lld files</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@files@</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+	</dict>
+	<key>%lld of %lld files</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld з %2$#@files@</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файлу</string>
+			<key>few</key>
+			<string>%lld файлів</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+	</dict>
+	<key>Upload %lld Files</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@files@</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Вивантажити %lld файл</string>
+			<key>few</key>
+			<string>Вивантажити %lld файли</string>
+			<key>many</key>
+			<string>Вивантажити %lld файлів</string>
+			<key>other</key>
+			<string>Вивантажити %lld файлу</string>
+		</dict>
+	</dict>
+	<key>Upload %lld Items</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Вивантажити %lld елемент</string>
+			<key>few</key>
+			<string>Вивантажити %lld елементи</string>
+			<key>many</key>
+			<string>Вивантажити %lld елементів</string>
+			<key>other</key>
+			<string>Вивантажити %lld елемента</string>
+		</dict>
+	</dict>
+	<key>Download %lld Files</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@files@</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Завантажити %lld файл</string>
+			<key>few</key>
+			<string>Завантажити %lld файли</string>
+			<key>many</key>
+			<string>Завантажити %lld файлів</string>
+			<key>other</key>
+			<string>Завантажити %lld файлу</string>
+		</dict>
+	</dict>
+	<key>Download %lld Items</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Завантажити %lld елемент</string>
+			<key>few</key>
+			<string>Завантажити %lld елементи</string>
+			<key>many</key>
+			<string>Завантажити %lld елементів</string>
+			<key>other</key>
+			<string>Завантажити %lld елемента</string>
+		</dict>
+	</dict>
+	<key>Delete %lld files from the server?</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@files@</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Видалити %lld файл із сервера?</string>
+			<key>few</key>
+			<string>Видалити %lld файли із сервера?</string>
+			<key>many</key>
+			<string>Видалити %lld файлів із сервера?</string>
+			<key>other</key>
+			<string>Видалити %lld файлу із сервера?</string>
+		</dict>
+	</dict>
+	<key>Move %lld files to the Trash?</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@files@</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Перемістити %lld файл до Смітника?</string>
+			<key>few</key>
+			<string>Перемістити %lld файли до Смітника?</string>
+			<key>many</key>
+			<string>Перемістити %lld файлів до Смітника?</string>
+			<key>other</key>
+			<string>Перемістити %lld файлу до Смітника?</string>
+		</dict>
+	</dict>
+	<key>Upload %lld files and delete %lld files from the server?</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Вивантажити %1$#@sent@ і видалити %2$#@deleted@ із сервера?</string>
+		<key>sent</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+		<key>deleted</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+	</dict>
+	<key>Download %lld files and move %lld files to the Trash?</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Завантажити %1$#@sent@ і перемістити %2$#@deleted@ до Смітника?</string>
+		<key>sent</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+		<key>deleted</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+	</dict>
+	<key>Upload %lld items and delete %lld files from the server?</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Вивантажити %1$#@sent@ і видалити %2$#@deleted@ із сервера?</string>
+		<key>sent</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld елемент</string>
+			<key>few</key>
+			<string>%lld елементи</string>
+			<key>many</key>
+			<string>%lld елементів</string>
+			<key>other</key>
+			<string>%lld елемента</string>
+		</dict>
+		<key>deleted</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+	</dict>
+	<key>Download %lld items and move %lld files to the Trash?</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Завантажити %1$#@sent@ і перемістити %2$#@deleted@ до Смітника?</string>
+		<key>sent</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld елемент</string>
+			<key>few</key>
+			<string>%lld елементи</string>
+			<key>many</key>
+			<string>%lld елементів</string>
+			<key>other</key>
+			<string>%lld елемента</string>
+		</dict>
+		<key>deleted</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+	</dict>
+	<key>The %lld files in %@ on “%@” are deleted at once. This cannot be undone.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$#@files@ у %2$@ на «%3$@» %1$#@are@ одразу. Це не можна скасувати.</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+		<key>are</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>видаляється</string>
+			<key>few</key>
+			<string>видаляються</string>
+			<key>many</key>
+			<string>видаляються</string>
+			<key>other</key>
+			<string>видаляються</string>
+		</dict>
+	</dict>
+	<key>The %lld files in %@ are moved to the Trash. They are not in %@ on “%@”.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$#@files@ у %2$@ %1$#@are@ до Смітника. У %3$@ на «%4$@» %1$#@they@ немає.</string>
+		<key>files</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld файл</string>
+			<key>few</key>
+			<string>%lld файли</string>
+			<key>many</key>
+			<string>%lld файлів</string>
+			<key>other</key>
+			<string>%lld файлу</string>
+		</dict>
+		<key>are</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>переміщується</string>
+			<key>few</key>
+			<string>переміщуються</string>
+			<key>many</key>
+			<string>переміщуються</string>
+			<key>other</key>
+			<string>переміщуються</string>
+		</dict>
+		<key>they</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>його</string>
+			<key>few</key>
+			<string>їх</string>
+			<key>many</key>
+			<string>їх</string>
+			<key>other</key>
+			<string>їх</string>
+		</dict>
+	</dict>
+	<key>%lld folders on the server may hide files whose names begin with a dot, so such files are not moved to the Trash.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@folders@</string>
+		<key>folders</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld папка на сервері може приховувати файли, назви яких починаються з крапки, тому такі файли не переміщуються до Смітника.</string>
+			<key>few</key>
+			<string>%lld папки на сервері можуть приховувати файли, назви яких починаються з крапки, тому такі файли не переміщуються до Смітника.</string>
+			<key>many</key>
+			<string>%lld папок на сервері можуть приховувати файли, назви яких починаються з крапки, тому такі файли не переміщуються до Смітника.</string>
+			<key>other</key>
+			<string>%lld папки на сервері можуть приховувати файли, назви яких починаються з крапки, тому такі файли не переміщуються до Смітника.</string>
+		</dict>
+	</dict>
+	<key>%lld items on this Mac could not be read in full, so nothing is deleted there on either side.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld елемент на цьому Mac не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<key>few</key>
+			<string>%lld елементи на цьому Mac не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<key>many</key>
+			<string>%lld елементів на цьому Mac не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<key>other</key>
+			<string>%lld елемента на цьому Mac не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+		</dict>
+	</dict>
+	<key>%lld items on the server could not be read in full, so nothing is deleted there on either side.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld елемент на сервері не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<key>few</key>
+			<string>%lld елементи на сервері не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<key>many</key>
+			<string>%lld елементів на сервері не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+			<key>other</key>
+			<string>%lld елемента на сервері не вдалося прочитати повністю, тому там нічого не видаляється з жодного боку.</string>
+		</dict>
+	</dict>
+	<key>%lld items are left out: links to folders, or not regular files.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Пропущено %lld елемент: посилання на папку або не звичайний файл.</string>
+			<key>few</key>
+			<string>Пропущено %lld елементи: посилання на папки або не звичайні файли.</string>
+			<key>many</key>
+			<string>Пропущено %lld елементів: посилання на папки або не звичайні файли.</string>
+			<key>other</key>
+			<string>Пропущено %lld елемента: посилання на папки або не звичайні файли.</string>
+		</dict>
+	</dict>
+	<key>%lld items in the list cannot be synchronized and stay as they are.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld елемент у списку не можна синхронізувати, тому він лишається як є.</string>
+			<key>few</key>
+			<string>%lld елементи у списку не можна синхронізувати, тому вони лишаються як є.</string>
+			<key>many</key>
+			<string>%lld елементів у списку не можна синхронізувати, тому вони лишаються як є.</string>
+			<key>other</key>
+			<string>%lld елемента у списку не можна синхронізувати, тому вони лишаються як є.</string>
+		</dict>
+	</dict>
 </dict>
 </plist>
