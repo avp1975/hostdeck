@@ -322,6 +322,9 @@ public protocol RemoteFileSystem: RemoteFolders, RemoteHold {
     /// Many files can be open at once at no cost (their requests share one connection), so
     /// transfers open small files many at a time. false unless the file system says otherwise.
     var opensManySmallFiles: Bool { get }
+    /// How many files can be open at once before the next one has to wait for a connection; it may change. nil, unless the
+    /// file system says otherwise: they do not wait for one.
+    var filesAtOnce: Int? { get async }
     /// `openWrite(_:continuingAt:)` only adds to the end of the file, and a writer confirms nothing on the way.
     /// The server may go on storing what it had received after a connection is lost, so the end can still move.
     /// false unless the file system says otherwise.
@@ -380,6 +383,7 @@ public protocol RemoteFileSystem: RemoteFolders, RemoteHold {
 
 extension RemoteFileSystem {
     public var opensManySmallFiles: Bool { false }
+    public var filesAtOnce: Int? { get async { nil } }
     public var createsExclusively: Bool { true }
     public var listsExactDates: Bool { true }
     public var renameRefusesTaken: Bool { false }

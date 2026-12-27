@@ -110,6 +110,9 @@ actor FTPConnectionPool {
     /// How many connections could be lent out now.
     private var available: Int { limit - leased.count - opening }
 
+    /// How many connections may be open at most: fewer than at first once the server has refused one.
+    var mostConnections: Int { limit }
+
     /// Connections lent out and not yet released (tests).
     var leasedCount: Int { leased.count }
     /// Leases that wait for a connection (tests).

@@ -145,6 +145,11 @@ final class TransferLink: Sendable {
     /// Connection `number` went to the server that the tab is, or was last, connected to.
     func isSameServer(as number: Int) -> Bool { state.withLock { number >= $0.firstOfServer } }
 
+    /// `RemoteFileSystem.filesAtOnce` of the current connection; nil also while there is none.
+    var filesAtOnce: Int? {
+        get async { await state.withLock { $0.fs }?.filesAtOnce }
+    }
+
     // MARK: What the tab says
 
     func lost() {

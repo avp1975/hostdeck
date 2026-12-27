@@ -660,6 +660,12 @@ struct TransferEngine: Sendable {
                     pending -= 1
                     if result == .connectionLost { lost = true }
                 }
+                // Files of a comparison do not wait for one another's connection: whoever has waited lists the folder anew,
+                // which for each of many files would take very long.
+                while entry.settled != nil, let most = await link.filesAtOnce, pending >= max(1, most), let result = await group.next() {
+                    pending -= 1
+                    if result == .connectionLost { lost = true }
+                }
                 // The slot is taken only now, so this job waits in line with at most one file; a
                 // finished or raised limit wakes it.
                 let held = await slots.acquire(small: small, job: job.id)

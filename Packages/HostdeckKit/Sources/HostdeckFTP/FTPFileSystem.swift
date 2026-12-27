@@ -221,6 +221,8 @@ final class FTPFileSystem: RemoteFileSystem {
     var listsExactDates: Bool { learned.withLock { !$0.readWithLIST } }
     /// `rename` looks for the new name with the same `stat` that anybody else would use.
     var renameRefusesTaken: Bool { true }
+    /// Each open file has a connection to itself.
+    var filesAtOnce: Int? { get async { await pool.mostConnections } }
     /// `APPE`; how much of an upload has arrived is only known from the size.
     var onlyAppends: Bool { true }
 

@@ -24,9 +24,9 @@ extension FTPConnectionPool {
         let manager: TransferManager
         let later = Mutex(Duration.zero)
 
-        init(limit: Int) async throws {
+        init(limit: Int, folders: Set<String>, _ refusals: StoringFTPServer.Refusals) async throws {
             self.limit = limit
-            server = try StoringFTPServer(files: [:], folders: ["/srv"], hasDates: true)
+            server = try StoringFTPServer(files: [:], folders: folders, refusals: refusals, hasDates: true)
             let (fs, pool) = try await makeFileSystem(
                 Server(proto: .ftp, host: "127.0.0.1", port: server.port, user: "u"), password: "p", maxConnections: limit)
             self.pool = pool
@@ -45,6 +45,7 @@ extension FTPConnectionPool {
 
         func onMac(_ name: String, _ text: String, at time: Double = 2000) throws {
             let url = mac.appending(path: name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
             try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: time)],
                                                   ofItemAtPath: url.path(percentEncoded: false))
@@ -105,8 +106,9 @@ extension FTPConnectionPool {
         func give() async { for lease in leases.withLock({ $0 }) { await lease.release(broken: false) } }
     }
 
-    private func with(_ limit: Int, _ body: (Place) async throws -> Void) async throws {
-        let place = try await Place(limit: limit)
+    private func with(_ limit: Int, folders: Set<String> = ["/srv"], _ refusals: StoringFTPServer.Refusals = .init(),
+                      _ body: (Place) async throws -> Void) async throws {
+        let place = try await Place(limit: limit, folders: folders, refusals)
         do {
             try await body(place)
         } catch {
@@ -120,50 +122,36 @@ extension FTPConnectionPool {
 
     @Test(arguments: [1, 2], [1, 11]) func aReplacedFileWaits(limit: Int, seconds: Int) async throws {
         try await with(limit) { place in
-            let names = ["a", "b", "c"].prefix(limit + 1)
-            for name in names {
-                try place.onMac(name, "longer")
-                place.server.put("/srv/\(name)", "old", at: Date(timeIntervalSince1970: 1000))
-                place.server.hold("/srv/\(name)")
-            }
-            let job = place.start(try await place.compare())
-            // As many uploads as there are connections, and one that waits for its turn.
-            #expect(await place.until { await place.pool.isBusy(limit) && place.server.count("STOR") == limit })
-            let waiting = try #require(names.first { !place.server.received.contains("STOR /srv/\($0)") })
-            place.server.put("/srv/\(waiting)", "theirs", at: Date(timeIntervalSince1970: 3000))
-            place.passTime(seconds)
-            for name in names { place.server.release("/srv/\(name)") }
-            #expect(await place.until { !job.isActive })
-            #expect(messages(job) == ["\(waiting): \(changed)"])
-            #expect(job.transferredFiles == limit)
-            #expect(place.server.text("/srv/\(waiting)") == "theirs")
+            place.server.put("/srv/a", "old", at: Date(timeIntervalSince1970: 1000))
+            try await anUploadWaits(place, seconds)
         }
     }
 
     @Test(arguments: [1, 2], [1, 11]) func aNewFileWaits(limit: Int, seconds: Int) async throws {
-        try await with(limit) { place in
-            let names = ["a", "b", "c"].prefix(limit + 1)
-            for name in names {
-                try place.onMac(name, "mine")
-                place.server.hold("/srv/\(name)")
-            }
-            let job = place.start(try await place.compare())
-            #expect(await place.until { await place.pool.isBusy(limit) && place.server.count("STOR") == limit })
-            let waiting = try #require(names.first { !place.server.received.contains("STOR /srv/\($0)") })
-            place.server.put("/srv/\(waiting)", "theirs", at: Date(timeIntervalSince1970: 3000))
-            place.passTime(seconds)
-            for name in names { place.server.release("/srv/\(name)") }
-            #expect(await place.until { !job.isActive })
-            #expect(messages(job) == ["\(waiting): \(changed)"])
-            #expect(place.server.text("/srv/\(waiting)") == "theirs")
-        }
+        try await with(limit) { place in try await anUploadWaits(place, seconds) }
     }
 
-    /// The only connection comes free for a file while another one, further back in the queue, has begun a look that both
-    /// need: whoever holds the connection does not wait for it.
+    /// Somebody else gets the connections after the look at the folder and before the upload.
+    private func anUploadWaits(_ place: Place, _ seconds: Int) async throws {
+        try place.onMac("a", "longer")
+        let comparison = try await place.compare()
+        let taken = place.takeConnections(at: "MLSD /srv")
+        let job = place.start(comparison)
+        #expect(await place.until { await place.pool.isBusy(place.limit) && taken.count == place.limit })
+        place.server.put("/srv/a", "theirs", at: Date(timeIntervalSince1970: 3000))
+        place.passTime(seconds)
+        await taken.give()
+        #expect(await place.until { !job.isActive })
+        #expect(messages(job) == ["a: \(changed)"])
+        #expect(job.transferredFiles == 0)
+        #expect(place.server.text("/srv/a") == "theirs")
+    }
+
+    /// An editor has one of the two connections. The other one comes free for a file while the next file, further back in
+    /// the queue, has begun a look that both need: whoever holds the connection does not wait for it.
     @Test func theLookOfAFileThatWaits() async throws {
-        try await with(1) { place in
-            let names = ["a", "b", "c", "d"]
+        try await with(2) { place in
+            let names = ["a", "b", "c"]
             // A new file would need the connection once more at the end, for its permissions.
             for name in names {
                 try place.onMac(name, "longer")
@@ -171,20 +159,69 @@ extension FTPConnectionPool {
             }
             let comparison = try await place.compare()
             for name in names { place.server.hold("/srv/\(name)") }
+            let editor = Leases(), other = Leases()
+            editor.take(from: place.pool)
+            #expect(await place.until { editor.count == 1 })
             let job = place.start(comparison)
-            #expect(await place.until { await place.pool.isBusy(1, waiting: 2) && place.server.count("STOR") == 1 })
-            let taken = Leases()
-            taken.take(from: place.pool)
-            #expect(await place.until { await place.pool.isBusy(1, waiting: 3) })
+            #expect(await place.until { await place.pool.isBusy(2) && place.server.count("STOR") == 1 })
+            other.take(from: place.pool)
+            #expect(await place.until { await place.pool.isBusy(2, waiting: 2) })
             place.passTime()
             for name in names { place.server.release("/srv/\(name)") }
-            // The first file is done, and the fourth one wants to look at the folder.
-            #expect(await place.until { await place.pool.isBusy(1, waiting: 3) && taken.count == 1 })
-            await taken.give()
+            // The first file is done, and the third one wants to look at the folder.
+            #expect(await place.until { await place.pool.isBusy(2, waiting: 2) && other.count == 1 })
+            await other.give()
             #expect(await place.until { !job.isActive })
-            #expect(job.transferredFiles == 4 && job.failures.isEmpty)
+            #expect(job.transferredFiles == 3 && job.failures.isEmpty)
+            await editor.give()
         }
     }
+
+    // MARK: Many files
+
+    /// `isRefused`: the server turns out to allow one connection less. The clock stands still, so no look gets too old.
+    @Test(arguments: [(2, false), (1, false), (2, true)], [false, true])
+    func aLookServesManyFiles(connections: (limit: Int, isRefused: Bool), isDeletion: Bool) async throws {
+        var refusals = StoringFTPServer.Refusals()
+        if connections.isRefused { refusals.connectionsAtOnce = connections.limit - 1 }
+        try await with(connections.limit, folders: ["/srv", "/srv/in", "/srv/in/side"], refusals) { place in
+            try place.onMac("in/side/keep", "k", at: 1000)
+            place.server.put("/srv/in/side/keep", "k", at: Date(timeIntervalSince1970: 1000))
+            for index in 0..<300 {
+                if isDeletion {
+                    place.server.put("/srv/in/side/f\(index)", "x", at: Date(timeIntervalSince1970: 1000))
+                } else {
+                    try place.onMac("in/side/f\(index)", "x")
+                }
+            }
+            let comparison = try await place.compare(), looks = place.server.count("MLSD")
+            #expect(comparison.entries.count == 300)
+            let job = place.start(comparison)
+            #expect(await place.until { !job.isActive })
+            #expect(job.failures.isEmpty)
+            #expect((isDeletion ? job.deletedFiles : job.transferredFiles) == 300)
+            // Three folders each time.
+            #expect(place.server.count("MLSD") - looks <= 9)
+        }
+    }
+
+    /// Other jobs have as many files under way as ever, though they wait for a connection.
+    @Test func anOrdinaryUploadKeepsItsNumber() async throws {
+        try await with(1) { place in
+            let names = ["a", "b", "c", "d"]
+            for name in names {
+                try place.onMac(name, "x")
+                place.server.hold("/srv/\(name)")
+            }
+            let job = place.manager.upload(names.map { place.mac.appending(path: $0) }, to: "/srv")
+            #expect(await place.until { await place.pool.isBusy(1, waiting: 2) && place.server.count("STOR") == 1 })
+            for name in names { place.server.release("/srv/\(name)") }
+            #expect(await place.until { !job.isActive })
+            #expect(job.transferredFiles == 4)
+        }
+    }
+
+    // MARK: Waiting
 
     @Test(arguments: [1, 2], [1, 11]) func aDeletionWaits(limit: Int, seconds: Int) async throws {
         try await with(limit) { place in

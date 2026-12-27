@@ -35,6 +35,8 @@ final class StoringFTPServer: Sendable {
         var reading = false
         /// After so many `STOR` it ends every connection at the next command.
         var commandsAfterStores: Int?
+        /// One connection too many is refused.
+        var connectionsAtOnce = Int.max
         /// Files whose size it gives wrong; nil: not at all.
         var sizes: [String: Int?] = [:]
     }
@@ -49,6 +51,7 @@ final class StoringFTPServer: Sendable {
         var cuts: [Cut]
         var received: [String] = []
         var isStopped = false
+        var connections = 0
     }
 
     private let state: Mutex<State>
@@ -102,7 +105,15 @@ final class StoringFTPServer: Sendable {
     // MARK: Commands
 
     private func serve(_ client: Int32) {
-        defer { close(client) }
+        let isTooMany = state.withLock { s in
+            s.connections += 1
+            return s.connections > refusals.connectionsAtOnce
+        }
+        defer {
+            state.withLock { $0.connections -= 1 }
+            close(client)
+        }
+        if isTooMany { return Self.sendAll(client, Data("421 Too many connections from your address\r\n".utf8)) }
         var listening: Int32?
         defer { if let listening { close(listening) } }
         var offset = 0, renamed = "", current = "/", pending = Data()
